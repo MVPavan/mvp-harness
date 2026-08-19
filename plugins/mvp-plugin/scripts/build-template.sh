@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Regenerate the harness plugin's template/ payload from this repo's canonical
-# harness. The orchestrators repo is the single source of truth: edit .claude/
-# .codex/ here, then re-run this to refresh the portable payload the plugin
-# copies into other repos via /mvp-plugin:adopt.
+# Regenerate the plugin's template/ RESIDUE from the source harness. The source
+# harness (coding-ritual) is the single source of truth; skills and agents ship
+# as plugin components (see publish-plugin.sh) — template/ carries only what no
+# plugin can: rules, hooks + their wiring, CLAUDE.md / AGENTS.md, .beads/beads.md,
+# Codex-native residue (config.toml, rules/default.rules, agents/*.toml,
+# hooks.json + hook scripts), and the project-overlay skeleton contract.
 #
 # What it does:
-#   - mirrors .claude/ and .codex/ into template/, EXCLUDING the per-repo overlay
-#     (*/project/*) and the two Bodha-flavoured python rule files;
+#   - mirrors .claude/ and .codex/ into template/ EXCLUDING skills, agents,
+#     commands, docs, the per-repo overlay, symlinked Codex dirs, the two
+#     project-flavoured python rule files, and curation-only tooling;
 #   - drops in genericised python coding-style.md / safety.md from scripts/overrides;
 #   - copies CLAUDE.md / AGENTS.md / .beads/beads.md, genericising the few
-#     project-specific lines (submodule names, "no first-party source tree");
-#   - sweeps machine-local paths out of the payload;
-#   - self-checks that no project/machine string survived, and fails loudly if one did.
+#     project-specific lines;
+#   - sweeps machine-local paths out of the payload and fails if any survived;
+#   - writes the per-file hash manifest /mvp-plugin:update merges against.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +22,8 @@ PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TPL="$PLUGIN_DIR/template"
 OVR="$SCRIPT_DIR/overrides"
 EXCLUDE_FILE="$SCRIPT_DIR/template-exclude.txt"
+# shellcheck source=lib/genericize.sh
+. "$SCRIPT_DIR/lib/genericize.sh"
 
 note() { printf '  %s\n' "$1"; }
 die()  { printf 'build-template FAIL: %s\n' "$1" >&2; exit 1; }
@@ -57,12 +62,24 @@ mkdir -p "$TPL"
 [ -f "$EXCLUDE_FILE" ] || die "template exclude list not found: $EXCLUDE_FILE"
 for tree in claude codex; do
   [ -d "$REPO/.$tree" ] || { note "skip .$tree (absent)"; continue; }
-  rsync -a --delete \
-    --exclude '/project/' \
+  rsync -a --delete --delete-excluded --no-links \
+    --exclude '/project' \
+    --exclude '/skills' \
+    --exclude '/agents/*.md' \
+    --exclude '/commands' \
+    --exclude '/docs' \
+    --exclude '/README.md' \
+    --exclude '/settings.local.json' \
+    --exclude '/scripts' \
+    --exclude '/rules/core' --exclude '/rules/python' --exclude '/rules/harness-lifecycle' \
     --exclude '/rules/python/coding-style.md' \
     --exclude '/rules/python/safety.md' \
     --exclude-from "$EXCLUDE_FILE" \
     "$REPO/.$tree/" "$TPL/$tree/"
+  # rules/core + rules/python ship once (claude tree); the codex tree gets symlinks at adopt time.
+  if [ "$tree" = claude ]; then
+    rsync -a --delete --exclude 'harness-lifecycle' "$REPO/.claude/rules/" "$TPL/claude/rules/"
+  fi
   note "mirrored .$tree -> $tree"
 done
 
@@ -93,11 +110,16 @@ for event in list(hooks):
         hooks[event] = kept
     else:
         del hooks[event]
+# Recommend the mvp-harness marketplace to teammates of the adopted repo, so
+# Claude Code prompts them to install the plugin that carries the skills.
+data.setdefault("extraKnownMarketplaces", {}).setdefault(
+    "mvp-harness", {"source": {"source": "github", "repo": "MVPavan/mvp-harness"}}
+)
 with open(path, "w") as fh:
     json.dump(data, fh, indent=2)
     fh.write("\n")
 PY
-  note "stripped curation hooks from $tree/settings.json"
+  note "stripped curation hooks + recommended marketplace in $tree/settings.json"
 done
 
 # 3. Root instruction files + beads policy doc.
@@ -122,42 +144,10 @@ genericize "$TPL/CLAUDE.md"
 genericize "$TPL/AGENTS.md"
 note "genericised submodule + verification lines"
 
-# 5. Sweep machine-local paths and project-specific EXAMPLE tokens out of the
-#    payload (these appear as illustrative examples in reusable skills/docs).
-while IFS= read -r -d '' f; do
-  perl -pi -e '
-    s{/home/pavanmv}{\$HOME}g;
-    s{/data/codes/orchestrators}{<repo-root>}g;
-    s/bodha-memory-eval/<eval-harness>/gi;
-    s/bodha-chitta/<design-doc>/gi;
-    s/\bgastown\b/<name>/g;
-    s/\bgascity\b/<name>/g;
-    s/\bBodha\b/the project/gi;
-    s/\borchestrators\b/upstream/gi;
-  ' "$f"
-done < <(find "$TPL" -type f \( -name '*.md' -o -name '*.py' -o -name '*.yaml' -o -name '*.yml' -o -name '*.toml' -o -name '*.json' -o -name '*.sh' -o -name '*.mjs' -o -name '*.rules' -o -name '*.txt' \) -print0)
+# 5. Sweep machine-local paths + example tokens, then prove nothing leaked.
+hp_sweep_tree "$TPL"
 note "swept machine-local paths + example tokens"
-
-# 6. Self-check: nothing project/machine-specific may survive in the payload.
-fail=0
-check() { # pattern human-label (case-insensitive: catches Bodha/bodha alike)
-  local hits
-  hits="$(grep -rnIi -- "$1" "$TPL" 2>/dev/null || true)"
-  if [ -n "$hits" ]; then
-    printf 'LEAK (%s):\n%s\n' "$2" "$hits" >&2
-    fail=1
-  fi
-}
-check 'Bodha'            'project name'
-check 'orchestrators'    'project name'
-check 'gascity'          'submodule name'
-check 'gastown'          'submodule name'
-check '/home/pavanmv'    'machine path'
-check '/data/codes'      'machine path'
-check 'reference_harnesses' 'coding-ritual path (genericize rule drifted)'
-check 'harness_learnings'   'coding-ritual path (genericize rule drifted)'
-check 'harness-staleness'   'curation hook leaked into template settings.json'
-[ "$fail" -eq 0 ] || die "project/machine-specific strings leaked into template/ (see LEAK lines above)"
+hp_leak_check "$TPL" || die "project/machine-specific strings leaked into template/ (see LEAK lines above)"
 
 # 6b. Payload manifest: per-file content hash so /mvp-plugin:update can three-way
 #     merge and never clobber a repo's local edits (incl. .beads/beads.md).
@@ -176,7 +166,7 @@ note "payload manifest: $(grep -vc '^#' "$MANIFEST") files -> ${MANIFEST#"$PLUGI
 # 7. Summary.
 n_claude=$(find "$TPL/claude" -type f 2>/dev/null | wc -l | tr -d ' ')
 n_codex=$(find "$TPL/codex" -type f 2>/dev/null | wc -l | tr -d ' ')
-printf '#### template/ regenerated: %s files under claude, %s under codex, plus CLAUDE.md/AGENTS.md/beads/beads.md\n' "$n_claude" "$n_codex"
+printf '#### template/ (residue) regenerated: %s files under claude, %s under codex, plus CLAUDE.md/AGENTS.md/beads/beads.md\n' "$n_claude" "$n_codex"
 printf 'OK: no project/machine-specific strings in payload.\n'
 
 # 8. Advisory drift check between the two payload trees. Never fails the build —

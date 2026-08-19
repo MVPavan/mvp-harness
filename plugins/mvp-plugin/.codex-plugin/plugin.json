@@ -1,0 +1,26 @@
+{
+  "name": "mvp-plugin",
+  "version": "0.2.0",
+  "description": "Reusable agent-coding harness: one curated skill set shared with Claude Code (same skills/ directory, same SKILL.md files), plus adopt/update/doctor to lay the per-repo residue into any repository.",
+  "author": {
+    "name": "PavanMV",
+    "email": "mvpavan42@gmail.com"
+  },
+  "homepage": "https://github.com/MVPavan/mvp-harness",
+  "repository": "https://github.com/MVPavan/mvp-harness",
+  "license": "MIT",
+  "keywords": ["skills", "harness", "workflow", "tdd", "review", "planning", "beads"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "mvp-plugin",
+    "shortDescription": "Curated agent-coding skills for Claude Code and Codex",
+    "longDescription": "The mvp-plugin bundles a curated set of engineering workflows — brainstorming, planning, execution, code review, debugging, TDD, research, security, architecture — maintained in the coding-ritual harness and published here for both Claude Code and Codex from one skills/ directory. Every skill carries agents/openai.yaml so slash-only workflows stay explicit-invocation-only on Codex. $adopt lays the per-repo residue (rules, hooks, AGENTS.md, project overlay, beads) into a repository; $doctor verifies the install.",
+    "developerName": "PavanMV",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": [
+      "Use $skill-router to pick the right workflow for this task",
+      "Run $adopt to lay the harness residue into this repository"
+    ]
+  }
+}

@@ -33,5 +33,13 @@
         "matcher": ""
       }
     ]
+  },
+  "extraKnownMarketplaces": {
+    "mvp-harness": {
+      "source": {
+        "source": "github",
+        "repo": "MVPavan/mvp-harness"
+      }
+    }
   }
 }

@@ -6,15 +6,15 @@
     "email": "mvpavan42@gmail.com"
   },
   "metadata": {
-    "description": "PavanMV's agent-harness plugins: mvp-plugin (repo adoption), code-intel (graph-first code intelligence), and codex-adapter (OpenAI Codex from Claude Code).",
+    "description": "PavanMV's agent-harness plugins: mvp-plugin (curated skills for Claude Code + Codex, repo adoption), code-intel (graph-first code intelligence), and codex-adapter (OpenAI Codex from Claude Code).",
     "version": "0.1.0"
   },
   "plugins": [
     {
       "name": "mvp-plugin",
       "source": "./plugins/mvp-plugin",
-      "description": "Run /mvp-plugin:adopt to copy the self-contained agent harness into any repo: rules, skills, agents, hooks, CLAUDE.md/AGENTS.md, and beads tracking. /mvp-plugin:doctor verifies wiring; /mvp-plugin:update re-syncs the core.",
-      "version": "0.1.0",
+      "description": "One curated agent-coding harness for Claude Code and Codex: 43 skills + agents read in place from the plugin; /mvp-plugin:adopt lays the per-repo residue (rules, hooks, CLAUDE.md/AGENTS.md, project overlay, beads) into any repo, /mvp-plugin:update re-syncs it non-destructively, /mvp-plugin:doctor verifies wiring.",
+      "version": "0.2.0",
       "author": {
         "name": "PavanMV",
         "email": "mvpavan42@gmail.com"

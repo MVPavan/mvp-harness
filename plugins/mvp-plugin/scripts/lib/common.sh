@@ -62,3 +62,59 @@ hp_hash() {
     shasum -a 256 "$1" | cut -d' ' -f1
   fi
 }
+
+# --- Skill availability per tool ---------------------------------------------
+# Skills ship as plugin components, so an adopted repo needs the plugin enabled
+# on each tool the developer uses. Detection goes through the tools' own JSON
+# listings (`claude plugin list --json`, `codex plugin list --json`); the cache
+# directories are only a fallback when a CLI is absent. Prints one of:
+#   user:<version> | project:<version> | cache:<version> | none | no-cli
+hp_claude_plugin_status() {
+  if command -v claude >/dev/null 2>&1; then
+    claude plugin list --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    print("none"); sys.exit()
+for r in rows:
+    if str(r.get("id", "")).startswith("mvp-plugin@") and r.get("enabled", True):
+        print(str(r.get("scope", "user")) + ":" + str(r.get("version", "?"))); sys.exit()
+print("none")'
+    return
+  fi
+  local c="$HOME/.claude/plugins/cache/mvp-harness/mvp-plugin"
+  if [ -d "$c" ]; then printf 'cache:%s\n' "$(ls "$c" 2>/dev/null | sort -V | tail -1)"; else printf 'no-cli\n'; fi
+}
+hp_codex_plugin_status() {
+  if command -v codex >/dev/null 2>&1; then
+    codex plugin list --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print("none"); sys.exit()
+for r in data.get("installed", []):
+    if r.get("name") == "mvp-plugin" and r.get("installed", True) and r.get("enabled", True):
+        print("user:" + str(r.get("version", "?"))); sys.exit()
+print("none")'
+    return
+  fi
+  local c="$HOME/.codex/plugins/cache/mvp-harness/mvp-plugin"
+  if [ -d "$c" ]; then printf 'cache:%s\n' "$(ls "$c" 2>/dev/null | sort -V | tail -1)"; else printf 'no-cli\n'; fi
+}
+# Human line for a status value.
+hp_status_line() {  # $1 tool label, $2 status, $3 install hint
+  case "$2" in
+    user:*)    printf '%s: skills active at USER level (mvp-plugin v%s)\n' "$1" "${2#user:}" ;;
+    project:*) printf '%s: skills active at PROJECT level for this repo (mvp-plugin v%s)\n' "$1" "${2#project:}" ;;
+    local:*)   printf '%s: skills active at LOCAL (personal, this repo) scope (mvp-plugin v%s)\n' "$1" "${2#local:}" ;;
+    cache:*)   printf '%s: mvp-plugin v%s present in the plugin cache (CLI absent; could not confirm it is enabled)\n' "$1" "${2#cache:}" ;;
+    no-cli)    printf '%s: CLI not on PATH — skipped\n' "$1" ;;
+    *)         printf '%s: mvp-plugin NOT installed — %s\n' "$1" "$3" ;;
+  esac
+}
+CLAUDE_INSTALL_HINT='/plugin marketplace add MVPavan/mvp-harness  then  /plugin install mvp-plugin@mvp-harness  (choose user or project scope)'
+CODEX_INSTALL_HINT='codex plugin marketplace add MVPavan/mvp-harness  then  codex plugin add mvp-plugin@mvp-harness'
+# Plugin-owned skills that must never be forked into a repo.
+HP_PLUGIN_OWNED_SKILLS="adopt update doctor harness-adopt"

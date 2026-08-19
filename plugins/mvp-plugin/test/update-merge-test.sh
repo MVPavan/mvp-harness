@@ -56,10 +56,10 @@ echo "LOCAL-BEADS" >> "$FIX/.beads/beads.md"; adopt
 grep -q 'LOCAL-BEADS' "$FIX/.beads/beads.md" && ok "beads.md local edit kept" || no "beads.md clobbered"
 
 printf '\n== H4: orphan retire (unmodified removed) + safety (modified kept) ==\n'
-rm -f "$tpl_claude/skills/ak-guide/SKILL.md"; regen; adopt
-[ ! -e "$FIX/.claude/skills/ak-guide/SKILL.md" ] && ok "unmodified orphan retired" || no "orphan not retired"
-G="$FIX/.claude/skills/grill-me/SKILL.md"; echo "LOCAL-G" >> "$G"
-rm -f "$tpl_claude/skills/grill-me/SKILL.md"; regen; adopt
+rm -f "$tpl_claude/rules/python/testing.md"; regen; adopt
+[ ! -e "$FIX/.claude/rules/python/testing.md" ] && ok "unmodified orphan retired" || no "orphan not retired"
+G="$FIX/.claude/rules/core/02-knowledge-discoverability.md"; echo "LOCAL-G" >> "$G"
+rm -f "$tpl_claude/rules/core/02-knowledge-discoverability.md"; regen; adopt
 [ -f "$G" ] && grep -q 'LOCAL-G' "$G" && ok "modified orphan kept" || no "modified orphan destroyed"
 
 printf '\n== N4: path-traversal manifest entry refused ==\n'

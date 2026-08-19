@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# /mvp-plugin:doctor — verify a repo's harness is correctly installed and wired.
-# PASS/WARN/FAIL per check. Exit non-zero only on a hard FAIL (missing core);
-# missing optional tools (bd, codex) are WARNs with install hints.
+# doctor — verify a repo's harness is correctly installed and wired.
+# PASS/WARN/FAIL per check. Exit non-zero only on a hard FAIL (missing residue);
+# missing optional tools (bd, codex) and plugin-not-installed are WARNs with the fix.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -15,27 +15,66 @@ F(){ printf '  FAIL  %s\n' "$1"; fail=$((fail+1)); }
 
 printf '#### mvp-plugin doctor — %s\n' "$TARGET"
 
-# 1. Core payload present.
-for d in .claude/rules .claude/skills .claude/agents .claude/commands .claude/hooks \
-         .codex/rules .codex/skills .codex/agents; do
-  [ -d "$TARGET/$d" ] && P "present: $d" || F "missing: $d (run /mvp-plugin:adopt)"
+# 1. Skills: the plugin must be enabled on each tool in use; forked copies must not coexist with it.
+CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
+case "$CLAUDE_ST" in
+  user:*|project:*|local:*) P "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
+  no-cli) W "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
+  *)      W "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
+esac
+case "$CODEX_ST" in
+  user:*) P "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
+  no-cli) W "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
+  *)      W "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
+esac
+forked_claude="$(ls -d "$TARGET"/.claude/skills/*/ 2>/dev/null | wc -l | tr -d ' ')"
+forked_codex="$(ls -d "$TARGET"/.agents/skills/*/ 2>/dev/null | wc -l | tr -d ' ')"
+case "$CLAUDE_ST" in user:*|project:*|local:*)
+  [ "$forked_claude" -gt 0 ] && W "DUPLICATE: plugin enabled in Claude Code AND $forked_claude forked skill(s) in .claude/skills/ — every shared skill loads twice; remove the copies or disable the plugin" ;;
+esac
+case "$CODEX_ST" in user:*)
+  [ "$forked_codex" -gt 0 ] && W "DUPLICATE: plugin enabled in Codex AND $forked_codex forked skill(s) in .agents/skills/ — remove the copies or disable the plugin" ;;
+esac
+case "$CLAUDE_ST$CODEX_ST" in *user:*|*project:*|*local:*) : ;; *)
+  [ "$forked_claude" -gt 0 ] || [ "$forked_codex" -gt 0 ] || W "no skills reachable on either tool — install the plugin (above), or adopt --fork-skills" ;;
+esac
+
+# 2. Residue present.
+for d in .claude/rules .claude/hooks .claude/project .codex/agents .codex/hooks; do
+  [ -d "$TARGET/$d" ] && P "present: $d" || F "missing: $d (run adopt)"
 done
-for f in CLAUDE.md AGENTS.md; do
-  [ -f "$TARGET/$f" ] && P "present: $f" || F "missing: $f"
+for f in CLAUDE.md AGENTS.md .codex/config.toml .codex/hooks.json .codex/rules/default.rules; do
+  [ -f "$TARGET/$f" ] && P "present: $f" || F "missing: $f (run adopt)"
+done
+for l in .codex/project .codex/rules/core .codex/rules/python; do
+  if [ -L "$TARGET/$l" ]; then P "symlink: $l -> $(readlink "$TARGET/$l")"
+  elif [ -e "$TARGET/$l" ]; then W "$l is a real path, not a symlink into .claude/ — two copies can drift (adopt leaves it alone; replace it by hand if you want one source)"
+  else F "missing: $l (run adopt)"; fi
 done
 
-# 2. Hooks wired + executable.
+# 3. Hooks wired + executable (Claude), trusted (Codex).
 if [ -f "$TARGET/.claude/settings.json" ]; then
   grep -q 'hooks' "$TARGET/.claude/settings.json" && P "settings.json wires hooks" || W "settings.json has no hooks block"
+  grep -q 'extraKnownMarketplaces' "$TARGET/.claude/settings.json" && P "settings.json recommends the mvp-harness marketplace to teammates" || W "settings.json lacks extraKnownMarketplaces.mvp-harness (re-run adopt)"
 else
   W ".claude/settings.json absent — hooks not wired (a pre-existing settings.json is preserved; merge the harness hooks in)"
 fi
-for h in "$TARGET/.claude/hooks"/*.sh; do
+for h in "$TARGET/.claude/hooks"/*.sh "$TARGET/.codex/hooks"/*.sh "$TARGET/.codex/hooks"/*.py; do
   [ -e "$h" ] || continue
   [ -x "$h" ] && P "executable: ${h#"$TARGET"/}" || F "not executable: ${h#"$TARGET"/} (chmod +x)"
 done
+if [ -f "$TARGET/.codex/hooks.json" ] && command -v codex >/dev/null 2>&1; then
+  # Codex runs repo hooks only once the user has reviewed and trusted them; the
+  # trust record lives in the user's codex config. Best-effort detection.
+  if grep -rqs "$TARGET" "$HOME/.codex/config.toml" 2>/dev/null && grep -qs 'trust' "$HOME/.codex/config.toml" 2>/dev/null; then
+    P "codex: project appears trusted (hooks can run)"
+  else
+    W "codex: could not confirm this project's hooks are trusted — open the repo in codex and accept the hooks prompt (hooks.json is inert until then)"
+  fi
+fi
+[ -f "$TARGET/.agents/plugins/marketplace.json" ] && P "repo-discoverable Codex marketplace (.agents/plugins/marketplace.json)" || W "no .agents/plugins/marketplace.json — teammates cannot discover the plugin from the repo (re-run adopt)"
 
-# 3. No machine-local absolute paths in wiring (portability).
+# 4. Portability of wiring.
 if [ -f "$TARGET/.claude/settings.json" ]; then
   if grep -qE '/home/|/Users/|/data/codes' "$TARGET/.claude/settings.json"; then
     F "settings.json contains a machine-local absolute path"
@@ -44,53 +83,39 @@ if [ -f "$TARGET/.claude/settings.json" ]; then
   fi
 fi
 
-# 4. Beads.
+# 5. Beads.
 if command -v bd >/dev/null 2>&1; then
   P "bd on PATH ($(bd version 2>/dev/null | head -1))"
-  if [ -f "$TARGET/.beads/metadata.json" ]; then
-    P "beads initialised (.beads/metadata.json)"
-  else
-    W "beads not initialised — run /mvp-plugin:adopt or 'bd init'"
-  fi
+  if [ -f "$TARGET/.beads/metadata.json" ]; then P "beads initialised (.beads/metadata.json)"; else W "beads not initialised — run adopt or 'bd init'"; fi
   [ -f "$TARGET/.beads/config.yaml" ] && grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" \
     && P "beads sync.remote set" || W "beads sync.remote not set (no git origin?)"
 else
   W "bd not found — install: npm i -g @beads/bd (if its binary download 404s, pin a published release: npm i -g @beads/bd@1.0.4)"
 fi
 
-# 5. Overlay filled (not still skeleton).
+# 6. Overlay filled (not still skeleton).
 skeletons=0
-for f in "$TARGET/.claude/project"/*.md "$TARGET/.codex/project"/*.md; do
+for f in "$TARGET/.claude/project"/*.md; do
   [ -e "$f" ] || continue
   grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
 done
-if [ "$skeletons" -eq 0 ]; then
-  P "project overlay filled (no skeletons left)"
-else
-  W "$skeletons overlay file(s) still skeletons — run the harness-adopt skill to fill them"
-fi
+if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left)"; else W "$skeletons overlay file(s) still skeletons — run the harness-adopt skill to fill them"; fi
 
-# 5b. Update state: manifest present (must be committed), staleness, conflicts.
+# 7. Residue version: manifest present (must be committed), staleness, conflicts.
 STAMP="$TARGET/.harness-manifest.txt"
 if [ -f "$STAMP" ]; then
   P "harness manifest present (commit .harness-manifest.txt — it's the update merge base)"
   NEWM="$HP_PLUGIN_DIR/template/harness-manifest.txt"
-  [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM" && W "harness update available — run /mvp-plugin:update"
+  [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM" && W "residue update available — run update"
 else
-  W "no .harness-manifest.txt — /mvp-plugin:update can't three-way merge (re-run /mvp-plugin:adopt)"
+  W "no .harness-manifest.txt — update can't three-way merge (re-run adopt)"
 fi
 conflicts="$(find "$TARGET/.claude" "$TARGET/.codex" -name '*.template-new' 2>/dev/null)"
 if [ -n "$conflicts" ]; then
   W "unresolved update conflicts (*.template-new) — reconcile then delete:"
   printf '        %s\n' $conflicts
 fi
-
-# 6. codex-adapter (sibling plugin in the marketplace) dependency.
-if command -v codex >/dev/null 2>&1; then
-  P "codex CLI on PATH (codex-adapter ready)"
-else
-  W "codex CLI not found — for the codex-adapter plugin: npm i -g @openai/codex && codex login"
-fi
+[ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && P "plugin build: $(grep -E '^(plugin-version|source-commit)' "$HP_PLUGIN_DIR/publish-info.txt" | cut -f2 | paste -sd' ' -)"
 
 printf '#### doctor: %s pass, %s warn, %s fail\n' "$pass" "$warn" "$fail"
 [ "$fail" -eq 0 ]

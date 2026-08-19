@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
-# Deterministic half of /mvp-plugin:adopt: lay the self-contained harness into the
-# target repo. Copies the reusable core (rules, skills, agents, commands, hooks,
-# docs), preserves anything the repo owner customises (CLAUDE.md/AGENTS.md,
-# settings/config, the per-repo overlay), drops overlay skeletons, initialises
-# beads, and points beads sync at the repo's own remote.
+# Deterministic half of adopt / update: lay the harness RESIDUE into the target
+# repo. Skills and agents are NOT copied — they load from the installed plugin
+# on each tool; this script reports whether that plugin is enabled. It copies
+# what no plugin can carry (rules, hooks + wiring, CLAUDE.md/AGENTS.md,
+# .beads/beads.md, the Codex-native residue), preserves anything the repo owner
+# customised (three-way merge against .harness-manifest.txt), creates the Codex
+# symlink view, drops overlay skeletons, initialises beads, writes the
+# repo-discoverable Codex marketplace file, and recommends the marketplace in
+# .claude/settings.json.
+#
+#   install-harness.sh [--fork-skills] [--force-duplicate]
+#   --fork-skills      copy the plugin's skills into the repo (Claude Code:
+#                      .claude/skills/; Codex: .agents/skills/) as editable
+#                      copies. Refused while the plugin is enabled here (every
+#                      skill would load twice) unless --force-duplicate.
 #
 # Idempotent and non-destructive: identical files are skipped, user-owned files
 # are never clobbered, beads is never re-initialised, nothing is `git add`ed.
 # The judgement half (filling the overlay) is the harness-adopt skill.
 set -euo pipefail
+FORK=0; FORCE_DUP=0
+for arg in "$@"; do
+  case "$arg" in
+    --fork-skills) FORK=1 ;;
+    --force-duplicate) FORCE_DUP=1 ;;
+    *) printf 'install-harness: unknown option %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
@@ -25,6 +43,11 @@ NEW_MANIFEST="$TPL/harness-manifest.txt"  # the payload we are installing now
 printf '#### Adopting harness into %s\n' "$TARGET"
 git -C "$TARGET" rev-parse --show-toplevel >/dev/null 2>&1 || \
   hp_warn "target is not a git repo — changes will not be under version control; review carefully"
+
+# --- 0. Skill availability per tool (report only; never installs a plugin). ----
+CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
+hp_info "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")"
+hp_info "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")"
 
 copied=0; overwritten=0; preserved=0; conflicts=0; retired=0
 
@@ -99,12 +122,27 @@ OVERLAY=(
   "learnings.md|Learnings"
   "adoption-report.md|Adoption Report"
 )
-for harness in .claude .codex; do
-  for entry in "${OVERLAY[@]}"; do
-    write_stub "$harness/project/${entry%%|*}" "${entry##*|}"
-  done
+for entry in "${OVERLAY[@]}"; do
+  write_stub ".claude/project/${entry%%|*}" "${entry##*|}"
 done
 write_stub ".claude/project/code-intel.md" "Code Intelligence (code-intel plugin)"
+
+# --- 2b. Codex view: symlinks into the canonical .claude tree. ----------------
+# One overlay and one rules set, read by both tools. A REAL directory already
+# at the link path is a repo decision — left alone with a warning.
+link_into_claude() {  # $1 = link path rel to target, $2 = link target (relative)
+  local link="$TARGET/$1"
+  if [ -L "$link" ]; then
+    [ "$(readlink "$link")" = "$2" ] || { rm -f "$link"; ln -s "$2" "$link"; hp_ok "$1 -> $2 (relinked)"; }
+  elif [ -e "$link" ]; then
+    hp_warn "$1 exists as a real path — left alone (expected a symlink to $2)"
+  else
+    mkdir -p "$(dirname "$link")"; ln -s "$2" "$link"; hp_ok "$1 -> $2"; copied=$((copied+1))
+  fi
+}
+link_into_claude ".codex/project"      "../.claude/project"
+link_into_claude ".codex/rules/core"   "../../.claude/rules/core"
+link_into_claude ".codex/rules/python" "../../.claude/rules/python"
 
 # --- 3. Beads: init the store, ship the policy doc, point sync at this remote. -
 ensure_yaml_key() {
@@ -146,6 +184,63 @@ else
   hp_ok "appended harness block to .gitignore"
 fi
 
+# --- 4a. Repo-discoverable Codex marketplace + Claude marketplace recommendation.
+MK="$TARGET/.agents/plugins/marketplace.json"
+if [ -f "$MK" ]; then
+  hp_skip ".agents/plugins/marketplace.json exists (left as-is)"
+else
+  mkdir -p "$(dirname "$MK")"
+  cat > "$MK" <<'JSON'
+{
+  "name": "mvp-harness",
+  "interface": { "displayName": "mvp-harness" },
+  "plugins": [
+    {
+      "name": "mvp-plugin",
+      "description": "Curated agent-coding skills for Claude Code and Codex; run $adopt to lay the harness residue into a repo.",
+      "source": { "source": "git", "url": "https://github.com/MVPavan/mvp-harness.git", "subdir": "plugins/mvp-plugin" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}
+JSON
+  hp_ok "wrote .agents/plugins/marketplace.json (teammates: codex plugin add mvp-plugin@mvp-harness)"; copied=$((copied+1))
+fi
+SJ="$TARGET/.claude/settings.json"
+if [ -f "$SJ" ]; then
+  if python3 - "$SJ" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+m = d.setdefault("extraKnownMarketplaces", {})
+if "mvp-harness" not in m:
+    m["mvp-harness"] = {"source": {"source": "github", "repo": "MVPavan/mvp-harness"}}
+    json.dump(d, open(p, "w"), indent=2); open(p, "a").write("\n")
+PY
+  then hp_ok "settings.json: extraKnownMarketplaces.mvp-harness recommended"; else hp_warn "settings.json: could not add extraKnownMarketplaces (invalid JSON?)"; fi
+fi
+
+# --- 4c. Optional: fork the skills into the repo (explicit, rare). ------------
+if [ $FORK -eq 1 ]; then
+  dup=0
+  case "$CLAUDE_ST" in user:*|project:*|local:*|cache:*) dup=1 ;; esac
+  case "$CODEX_ST"  in user:*|cache:*) dup=1 ;; esac
+  if [ $dup -eq 1 ] && [ $FORCE_DUP -eq 0 ]; then
+    hp_warn "--fork-skills refused: mvp-plugin is enabled on this machine, so forked copies would load every skill twice. Disable the plugin first, or pass --force-duplicate."
+  else
+    for dest in ".claude/skills" ".agents/skills"; do
+      mkdir -p "$TARGET/$dest"
+      for sdir in "$HP_PLUGIN_DIR"/skills/*/; do
+        sname="$(basename "$sdir")"
+        case " $HP_PLUGIN_OWNED_SKILLS " in *" $sname "*) continue ;; esac
+        if [ -e "$TARGET/$dest/$sname" ]; then hp_skip "$dest/$sname exists (left as-is)"; else cp -R "$sdir" "$TARGET/$dest/$sname"; copied=$((copied+1)); fi
+      done
+      hp_ok "forked skills -> $dest (editable copies; they will NOT be updated by update)"
+    done
+  fi
+fi
+
 # --- 4b. Retire files removed from the template, then stamp the new manifest. ---
 # A file dropped from the payload should not linger in the adopted repo — but only
 # delete it if it is unmodified (local hash == old base); otherwise keep it + warn,
@@ -174,4 +269,4 @@ printf '#### install-harness done: %s new, %s core updated, %s preserved/kept, %
 if [ "$conflicts" -gt 0 ]; then
   printf 'NOTE: %s file(s) changed BOTH locally and upstream — your version was kept; review the *.template-new copies.\n' "$conflicts"
 fi
-printf 'NEXT: fill the project overlay (.claude/project/*, .codex/project/*) from repo reality — the harness-adopt skill does this.\n'
+printf 'NEXT: fill the project overlay (.claude/project/*) from repo reality — the harness-adopt skill does this.\n'

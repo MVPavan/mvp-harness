@@ -30,8 +30,11 @@ CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/ins
 chk "install-harness.sh exit 0" '[ "$rc_install" -eq 0 ]'
 
 hdr "payload landed"
-chk ".claude tree"  '[ -d "$FIX/.claude/rules" ] && [ -d "$FIX/.claude/skills" ] && [ -d "$FIX/.claude/agents" ] && [ -d "$FIX/.claude/commands" ] && [ -d "$FIX/.claude/hooks" ]'
-chk ".codex tree"   '[ -d "$FIX/.codex/rules" ] && [ -d "$FIX/.codex/skills" ] && [ -d "$FIX/.codex/agents" ]'
+chk ".claude residue" '[ -d "$FIX/.claude/rules/core" ] && [ -d "$FIX/.claude/rules/python" ] && [ -d "$FIX/.claude/hooks" ] && [ -f "$FIX/.claude/settings.json" ]'
+chk "no skills/agents copied (they come from the plugin)" '[ ! -d "$FIX/.claude/skills" ] && [ ! -d "$FIX/.claude/agents" ] && [ ! -d "$FIX/.claude/commands" ]'
+chk ".codex residue" '[ -f "$FIX/.codex/config.toml" ] && [ -f "$FIX/.codex/hooks.json" ] && [ -f "$FIX/.codex/rules/default.rules" ] && [ -d "$FIX/.codex/agents" ] && [ -d "$FIX/.codex/hooks" ]'
+chk ".codex symlinks into .claude" '[ -L "$FIX/.codex/project" ] && [ -L "$FIX/.codex/rules/core" ] && [ -L "$FIX/.codex/rules/python" ] && [ -f "$FIX/.codex/project/brief.md" ] && [ -f "$FIX/.codex/rules/core/01-delegation.md" ]'
+chk "plugin status lines reported" 'grep -q "Claude Code: " /tmp/hp-install.log && grep -q "Codex: " /tmp/hp-install.log'
 chk "CLAUDE.md + AGENTS.md" '[ -f "$FIX/CLAUDE.md" ] && [ -f "$FIX/AGENTS.md" ]'
 chk "AGENTS.md == template (bd did not pollute it)" 'cmp -s "$FIX/AGENTS.md" "$TPL/AGENTS.md"'
 chk "CLAUDE.md == template"                         'cmp -s "$FIX/CLAUDE.md" "$TPL/CLAUDE.md"'
@@ -46,14 +49,15 @@ chk "bd on PATH" 'command -v bd >/dev/null 2>&1'
 chk "beads initialised" '[ -f "$FIX/.beads/metadata.json" ]'
 chk "beads.md policy doc present" '[ -f "$FIX/.beads/beads.md" ]'
 chk "sync.remote points at origin" 'grep -q "git+https://github.com/example/harness-demo.git" "$FIX/.beads/config.yaml"'
-chk "no stray .agents dir from bd" '[ ! -d "$FIX/.agents" ]'
+chk "repo-discoverable Codex marketplace" '[ -f "$FIX/.agents/plugins/marketplace.json" ] && grep -q mvp-plugin "$FIX/.agents/plugins/marketplace.json"'
+chk "settings.json recommends marketplace" 'grep -q extraKnownMarketplaces "$FIX/.claude/settings.json"'
 
 hdr "overlay skeletons + gitignore"
-chk "overlay skeletons present" '[ -f "$FIX/.claude/project/brief.md" ] && [ -f "$FIX/.codex/project/brief.md" ]'
+chk "overlay skeletons present (one overlay)" '[ -f "$FIX/.claude/project/brief.md" ] && [ ! -d "$FIX/.codex/project/." -o -L "$FIX/.codex/project" ]'
 chk ".gitignore harness block" 'grep -q "mvp-plugin (added by /mvp-plugin:adopt)" "$FIX/.gitignore"'
 
 hdr "payload is generic (no project/machine strings)"
-chk "no Bodha/gascity/gastown in adopted .claude+.codex" '! grep -rIqE "Bodha|gascity|gastown" "$FIX/.claude" "$FIX/.codex"'
+chk "no Bodha/gascity/gastown/coding-ritual in adopted residue" '! grep -rIqE "Bodha|gascity|gastown|coding-ritual" "$FIX/.claude" "$FIX/.codex/agents" "$FIX/.codex/hooks" "$FIX/.codex/config.toml" "$FIX/.codex/hooks.json"'
 chk "no /home/pavanmv or /data/codes in payload" '! grep -rIqE "/home/pavanmv|/data/codes" "$FIX/.claude" "$FIX/.codex" "$FIX/CLAUDE.md" "$FIX/AGENTS.md"'
 
 hdr "non-destructive update (three-way merge)"

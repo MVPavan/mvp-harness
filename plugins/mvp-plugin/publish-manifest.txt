@@ -1,0 +1,56 @@
+# publish-manifest.txt — what /harness-publish copies from the source harness
+# (coding-ritual) into this plugin, who owns each area, and the counts the
+# publish script asserts after copying. Read by scripts/publish-plugin.sh;
+# edit THIS file when the shipped set changes, never the script.
+#
+# Directives (one per line; '#' comments; blank lines ignored):
+#   source   <src-rel-to-harness-root> -> <dest-rel-to-plugin-root>   rsync this tree (delete extras)
+#   exclude  <glob-rel-to-dest>          never copied from the source (root-only curation tooling, drafts)
+#   plugin   <dest-rel-to-plugin-root>/  owned by THIS plugin — lives only here; publish never deletes or overwrites it
+#   expect   <dest-rel-to-plugin-root>   <count>   number of top-level entries the script must find after copying
+#   skip     <dest-rel-prefix>/   exempt from the neutrality audit (a skill whose SUBJECT is those paths)
+#   pattern  <regex>   provider-neutrality audit: a shipped text line matching it must also match NEUTRAL (below) or the publish fails
+#   neutral  <regex>   a line matching any `neutral` regex is a two-branch phrase and passes the audit
+#
+# Skills are copied as REAL directories (no symlinks): the plugin cache is a
+# clone of mvp-harness and cannot point into the source harness.
+
+source   .claude/skills -> skills
+source   .claude/agents -> agents
+
+# --- root-only, never shipped (harness-lifecycle curation tooling + parked drafts)
+exclude  harness-*
+exclude  in-progress
+
+# --- plugin-owned skills (not in the source harness)
+plugin   skills/adopt/
+plugin   skills/update/
+plugin   skills/doctor/
+plugin   skills/harness-adopt/
+
+# --- counts asserted after copy (source skills minus excludes, plus plugin-owned)
+expect   skills  43
+expect   agents  4
+
+# --- provider-neutrality audit over every shipped *.md/*.sh/*.py/*.yaml under skills/ and agents/
+#     (runs on the shipped tree after the router is regenerated; --check runs it on the source minus skill-router)
+skip     skills/migrate-claude-to-codex/
+pattern  Agent tool
+pattern  subagent_type
+pattern  EnterWorktree
+pattern  isolation: worktree
+pattern  CLAUDE_CODE_
+pattern  AskUserQuestion
+pattern  TodoWrite
+pattern  SendMessage
+pattern  \.claude/skills/
+pattern  \.claude/commands
+pattern  \.codex/skills/
+pattern  reference_harnesses
+pattern  harness_lifecycle
+pattern  /home/
+pattern  /data/codes
+neutral  Claude Code:
+neutral  \(Claude Code
+neutral  Codex:
+neutral  foreign-repo

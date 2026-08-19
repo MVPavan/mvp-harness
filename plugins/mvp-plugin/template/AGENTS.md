@@ -13,7 +13,7 @@ Core harness is stable; repo-specific facts live in `.codex/project/`.
 
 ## Read Order
 
-1. `AGENTS.md`
+1. `AGENTS.md`, then `CONTEXT.md` (domain glossary — use its terms, flag conflicts), then `docs/adr/` if present (recorded decisions — don't re-litigate or silently undo them)
 2. `.codex/project/`: `brief.md`, `repo-map.md` (folder structure + how to orient), `docs-index.md`, `verification.md`, `invariants.md`
 3. `docs/research/` — when working from prior research, runtime comparisons, or provider/tooling decisions
 4. `docs/workstreams/<name>/roadmap.md` (active workstream plan) + generated workstream mirrors — when a workstream exists
@@ -22,7 +22,7 @@ Core harness is stable; repo-specific facts live in `.codex/project/`.
 
 ## Coding guideline
 
-1. Follow `.codex/rules/core/03-ak-guidelines.md` — coding rules that reduce common LLM mistakes.
+1. Follow `.claude/rules/core/03-coding-discipline.md` — coding rules that reduce common LLM mistakes (`.codex/rules/core` is a symlink to it).
 2. Use `html-artifact` only when the user asks for HTML, or when the deliverable is purely for human reading and richer structure clearly helps. Do not use it for agent prompts, README files, harness docs, or other Markdown-native repo files.
 
 ## Working Mode
@@ -38,8 +38,8 @@ Lean by default. Match ceremony to scope and risk.
 ## Process Before Execution
 
 - unclear or exploratory request: brainstorm first
-- approved requirements plus multi-step code work: plan first
-- newly written requirements or plan docs: review the document before execution
+- an approved spec plus multi-step code work: plan first
+- newly written spec or plan docs: review the document before execution
 - risky behavior change or fragile legacy area: test-first or characterization-first
 - bug, failure, or confusing behavior: systematic-debugging before proposing fixes
 - approved plan with bounded tasks: subagent-driven development
@@ -47,17 +47,17 @@ Lean by default. Match ceremony to scope and risk.
 
 If the user already supplied a clear, approved plan, do not re-run brainstorming.
 
-## Phase Execution
+## Execution
 
-Explicit phase execution implementation work runs through `$phase-execution N` in Codex (or `/phase-execution N` in Claude Code): full cycle from planning to subagent-dev, TDD, debugging, and verification. Phase inventory: `docs/workstreams/<name>/roadmap.md`; work-state in Beads.
+Approved implementation work runs through the **execution skill** (three scopes: task / phase / workstream; entry commands `/phase-execution N` and `/run-phases` in Claude Code, `$phase-execution N` in Codex). Full cycle: planning → dispatch → review → TDD/debugging as routed → verification. Phase inventory: `docs/workstreams/<name>/roadmap.md`; work-state in Beads.
 
 ## Codex And Claude
 
-Codex-native assets live in `.codex/`: skills, custom agents, hooks, rules, config, project facts, and legacy reference docs. Use `$use-codex` for current invocation choices. Codex review/critique remains best-effort: `small` tasks skip it unless risk is unusual; capacity errors get one retry, then proceed without it and log the skip. Claude Code assets under `.claude/` remain as a legacy/source harness for Claude-specific runs.
+`.claude/` is the canonical harness for both tools. `.codex/` holds the Codex view of it: `.codex/skills/*` and `.codex/project` are symlinks into `.claude/`, and each skill ships `agents/openai.yaml` (`policy.allow_implicit_invocation`, the Codex twin of `disable-model-invocation`). Only Codex-native residue is real under `.codex/`: `config.toml`, `rules/default.rules`, `agents/*.toml`, `hooks.json`, — every skill, including `migrate-claude-to-codex` and `codebase-architecture-research`, lives in `.claude/skills/`. Codex is retired as the critic in this repo (2026-08-14); independent critique runs on a spawned critic subagent — see CLAUDE.md §Independent critique.
 
 ## Tools & Subagents
 
-Unsure about a library/SDK/API/CLI (methods, signatures, config, versions)? Use official/reference docs via the `docs-researcher` agent/skill path where available; never invent APIs. Use brainstorming for open-ended project research, tradeoffs, and requirements decisions. Tool routing details live in `.codex/project/tools.md`.
+Unsure about a library/SDK/API/CLI (methods, signatures, config, versions)? Use official/reference docs via the `docs-researcher` agent/skill path where available; never invent APIs. Use the `research` skill for open-ended investigation — comparing providers, evaluating tooling or architecture options, gathering and weighing sources into `docs/research/`. Use brainstorming to settle scope, tradeoffs, and requirements into a spec. Tool routing details live in `.codex/project/tools.md`.
 
 ## Verification
 

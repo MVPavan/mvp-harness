@@ -1,9 +1,22 @@
 {
   "name": "mvp-plugin",
-  "version": "0.1.0",
-  "description": "Reusable agent harness. Run /mvp-plugin:adopt in any repo to copy the .claude + .codex setup, rules, hooks, and beads tracking into it; /mvp-plugin:update keeps it current via a non-destructive three-way merge. One plugin in the mvp-harness marketplace (siblings: code-intel, codex-adapter).",
+  "version": "0.2.0",
+  "description": "Reusable agent-coding harness: one curated skill set for Claude Code and Codex (same skills/ directory), plus /mvp-plugin:adopt, /mvp-plugin:update and /mvp-plugin:doctor to lay the per-repo residue (rules, hooks, CLAUDE.md/AGENTS.md, project overlay, beads) into any repository. One plugin in the mvp-harness marketplace (siblings: code-intel, codex-adapter).",
   "author": {
     "name": "PavanMV",
     "email": "mvpavan42@gmail.com"
-  }
+  },
+  "homepage": "https://github.com/MVPavan/mvp-harness",
+  "repository": "https://github.com/MVPavan/mvp-harness",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "harness",
+    "workflow",
+    "tdd",
+    "review",
+    "planning",
+    "beads"
+  ],
+  "skills": "./skills/"
 }
