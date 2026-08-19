@@ -16,10 +16,11 @@
 #                      skill would load twice) unless --force-duplicate.
 #
 # Idempotent and non-destructive: identical files are skipped, user-owned files
-# are never clobbered, beads is never re-initialised, nothing is `git add`ed.
+# are never clobbered, beads is never re-initialised, nothing is `git add`ed by this
+# script (bd init itself commits .beads/ + .gitignore — see section 0).
 # The judgement half (filling the overlay) is the harness-adopt skill.
 set -euo pipefail
-FORK=0; FORCE_DUP=0
+FORK=0; FORCE_DUP=0; FORK_REFUSED=0
 for arg in "$@"; do
   case "$arg" in
     --fork-skills) FORK=1 ;;
@@ -58,6 +59,41 @@ hp_base_hash() {
   awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$STAMP" 2>/dev/null || true
 }
 
+# --- 0b. Beads FIRST: init the store and point sync at this remote. ------------
+# `bd init` makes a git commit of its own files (.beads/, .gitignore) AND stages any
+# still-untracked file at the paths it knows (CLAUDE.md, AGENTS.md,
+# .claude/settings.json, .codex/*). Running it before the residue is laid keeps that
+# commit to beads' own files; the residue stays uncommitted for the adopter to review
+# and commit. (Verified bd 1.1.0 and 1.2.2; there is no flag to suppress the commit.)
+ensure_yaml_key() {
+  local file="$1" key="$2" val="$3"
+  [ -f "$file" ] || return 0
+  # Escape backslash then double-quote so the YAML string stays valid, and pass the
+  # value via the environment: awk's -v mangles backslashes and re-interprets @host,
+  # ENVIRON does neither.
+  local esc="${val//\\/\\\\}"; esc="${esc//\"/\\\"}"
+  EYK_VAL="$esc" awk -v k="$key" '
+    BEGIN { v = ENVIRON["EYK_VAL"] }
+    index($0, k":") == 1 { print k": \"" v "\""; found=1; next }
+    { print }
+    END { if (!found) print k": \"" v "\"" }
+  ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+}
+if command -v bd >/dev/null 2>&1; then
+  if [ -f "$TARGET/.beads/metadata.json" ]; then
+    hp_skip "beads already initialised (left as-is)"
+  elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
+    hp_ok "bd init (note: bd made one commit of .beads/ + .gitignore — plus any CLAUDE.md/AGENTS.md/.claude/settings.json/.codex files that were already present but untracked; the harness residue laid below is left for you to review and commit)"
+  else
+    hp_warn "bd init failed — run 'bd init' in the repo manually"
+  fi
+  ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
+  url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
+  [ -n "$url" ] && { ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; hp_ok "beads sync.remote -> git+$url"; }
+else
+  hp_warn "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json), then re-run /mvp-plugin:adopt"
+fi
+
 # --- 1. Copy the payload (both harness trees + root instruction files). --------
 # Three-way merge on re-run (/mvp-plugin:update) so a repo's local edits to core
 # files are never silently overwritten: base = last-installed (stamp), local =
@@ -89,7 +125,7 @@ copy_one() {
 }
 while IFS= read -r -d '' src; do
   copy_one "${src#"$TPL"/}"
-done < <(find "$TPL" -type f -not -path "$TPL/beads/*" ! -name harness-manifest.txt ! -path "$TPL/claude/settings.json" -print0)
+done < <(find "$TPL" -type f ! -name harness-manifest.txt ! -path "$TPL/claude/settings.json" -print0)
 # .claude/settings.json is merged as JSON (below), not copied: `claude plugin install
 # --scope project` creates it with enabledPlugins BEFORE adopt runs, and a
 # three-way file merge would treat that as a local edit and leave hooks unwired.
@@ -146,37 +182,6 @@ link_into_claude() {  # $1 = link path rel to target, $2 = link target (relative
 link_into_claude ".codex/project"      "../.claude/project"
 link_into_claude ".codex/rules/core"   "../../.claude/rules/core"
 link_into_claude ".codex/rules/python" "../../.claude/rules/python"
-
-# --- 3. Beads: init the store, ship the policy doc, point sync at this remote. -
-ensure_yaml_key() {
-  local file="$1" key="$2" val="$3"
-  [ -f "$file" ] || return 0
-  # Escape backslash then double-quote so the YAML string stays valid, and pass the
-  # value via the environment: awk's -v mangles backslashes and re-interprets @host,
-  # ENVIRON does neither.
-  local esc="${val//\\/\\\\}"; esc="${esc//\"/\\\"}"
-  EYK_VAL="$esc" awk -v k="$key" '
-    BEGIN { v = ENVIRON["EYK_VAL"] }
-    index($0, k":") == 1 { print k": \"" v "\""; found=1; next }
-    { print }
-    END { if (!found) print k": \"" v "\"" }
-  ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
-}
-if command -v bd >/dev/null 2>&1; then
-  if [ -f "$TARGET/.beads/metadata.json" ]; then
-    hp_skip "beads already initialised (left as-is)"
-  elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
-    hp_ok "bd init"
-  else
-    hp_warn "bd init failed — run 'bd init' in the repo manually"
-  fi
-  mkdir -p "$TARGET/.beads"; copy_one "beads/beads.md"   # three-way, never clobber local edits
-  ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
-  url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
-  [ -n "$url" ] && { ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; hp_ok "beads sync.remote -> git+$url"; }
-else
-  hp_warn "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json), then re-run /mvp-plugin:adopt"
-fi
 
 # --- 4. Gitignore: keep harness scratch/runtime artifacts out of git. ----------
 GI="$TARGET/.gitignore"; MARKER="# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
@@ -254,6 +259,7 @@ if [ $FORK -eq 1 ]; then
   case "$CODEX_ST"  in user:*|cache:*) dup=1 ;; esac
   if [ $dup -eq 1 ] && [ $FORCE_DUP -eq 0 ]; then
     hp_warn "--fork-skills refused: mvp-plugin is enabled on this machine, so forked copies would load every skill twice. Disable the plugin first, or pass --force-duplicate."
+    FORK_REFUSED=1
   else
     for dest in ".claude/skills" ".agents/skills"; do
       mkdir -p "$TARGET/$dest"
@@ -296,3 +302,5 @@ if [ "$conflicts" -gt 0 ]; then
   printf 'NOTE: %s file(s) changed BOTH locally and upstream — your version was kept; review the *.template-new copies.\n' "$conflicts"
 fi
 printf 'NEXT: fill the project overlay (.claude/project/*) from repo reality — the harness-adopt skill does this.\n'
+# --fork-skills was asked for and refused: say so in the exit code too.
+[ "$FORK_REFUSED" -eq 0 ] || exit 3

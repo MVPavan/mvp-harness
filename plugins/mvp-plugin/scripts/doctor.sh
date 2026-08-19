@@ -47,7 +47,8 @@ for f in CLAUDE.md AGENTS.md .codex/config.toml .codex/hooks.json .codex/rules/d
   [ -f "$TARGET/$f" ] && P "present: $f" || F "missing: $f (run adopt)"
 done
 for l in .codex/project .codex/rules/core .codex/rules/python; do
-  if [ -L "$TARGET/$l" ]; then P "symlink: $l -> $(readlink "$TARGET/$l")"
+  if [ -L "$TARGET/$l" ] && [ -e "$TARGET/$l" ]; then P "symlink: $l -> $(readlink "$TARGET/$l")"
+  elif [ -L "$TARGET/$l" ]; then F "dangling symlink: $l -> $(readlink "$TARGET/$l") (target missing — run adopt, or commit the .claude/ side)"
   elif [ -e "$TARGET/$l" ]; then W "$l is a real path, not a symlink into .claude/ — two copies can drift (adopt leaves it alone; replace it by hand if you want one source)"
   else F "missing: $l (run adopt)"; fi
 done
@@ -113,20 +114,28 @@ if command -v bd >/dev/null 2>&1; then
   if [ -n "$bdnum" ] && [ "$(printf '%s\n1.1\n' "$bdnum" | sort -V | head -1)" != "1.1" ]; then
     W "bd $bdnum is older than 1.1 — 'bd prime --hook-json' is missing, so the SessionStart hook silently injects nothing; upgrade: npm i -g @beads/bd"
   fi
-  if [ -f "$TARGET/.beads/metadata.json" ]; then P "beads initialised (.beads/metadata.json)"; else W "beads not initialised — run adopt or 'bd init'"; fi
-  [ -f "$TARGET/.beads/config.yaml" ] && grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" \
-    && P "beads sync.remote set" || W "beads sync.remote not set (no git origin?)"
+  if [ -f "$TARGET/.beads/metadata.json" ]; then
+    P "beads initialised (.beads/metadata.json)"
+    if grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
+    elif git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then W "beads sync.remote not set although the repo has an origin — re-run adopt"
+    else W "beads sync.remote not set (repo has no git origin yet; adopt sets it once one exists)"; fi
+  else
+    W "beads not initialised — run adopt or 'bd init'"
+  fi
 else
   W "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json)"
 fi
 
 # 6. Overlay filled (not still skeleton).
-skeletons=0
-for f in "$TARGET/.claude/project"/*.md; do
-  [ -e "$f" ] || continue
-  grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
-done
-if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left)"; else W "$skeletons overlay file(s) still skeletons — run the harness-adopt skill to fill them"; fi
+if [ -d "$TARGET/.claude/project" ] && ls "$TARGET/.claude/project"/*.md >/dev/null 2>&1; then
+  skeletons=0
+  for f in "$TARGET/.claude/project"/*.md; do
+    grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
+  done
+  if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left)"; else W "$skeletons overlay file(s) still skeletons — run the harness-adopt skill to fill them"; fi
+else
+  W "project overlay absent (.claude/project has no *.md) — run adopt, then the harness-adopt skill"
+fi
 
 # 7. Residue version: manifest present (must be committed), staleness, conflicts.
 STAMP="$TARGET/.harness-manifest.txt"

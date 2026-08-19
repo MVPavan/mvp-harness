@@ -38,8 +38,14 @@ This command lays down only what a plugin cannot carry.
      `.codex/rules/python -> ../../.claude/rules/python` (symlinks; never
      replaces a real directory the repo already has).
    - Drops the project-overlay skeletons under `.claude/project/`.
-   - Initialises beads (`bd`) if absent and points its sync at the repo's git
-     origin; appends the harness block to `.gitignore`.
+   - Initialises beads (`bd`) **first**, if absent, and points its sync at the
+     repo's git origin; appends the harness block to `.gitignore`. Know that
+     `bd init` itself makes one git commit (`.beads/` + `.gitignore`, plus any
+     `CLAUDE.md`/`AGENTS.md`/`.claude/settings.json`/`.codex/*` that were
+     already present but untracked — there is no flag to stop it). It does not
+     edit CLAUDE.md/AGENTS.md, add skills, or change global config (adopt
+     passes `--skip-agents`). It sets the repo's `core.hooksPath` to
+     `.beads/hooks` (local git config), chaining any hooks the repo already had.
    - Writes `.agents/plugins/marketplace.json` (repo-discoverable Codex
      marketplace) and recommends the marketplace in `.claude/settings.json`
      (`extraKnownMarketplaces`) so teammates are prompted to install.
@@ -50,7 +56,7 @@ This command lays down only what a plugin cannot carry.
      would load and every skill would appear twice; pass `--force-duplicate`
      only if you know that and mean it.
 
-   It is idempotent and never `git add`s.
+   It is idempotent and never `git add`s (only `bd init`'s own commit, above).
 
 2. **Adapt (judgement).** Use the **harness-adopt** skill to replace the
    overlay skeletons in `.claude/project/*` with facts derived from THIS repo
@@ -58,8 +64,14 @@ This command lays down only what a plugin cannot carry.
    the symlink — there is one overlay, not two.)
 
 3. **Review.** Present `.claude/project/adoption-report.md` and stop. Do not
-   commit or `git add` — let the user review first. Remind them to commit
-   `.harness-manifest.txt` (it is the merge base for `update`).
+   commit or `git add` — let the user review first. Remind them to commit the
+   whole residue including `.harness-manifest.txt` (the merge base for
+   `update`): **teammates get hooks, rules, and the overlay only from that
+   commit.** Skills are not in the repo — a teammate installs the plugin
+   (Claude Code prompts from `extraKnownMarketplaces`; Codex reads
+   `.agents/plugins/marketplace.json`), which works once the marketplace repo
+   is reachable from their machine (the recommendation points at
+   `MVPavan/mvp-harness` on GitHub).
 
 If the installer warns that `bd` is missing, tell the user to run
 `npm i -g @beads/bd`, then re-run this command.

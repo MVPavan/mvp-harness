@@ -91,6 +91,45 @@ CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/in
 chk "a repo's own hooks block is kept, not overwritten" '! grep -q bd-prime "$FIX2/.claude/settings.json" && grep -q "has its own hooks block" /tmp/hp-install4.log'
 rm -rf "$FIX2"
 
+hdr "bd init commit stays contained (adopt leaves the residue for the adopter to commit)"
+if command -v bd >/dev/null 2>&1; then
+  FIX3="$(mktemp -d)"; git -C "$FIX3" init -q; git -C "$FIX3" config user.email t@example.com; git -C "$FIX3" config user.name t; git -C "$FIX3" remote add origin https://github.com/example/fix3.git; git -C "$FIX3" commit --allow-empty -qm init
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX3" bash "$PLUGIN/scripts/install-harness.sh" >/tmp/hp-install5.log 2>&1
+  chk "bd init made exactly one commit" '[ "$(git -C "$FIX3" rev-list --count HEAD)" -eq 2 ]'
+  chk "that commit contains only .beads/ and .gitignore" '! git -C "$FIX3" show --name-only --format= HEAD | grep -vE "^\.beads/|^\.gitignore$" | grep -q .'
+  chk "CLAUDE.md / AGENTS.md / .codex / settings.json left uncommitted for review" 'git -C "$FIX3" status --short | grep -qE "CLAUDE.md" && git -C "$FIX3" status --short | grep -qE "\.codex/" && git -C "$FIX3" status --short | grep -qE "\.claude/"'
+  chk "CLAUDE.md untouched by bd (no BEADS INTEGRATION block)" '! grep -q "BEGIN BEADS INTEGRATION" "$FIX3/CLAUDE.md" && ! grep -q "BEGIN BEADS INTEGRATION" "$FIX3/AGENTS.md"'
+  chk "bd created no skill of its own" '[ ! -e "$FIX3/.agents/skills/beads" ] && [ ! -e "$FIX3/.claude/skills/beads" ]'
+  chk ".beads/beads.md policy doc present" '[ -f "$FIX3/.beads/beads.md" ]'
+  rm -rf "$FIX3"
+else
+  printf '  SKIP  bd not present\n'
+fi
+
+hdr "doctor honesty: dangling symlinks, absent overlay, beads wording"
+FIX4="$(mktemp -d)"; git -C "$FIX4" init -q; git -C "$FIX4" config user.email t@example.com; git -C "$FIX4" config user.name t; git -C "$FIX4" remote add origin https://github.com/example/fix4.git; git -C "$FIX4" commit --allow-empty -qm init
+mkdir -p "$FIX4/.codex/rules"; ln -s ../.claude/project "$FIX4/.codex/project"; ln -s ../../.claude/rules/core "$FIX4/.codex/rules/core"; ln -s ../../.claude/rules/python "$FIX4/.codex/rules/python"
+CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/doctor.sh" >/tmp/hp-doctor4.log 2>&1 || true
+chk "dangling symlink reported as FAIL, not PASS" 'grep -q "FAIL  dangling symlink: .codex/project" /tmp/hp-doctor4.log && ! grep -q "PASS  symlink: .codex/project" /tmp/hp-doctor4.log'
+chk "absent overlay is not reported as filled" '! grep -q "project overlay filled" /tmp/hp-doctor4.log && grep -q "project overlay absent" /tmp/hp-doctor4.log'
+chk "uninitialised beads does not blame a missing origin" '! grep -q "no git origin" /tmp/hp-doctor4.log'
+rm -rf "$FIX4"
+
+hdr "--fork-skills refusal exits non-zero"
+plugin_state="$(PLUGIN="$PLUGIN" bash -c '. "$PLUGIN/scripts/lib/common.sh"; printf "%s %s" "$(hp_claude_plugin_status)" "$(hp_codex_plugin_status)"' 2>/dev/null)"
+if ! printf '%s' "$plugin_state" | grep -qE 'user:|project:|local:|cache:'; then
+  printf '  SKIP  plugin not enabled on this machine (refusal path not reachable)\n'
+else
+  FIX5="$(mktemp -d)"; git -C "$FIX5" init -q; git -C "$FIX5" config user.email t@example.com; git -C "$FIX5" config user.name t; git -C "$FIX5" commit --allow-empty -qm init
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX5" bash "$PLUGIN/scripts/install-harness.sh" --fork-skills >/tmp/hp-install6.log 2>&1; rc_fork=$?
+  chk "refused fork exits 3" '[ "$rc_fork" -eq 3 ] && grep -q "fork-skills refused" /tmp/hp-install6.log'
+  chk "refused fork copied nothing" '[ ! -d "$FIX5/.claude/skills" ]'
+  rm -rf "$FIX5"
+fi
+
+hdr "template settings.json is stable under claude plugin install (no hook descriptions)"
+chk "no description keys in template hooks" '! grep -q "\"description\"" "$PLUGIN/template/claude/settings.json"'
+
 hdr "claude plugin validate (best-effort)"
 if command -v claude >/dev/null 2>&1; then
   if claude plugin validate "$PLUGIN" >/tmp/hp-validate.log 2>&1; then ok "plugin validate"; else no "plugin validate (see /tmp/hp-validate.log)"; fi

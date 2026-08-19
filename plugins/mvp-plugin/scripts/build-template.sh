@@ -110,6 +110,13 @@ for event in list(hooks):
         hooks[event] = kept
     else:
         del hooks[event]
+# `claude plugin install --scope project` rewrites settings.json in its own shape
+# and drops unknown keys (our hook "description"s), so a repo that adopts then
+# installs would see a spurious diff. Ship the hooks without descriptions; the
+# explanations live in the plugin README. (Source harness keeps them.)
+for event in hooks.values():
+    for group in event:
+        group.pop("description", None)
 # Recommend the mvp-harness marketplace to teammates of the adopted repo, so
 # Claude Code prompts them to install the plugin that carries the skills.
 data.setdefault("extraKnownMarketplaces", {}).setdefault(
