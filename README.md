@@ -1,43 +1,72 @@
 # mvp-harness
 
-A single Claude Code plugin **marketplace** bundling PavanMV's agent-harness plugins.
+A plugin **marketplace** bundling PavanMV's agent-harness plugins — one catalog,
+installable from both **Claude Code** and **Codex**.
 
 ## Plugins
 
-| Plugin | Version | What it does |
+| Plugin | What it does | Tools |
 | --- | --- | --- |
-| `mvp-plugin` | 0.1.0 | Copy a self-contained agent harness into any repo — rules, skills, agents, hooks, `CLAUDE.md`/`AGENTS.md`, beads tracking. `adopt` installs, `doctor` verifies, `update` re-syncs. |
-| `code-intel` | 0.1.0 | Graph-first code intelligence: serena & CBM MCP servers + ast-grep. Query the symbol graph before reading files to cut tokens on large repos. |
-| `codex-adapter` | 1.2.0 | Call OpenAI Codex (gpt-5.x) from Claude Code via `codex exec` — roles, native review, flag pass-through, agent-quiet output, true concurrency, no broker. |
+| [`mvp-plugin`](plugins/mvp-plugin/) | One curated agent-coding harness: 43 skills (brainstorming, planning, execution, code review, debugging, TDD, research, security, …) read in place from the plugin by both tools, plus 4 agents (Claude Code only; their Codex twins ship as TOML in the residue). `adopt` lays the per-repo residue (rules, hooks, `CLAUDE.md`/`AGENTS.md`, project overlay, beads); `update` re-syncs it non-destructively; `doctor` verifies the wiring. | Claude Code + Codex |
+| [`code-intel`](plugins/code-intel/) | Graph-first code intelligence: serena & CBM MCP servers + ast-grep. Query the symbol graph before reading files to cut tokens on large repos. | Claude Code |
+| [`codex-adapter`](plugins/codex-adapter/) | Call OpenAI Codex (gpt-5.x) from Claude Code via `codex exec` — roles, native review, flag pass-through, agent-quiet output, true concurrency, no broker. | Claude Code |
+
+Versions live in [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)
+(Claude Code catalog) and [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
+(Codex catalog); each plugin's README is its full doc.
+
+## Install
+
+Register the marketplace once, then install by `name@marketplace`. Adding the
+marketplace only makes plugins discoverable; it does not install anything.
+
+**Claude Code**
+
+```text
+/plugin marketplace add MVPavan/mvp-harness      # or a local clone path
+/plugin install mvp-plugin@mvp-harness           # user scope (everywhere) or project scope (this repo; teammates prompted)
+/plugin install code-intel@mvp-harness
+/plugin install codex-adapter@mvp-harness
+```
+
+**Codex** (CLI ≥ 0.122; user-level only)
+
+```bash
+codex plugin marketplace add MVPavan/mvp-harness
+codex plugin add mvp-plugin@mvp-harness          # start a new session afterwards
+```
+
+## Use (mvp-plugin quickstart)
+
+```text
+1. Install the plugin (above) — skills are now available in every repo (user
+   scope) or in that repo (project scope):
+     Claude Code: /mvp-plugin:<skill>        Codex: $<skill>
+2. In a repo you want wired up:
+     /mvp-plugin:adopt        ($adopt)       # lay rules, hooks, CLAUDE.md/AGENTS.md, overlay, beads
+3. Verify:
+     /mvp-plugin:doctor       ($doctor)      # PASS/WARN/FAIL per check, with the fix
+4. Commit the residue — that is how teammates get it; they install the plugin
+   themselves (Claude Code prompts via extraKnownMarketplaces; Codex teammates
+   find the marketplace in the repo's .agents/plugins/marketplace.json and run
+   the two install commands once).
+```
+
+Details — scopes, `update`, `--fork-skills`, the residue model, publish workflow,
+tests: [`plugins/mvp-plugin/README.md`](plugins/mvp-plugin/README.md).
 
 ## Layout
 
 ```
 mvp-harness/
-├── .claude-plugin/
-│   └── marketplace.json   # the one catalog; lists all three plugins
+├── .claude-plugin/marketplace.json      # Claude Code catalog: all three plugins
+├── .agents/plugins/marketplace.json     # Codex catalog: mvp-plugin
 └── plugins/
-    ├── mvp-plugin/        └── .claude-plugin/plugin.json
-    ├── code-intel/        └── .claude-plugin/plugin.json
-    └── codex-adapter/     └── .claude-plugin/plugin.json
+    ├── mvp-plugin/                      # .claude-plugin/ + .codex-plugin/ manifests, one skills/ dir
+    ├── code-intel/                      # .claude-plugin/plugin.json
+    └── codex-adapter/                   # .claude-plugin/plugin.json
 ```
 
-Each plugin is referenced in-tree via `"source": "./plugins/<name>"`.
-
-## Install
-
-Register the marketplace once (local path or, once published, the GitHub URL):
-
-```
-/plugin marketplace add <path-to>/mvp-harness
-```
-
-Then install any plugin by `name@marketplace`:
-
-```
-/plugin install mvp-plugin@mvp-harness
-/plugin install code-intel@mvp-harness
-/plugin install codex-adapter@mvp-harness
-```
-
-Adding the marketplace only makes the plugins available; it does not install them.
+Each plugin is referenced in-tree: `"source": "./plugins/<name>"` in the Claude
+Code catalog; `{"source": "local", "path": "./plugins/mvp-plugin"}` in the Codex
+catalog.
