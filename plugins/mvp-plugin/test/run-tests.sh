@@ -3,7 +3,7 @@
 # account needed): adopt into a fresh repo, verify everything landed and wired,
 # check idempotency, and verify the non-destructive update. Exit non-zero on any fail.
 #
-# Host:      PLUGIN_DIR=external/mvp-plugin bash external/mvp-plugin/test/run-tests.sh
+# Host:      PLUGIN_DIR=plugins/mvp-plugin bash plugins/mvp-plugin/test/run-tests.sh
 # Container: default ENTRYPOINT (PLUGIN_DIR=/opt/mvp-plugin).
 set -u
 PLUGIN="${PLUGIN_DIR:-/opt/mvp-plugin}"
@@ -76,6 +76,20 @@ chk "doctor reports 0 fail" 'grep -q "0 fail" /tmp/hp-doctor.log'
 hdr "idempotency (re-adopt)"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/install-harness.sh" >/tmp/hp-install2.log 2>&1
 chk "second run copies 0 new, 0 updated" 'grep -q "0 new, 0 core updated" /tmp/hp-install2.log'
+
+hdr "settings.json pre-created by 'claude plugin install --scope project' (hooks must still get wired)"
+FIX2="$(mktemp -d)"; git -C "$FIX2" init -q; git -C "$FIX2" commit --allow-empty -qm init
+mkdir -p "$FIX2/.claude"; printf '{\n  "enabledPlugins": {\n    "mvp-plugin@mvp-harness": true\n  }\n}\n' > "$FIX2/.claude/settings.json"
+CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/install-harness.sh" >/tmp/hp-install3.log 2>&1
+chk "hooks merged into pre-existing settings.json" 'grep -q "\"hooks\"" "$FIX2/.claude/settings.json" && grep -q bd-prime "$FIX2/.claude/settings.json"'
+chk "enabledPlugins preserved" 'grep -q enabledPlugins "$FIX2/.claude/settings.json"'
+chk "marketplace recommendation merged" 'grep -q extraKnownMarketplaces "$FIX2/.claude/settings.json"'
+chk "no settings.json.template-new conflict" '[ ! -e "$FIX2/.claude/settings.json.template-new" ]'
+chk "settings.json still valid JSON" 'python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
+printf '{\n  "hooks": {"PreToolUse": []}\n}\n' > "$FIX2/.claude/settings.json"
+CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/install-harness.sh" >/tmp/hp-install4.log 2>&1
+chk "a repo's own hooks block is kept, not overwritten" '! grep -q bd-prime "$FIX2/.claude/settings.json" && grep -q "has its own hooks block" /tmp/hp-install4.log'
+rm -rf "$FIX2"
 
 hdr "claude plugin validate (best-effort)"
 if command -v claude >/dev/null 2>&1; then

@@ -74,15 +74,26 @@ try:
 except Exception:
     print("unknown"); sys.exit()
 entry = data.get("projects", {}).get(target) or data.get("projects", {}).get(str(pathlib.Path(target).resolve())) or {}
-print(entry.get("trust_level", "unset"))
+# Codex approves repo hooks one by one (interactive prompt) and records each as
+# hooks.state."<repo>/.codex/hooks.json:<event>:i:j".trusted_hash — that, not
+# trust_level, is what actually lets a hook run.
+prefixes = (target + "/.codex/hooks.json:", str(pathlib.Path(target).resolve()) + "/.codex/hooks.json:")
+approved = sum(1 for k in data.get("hooks", {}).get("state", {}) if k.startswith(prefixes))
+print(entry.get("trust_level", "unset"), approved)
 PY
 )"
-  case "$trust" in
-    trusted) P "codex: project trust_level=trusted (hooks can run)" ;;
-    unset)   W "codex: this project has no trust_level in codex config — open the repo in codex and accept the trust/hooks prompt (hooks.json is inert until then)" ;;
+  trust_level="${trust%% *}"; trust_hooks="${trust#* }"; [ "$trust_hooks" = "$trust" ] && trust_hooks=0
+  n_hooks="$(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["hooks"]; print(sum(len(g["hooks"]) for ev in h.values() for g in ev))' "$TARGET/.codex/hooks.json" 2>/dev/null || echo '?')"
+  case "$trust_level" in
+    trusted) P "codex: project trust_level=trusted" ;;
+    unset)   W "codex: this project has no trust_level in codex config — open the repo in codex and accept the trust prompt" ;;
     unknown) W "codex: could not read codex config to confirm trust — hooks.json may be inert until the repo is trusted" ;;
-    *)       W "codex: project trust_level=$trust — hooks will not run until the repo is trusted" ;;
+    *)       W "codex: project trust_level=$trust_level — hooks will not run until the repo is trusted" ;;
   esac
+  if [ "$trust_level" != unknown ]; then
+    if [ "$trust_hooks" -ge "${n_hooks:-1}" ] 2>/dev/null; then P "codex: $trust_hooks/$n_hooks repo hooks approved (hooks.state) — hooks.json is live"
+    else W "codex: $trust_hooks/$n_hooks repo hooks approved — open the repo interactively in codex once and accept the hooks prompt (hooks.json is inert until then; exec/non-interactive runs never prompt)"; fi
+  fi
 fi
 [ -f "$TARGET/.agents/plugins/marketplace.json" ] && P "repo-discoverable Codex marketplace (.agents/plugins/marketplace.json)" || W "no .agents/plugins/marketplace.json — teammates cannot discover the plugin from the repo (re-run adopt)"
 
@@ -97,12 +108,16 @@ fi
 
 # 5. Beads.
 if command -v bd >/dev/null 2>&1; then
-  P "bd on PATH ($(bd version 2>/dev/null | head -1))"
+  bdv="$(bd version 2>/dev/null | head -1)"; P "bd on PATH ($bdv)"
+  bdnum="$(printf '%s' "$bdv" | grep -oE '[0-9]+\.[0-9]+' | head -1)"
+  if [ -n "$bdnum" ] && [ "$(printf '%s\n1.1\n' "$bdnum" | sort -V | head -1)" != "1.1" ]; then
+    W "bd $bdnum is older than 1.1 — 'bd prime --hook-json' is missing, so the SessionStart hook silently injects nothing; upgrade: npm i -g @beads/bd"
+  fi
   if [ -f "$TARGET/.beads/metadata.json" ]; then P "beads initialised (.beads/metadata.json)"; else W "beads not initialised — run adopt or 'bd init'"; fi
   [ -f "$TARGET/.beads/config.yaml" ] && grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" \
     && P "beads sync.remote set" || W "beads sync.remote not set (no git origin?)"
 else
-  W "bd not found — install: npm i -g @beads/bd (if its binary download 404s, pin a published release: npm i -g @beads/bd@1.0.4)"
+  W "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json)"
 fi
 
 # 6. Overlay filled (not still skeleton).

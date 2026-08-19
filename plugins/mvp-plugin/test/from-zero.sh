@@ -5,7 +5,7 @@
 #   phase 2  install bd  -> via the exact command the installer recommends
 #   phase 3  verify wired -> the full Tier-1 suite goes green
 # Container-only (a host normally already has bd). Run with the plugin mounted RO:
-#   docker run --rm -v "$PWD/external/mvp-plugin:/opt/mvp-plugin:ro" \
+#   docker run --rm -v "$PWD/plugins/mvp-plugin:/opt/mvp-plugin:ro" \
 #     -e PLUGIN_DIR=/opt/mvp-plugin node:22-bookworm bash /opt/mvp-plugin/test/from-zero.sh
 set -u
 PLUGIN="${PLUGIN_DIR:-/opt/mvp-plugin}"
@@ -29,8 +29,7 @@ echo "$out" | grep -q "bd not found" || fail "installer should warn that bd is m
 echo "OK: harness core copied on a clean machine; bd-install guidance shown"
 
 hdr "phase 2: INSTALL bd via the documented command"
-# Pinned to a published release — npm 'latest' (1.0.5) currently 404s its binary.
-npm install -g @beads/bd@1.0.4 >/dev/null 2>&1 || fail "npm install -g @beads/bd@1.0.4"
+npm install -g @beads/bd >/dev/null 2>&1 || fail "npm install -g @beads/bd"
 command -v bd >/dev/null 2>&1 || fail "bd still not on PATH after install"
 echo "OK installed: $(bd version 2>&1 | head -1)"
 

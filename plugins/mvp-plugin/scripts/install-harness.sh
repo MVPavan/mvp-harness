@@ -89,7 +89,10 @@ copy_one() {
 }
 while IFS= read -r -d '' src; do
   copy_one "${src#"$TPL"/}"
-done < <(find "$TPL" -type f -not -path "$TPL/beads/*" ! -name harness-manifest.txt -print0)
+done < <(find "$TPL" -type f -not -path "$TPL/beads/*" ! -name harness-manifest.txt ! -path "$TPL/claude/settings.json" -print0)
+# .claude/settings.json is merged as JSON (below), not copied: `claude plugin install
+# --scope project` creates it with enabledPlugins BEFORE adopt runs, and a
+# three-way file merge would treat that as a local edit and leave hooks unwired.
 
 # Hook scripts must stay executable (settings.json invokes them directly).
 for d in "$TARGET/.claude/hooks" "$TARGET/.codex/hooks"; do
@@ -172,7 +175,7 @@ if command -v bd >/dev/null 2>&1; then
   url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
   [ -n "$url" ] && { ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; hp_ok "beads sync.remote -> git+$url"; }
 else
-  hp_warn "bd not found — install: npm i -g @beads/bd (if the binary download 404s, pin a published release: npm i -g @beads/bd@1.0.4), then re-run /mvp-plugin:adopt"
+  hp_warn "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json), then re-run /mvp-plugin:adopt"
 fi
 
 # --- 4. Gitignore: keep harness scratch/runtime artifacts out of git. ----------
@@ -208,20 +211,40 @@ JSON
   hp_ok "wrote .agents/plugins/marketplace.json (teammates: codex plugin add mvp-plugin@mvp-harness)"; copied=$((copied+1))
 fi
 SJ="$TARGET/.claude/settings.json"
-if [ -f "$SJ" ]; then
-  if python3 - "$SJ" <<'PY'
+if [ ! -f "$SJ" ]; then
+  cp -p "$TPL/claude/settings.json" "$SJ"; hp_ok ".claude/settings.json (hooks + marketplace)"; copied=$((copied+1))
+else
+  # Merge, never overwrite: add the harness hooks only if the repo has no hooks
+  # block at all (a repo's own hooks are user-owned); add the marketplace
+  # recommendation if missing. Atomic write so a failure never truncates settings.
+  sj_res="$(python3 - "$SJ" "$TPL/claude/settings.json" <<'PYMERGE'
 import json, os, sys
-p = sys.argv[1]
-d = json.load(open(p))
+p, tpl = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(open(p)); t = json.load(open(tpl))
+except Exception:
+    print("invalid"); sys.exit()
+changed = []
+if "hooks" not in d:
+    d["hooks"] = t["hooks"]; changed.append("hooks")
 m = d.setdefault("extraKnownMarketplaces", {})
 if "mvp-harness" not in m:
-    m["mvp-harness"] = {"source": {"source": "github", "repo": "MVPavan/mvp-harness"}}
+    m["mvp-harness"] = t["extraKnownMarketplaces"]["mvp-harness"]; changed.append("marketplace")
+if changed:
     tmp = p + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(d, fh, indent=2); fh.write("\n")
     os.replace(tmp, p)   # never leave a truncated settings.json behind
-PY
-  then hp_ok "settings.json: extraKnownMarketplaces.mvp-harness recommended"; else hp_warn "settings.json: could not add extraKnownMarketplaces (invalid JSON?)"; fi
+print(",".join(changed) or "current")
+print("own-hooks" if "hooks" not in changed and d.get("hooks") != t["hooks"] else "-")
+PYMERGE
+)"
+  case "${sj_res%%$'\n'*}" in
+    invalid)  hp_warn "settings.json: not valid JSON — merge the harness hooks + extraKnownMarketplaces by hand" ;;
+    current)  : ;;
+    *)        hp_ok "settings.json: merged ${sj_res%%$'\n'*}"; overwritten=$((overwritten+1)) ;;
+  esac
+  case "$sj_res" in *own-hooks) hp_warn "settings.json: has its own hooks block (kept) — merge the harness hooks from the plugin template by hand if wanted" ;; esac
 fi
 
 # --- 4c. Optional: fork the skills into the repo (explicit, rare). ------------

@@ -71,16 +71,27 @@ hp_hash() {
 #   user:<version> | project:<version> | cache:<version> | none | no-cli
 hp_claude_plugin_status() {
   if command -v claude >/dev/null 2>&1; then
+    # `plugin list --json` returns project-scope rows for EVERY repo on the machine
+    # (each with projectPath); only this repo's row counts. Rank: project (this
+    # repo) > local > user.
     claude plugin list --json 2>/dev/null | python3 -c '
-import json, sys
+import json, sys, os
+target = os.path.realpath(sys.argv[1])
+rank = {"project": 0, "local": 1, "user": 2}
+best = None
 try:
-    rows = json.load(sys.stdin)
-    for r in rows:
-        if str(r.get("id", "")).startswith("mvp-plugin@") and r.get("enabled", True):
-            print(str(r.get("scope", "user")) + ":" + str(r.get("version", "?"))); sys.exit()
+    for r in json.load(sys.stdin):
+        if not str(r.get("id", "")).startswith("mvp-plugin@") or not r.get("enabled", True):
+            continue
+        scope = str(r.get("scope", "user"))
+        pp = r.get("projectPath")
+        if scope in ("project", "local") and pp and os.path.realpath(pp) != target:
+            continue
+        if best is None or rank.get(scope, 9) < rank.get(best[0], 9):
+            best = (scope, str(r.get("version", "?")))
 except Exception:
     pass
-print("none")'
+print(best[0] + ":" + best[1] if best else "none")' "$(hp_target)"
     return
   fi
   local c="$HOME/.claude/plugins/cache/mvp-harness/mvp-plugin"

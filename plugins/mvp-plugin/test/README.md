@@ -9,8 +9,8 @@ installed exactly as the plugin recommends), copies the plugin, and runs the
 suite against a throwaway target repo.
 
 ```bash
-# from the orchestrators repo root
-docker build -f external/mvp-plugin/test/Dockerfile -t mvp-plugin-test external/mvp-plugin
+# from the mvp-harness repo root
+docker build -f plugins/mvp-plugin/test/Dockerfile -t mvp-plugin-test plugins/mvp-plugin
 docker run --rm mvp-plugin-test
 ```
 
@@ -19,7 +19,7 @@ trees + `CLAUDE.md`/`AGENTS.md` land; `bd init` does **not** pollute `AGENTS.md`
 hooks are wired and executable; `settings.json` has no machine-local path; beads
 initialises with `sync.remote` pointed at the repo origin; no stray `.agents/`;
 overlay skeletons + `.gitignore` block present; the payload carries **no**
-project/machine strings; the vendored codex-adapter is intact and parseable; the
+project/machine strings; the
 adopt is idempotent on re-run; and `claude plugin validate` passes (if the CLI is present).
 
 ## From-zero clean-room
@@ -29,7 +29,7 @@ still copies and the installer guides the `bd` install, then after installing
 beads the full suite goes green.
 
 ```bash
-docker run --rm -v "$PWD/external/mvp-plugin:/opt/mvp-plugin:ro" \
+docker run --rm -v "$PWD/plugins/mvp-plugin:/opt/mvp-plugin:ro" \
   -e PLUGIN_DIR=/opt/mvp-plugin node:22-bookworm \
   bash /opt/mvp-plugin/test/from-zero.sh
 ```
@@ -39,7 +39,7 @@ docker run --rm -v "$PWD/external/mvp-plugin:/opt/mvp-plugin:ro" \
 Uses your real `bd`/`codex`/`claude`:
 
 ```bash
-PLUGIN_DIR=external/mvp-plugin bash external/mvp-plugin/test/run-tests.sh
+PLUGIN_DIR=plugins/mvp-plugin bash plugins/mvp-plugin/test/run-tests.sh
 ```
 
 ## Files
@@ -48,8 +48,7 @@ PLUGIN_DIR=external/mvp-plugin bash external/mvp-plugin/test/run-tests.sh
 - `run-tests.sh` — the Tier-1 suite (host-runnable via `PLUGIN_DIR=`).
 - `from-zero.sh` — clean-room bootstrap (no bd → install → green).
 
-## Note on the beads install pin
+## Note on the beads version
 
-The image pins `@beads/bd@1.0.4`. npm's *latest* (1.0.5) currently points past
-the newest published GitHub release, so its postinstall binary download 404s on a
-clean machine. Pin a published release until upstream catches up.
+The image installs npm *latest* `@beads/bd`. The residue's SessionStart hook calls
+`bd prime --hook-json`, which needs bd ≥ 1.1; `doctor` WARNs on an older bd.

@@ -46,7 +46,7 @@ and run the two commands once.
 External tools the adopted repo uses:
 
 - **beads** (`bd`) — task tracking. Install: `npm i -g @beads/bd` (if the binary
-  download 404s, pin a published release: `npm i -g @beads/bd@1.0.4`).
+  download 404s, pin a published release ≥ 1.1 — the SessionStart hook needs `bd prime --hook-json`).
 - **codex** — only for Codex users: `npm i -g @openai/codex && codex login`.
 
 ## `adopt` in a repo
