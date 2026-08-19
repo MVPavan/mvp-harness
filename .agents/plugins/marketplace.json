@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "mvp-plugin",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "Reusable agent-coding harness: one curated skill set for Claude Code and Codex, plus adopt/update/doctor to lay the per-repo residue (rules, hooks, CLAUDE.md/AGENTS.md, project overlay, beads) into any repository.",
       "source": {
         "source": "local",
