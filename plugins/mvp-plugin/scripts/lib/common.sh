@@ -75,11 +75,11 @@ hp_claude_plugin_status() {
 import json, sys
 try:
     rows = json.load(sys.stdin)
+    for r in rows:
+        if str(r.get("id", "")).startswith("mvp-plugin@") and r.get("enabled", True):
+            print(str(r.get("scope", "user")) + ":" + str(r.get("version", "?"))); sys.exit()
 except Exception:
-    print("none"); sys.exit()
-for r in rows:
-    if str(r.get("id", "")).startswith("mvp-plugin@") and r.get("enabled", True):
-        print(str(r.get("scope", "user")) + ":" + str(r.get("version", "?"))); sys.exit()
+    pass
 print("none")'
     return
   fi
@@ -92,11 +92,11 @@ hp_codex_plugin_status() {
 import json, sys
 try:
     data = json.load(sys.stdin)
+    for r in data.get("installed", []):
+        if r.get("name") == "mvp-plugin" and r.get("installed", True) and r.get("enabled", True):
+            print("user:" + str(r.get("version", "?"))); sys.exit()
 except Exception:
-    print("none"); sys.exit()
-for r in data.get("installed", []):
-    if r.get("name") == "mvp-plugin" and r.get("installed", True) and r.get("enabled", True):
-        print("user:" + str(r.get("version", "?"))); sys.exit()
+    pass
 print("none")'
     return
   fi

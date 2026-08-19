@@ -1,6 +1,6 @@
 # publish-info — written by scripts/publish-plugin.sh; do not edit.
 plugin-version	0.2.0
 source-commit	bc22a10
-published-at	2026-08-19T10:46:30Z
+published-at	2026-08-19T11:00:14Z
 skills	43
 agents	4

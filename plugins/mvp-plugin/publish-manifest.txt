@@ -11,6 +11,8 @@
 #   skip     <dest-rel-prefix>/   exempt from the neutrality audit (a skill whose SUBJECT is those paths)
 #   pattern  <regex>   provider-neutrality audit: a shipped text line matching it must also match NEUTRAL (below) or the publish fails
 #   neutral  <regex>   a line matching any `neutral` regex is a two-branch phrase and passes the audit
+#   (machine paths and project names are NOT audit patterns: the genericise sweep rewrites them and the
+#    leak check fails on survivors — see scripts/lib/genericize.sh)
 #
 # Skills are copied as REAL directories (no symlinks): the plugin cache is a
 # clone of mvp-harness and cannot point into the source harness.
@@ -45,12 +47,10 @@ pattern  TodoWrite
 pattern  SendMessage
 pattern  \.claude/skills/
 pattern  \.claude/commands
+pattern  \.claude/scripts
 pattern  \.codex/skills/
 pattern  reference_harnesses
 pattern  harness_lifecycle
-pattern  /home/
-pattern  /data/codes
 neutral  Claude Code:
 neutral  \(Claude Code
 neutral  Codex:
-neutral  foreign-repo

@@ -35,7 +35,7 @@ esac
 case "$CODEX_ST" in user:*)
   [ "$forked_codex" -gt 0 ] && W "DUPLICATE: plugin enabled in Codex AND $forked_codex forked skill(s) in .agents/skills/ — remove the copies or disable the plugin" ;;
 esac
-case "$CLAUDE_ST$CODEX_ST" in *user:*|*project:*|*local:*) : ;; *)
+case "$CLAUDE_ST$CODEX_ST" in *user:*|*project:*|*local:*|*cache:*) : ;; *)
   [ "$forked_claude" -gt 0 ] || [ "$forked_codex" -gt 0 ] || W "no skills reachable on either tool — install the plugin (above), or adopt --fork-skills" ;;
 esac
 
@@ -66,11 +66,23 @@ done
 if [ -f "$TARGET/.codex/hooks.json" ] && command -v codex >/dev/null 2>&1; then
   # Codex runs repo hooks only once the user has reviewed and trusted them; the
   # trust record lives in the user's codex config. Best-effort detection.
-  if grep -rqs "$TARGET" "$HOME/.codex/config.toml" 2>/dev/null && grep -qs 'trust' "$HOME/.codex/config.toml" 2>/dev/null; then
-    P "codex: project appears trusted (hooks can run)"
-  else
-    W "codex: could not confirm this project's hooks are trusted — open the repo in codex and accept the hooks prompt (hooks.json is inert until then)"
-  fi
+  trust="$(python3 - "$TARGET" "${CODEX_HOME:-$HOME/.codex}/config.toml" <<'PY' 2>/dev/null || echo unknown
+import sys, tomllib, pathlib
+target, cfg = sys.argv[1], pathlib.Path(sys.argv[2])
+try:
+    data = tomllib.loads(cfg.read_text())
+except Exception:
+    print("unknown"); sys.exit()
+entry = data.get("projects", {}).get(target) or data.get("projects", {}).get(str(pathlib.Path(target).resolve())) or {}
+print(entry.get("trust_level", "unset"))
+PY
+)"
+  case "$trust" in
+    trusted) P "codex: project trust_level=trusted (hooks can run)" ;;
+    unset)   W "codex: this project has no trust_level in codex config — open the repo in codex and accept the trust/hooks prompt (hooks.json is inert until then)" ;;
+    unknown) W "codex: could not read codex config to confirm trust — hooks.json may be inert until the repo is trusted" ;;
+    *)       W "codex: project trust_level=$trust — hooks will not run until the repo is trusted" ;;
+  esac
 fi
 [ -f "$TARGET/.agents/plugins/marketplace.json" ] && P "repo-discoverable Codex marketplace (.agents/plugins/marketplace.json)" || W "no .agents/plugins/marketplace.json — teammates cannot discover the plugin from the repo (re-run adopt)"
 
@@ -110,11 +122,11 @@ if [ -f "$STAMP" ]; then
 else
   W "no .harness-manifest.txt — update can't three-way merge (re-run adopt)"
 fi
-conflicts="$(find "$TARGET/.claude" "$TARGET/.codex" -name '*.template-new' 2>/dev/null)"
-if [ -n "$conflicts" ]; then
-  W "unresolved update conflicts (*.template-new) — reconcile then delete:"
-  printf '        %s\n' $conflicts
-fi
+n_conf=0
+while IFS= read -r -d '' c; do
+  [ $n_conf -eq 0 ] && W "unresolved update conflicts (*.template-new) — reconcile then delete:"
+  printf '        %s\n' "${c#"$TARGET"/}"; n_conf=$((n_conf+1))
+done < <(find "$TARGET/.claude" "$TARGET/.codex" -name '*.template-new' -print0 2>/dev/null)
 [ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && P "plugin build: $(grep -E '^(plugin-version|source-commit)' "$HP_PLUGIN_DIR/publish-info.txt" | cut -f2 | paste -sd' ' -)"
 
 printf '#### doctor: %s pass, %s warn, %s fail\n' "$pass" "$warn" "$fail"

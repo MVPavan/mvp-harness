@@ -13,7 +13,7 @@
     {
       "name": "mvp-plugin",
       "source": "./plugins/mvp-plugin",
-      "description": "One curated agent-coding harness for Claude Code and Codex: 43 skills + agents read in place from the plugin; /mvp-plugin:adopt lays the per-repo residue (rules, hooks, CLAUDE.md/AGENTS.md, project overlay, beads) into any repo, /mvp-plugin:update re-syncs it non-destructively, /mvp-plugin:doctor verifies wiring.",
+      "description": "One curated agent-coding harness for Claude Code and Codex: curated skills + agents read in place from the plugin; /mvp-plugin:adopt lays the per-repo residue (rules, hooks, CLAUDE.md/AGENTS.md, project overlay, beads) into any repo, /mvp-plugin:update re-syncs it non-destructively, /mvp-plugin:doctor verifies wiring.",
       "version": "0.2.0",
       "author": {
         "name": "PavanMV",

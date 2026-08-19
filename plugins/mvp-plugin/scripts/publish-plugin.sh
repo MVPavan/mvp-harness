@@ -36,8 +36,12 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    --bump) BUMP="$2"; shift ;;
-    --version) NEWVER="$2"; shift ;;
+    --bump)
+      [ $# -ge 2 ] || die "--bump needs patch|minor|major"
+      case "$2" in patch|minor|major) BUMP="$2" ;; *) die "--bump must be patch|minor|major (got '$2')" ;; esac; shift ;;
+    --version)
+      [ $# -ge 2 ] || die "--version needs X.Y.Z"
+      printf '%s' "$2" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "--version must be X.Y.Z (got '$2')"; NEWVER="$2"; shift ;;
     --smoke) SMOKE=1 ;;
     --no-template) TEMPLATE=0 ;;
     -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
@@ -85,7 +89,8 @@ ok "source harness @ $SRC_COMMIT"
 # --- 1. Parse the manifest. ---------------------------------------------------
 SOURCES=(); EXCLUDES=(); PLUGIN_OWNED=(); EXPECTS=(); PATTERNS=(); NEUTRALS=(); SKIPS=()
 while IFS= read -r line; do
-  line="${line%%#*}"; line="$(printf '%s' "$line" | sed 's/[[:space:]]*$//')"
+  # A comment is a `#` at line start or after whitespace — never strip `#` inside a regex token.
+  line="$(printf '%s' "$line" | sed -E 's/(^|[[:space:]])#.*$//; s/[[:space:]]*$//')"
   [ -z "$line" ] && continue
   kind="${line%% *}"; rest="$(printf '%s' "${line#* }" | sed 's/^[[:space:]]*//')"
   case "$kind" in
@@ -166,9 +171,10 @@ for entry in "${SOURCES[@]}"; do
   done
   mkdir -p "$dst"
   if [ $CHECK -eq 1 ]; then
-    changes="$(rsync "${rsync_args[@]}" "${owned[@]}" --dry-run --itemize-changes "$src" "$dst" | grep -v '^\.d' || true)"
+    # skill-router/SKILL.md always differs: its generated section is rebuilt for the shipped set.
+    changes="$(rsync "${rsync_args[@]}" "${owned[@]}" --checksum --dry-run --itemize-changes "$src" "$dst" | grep -v '^\.d' | grep -v ' skill-router/SKILL\.md$' || true)"
     n="$(printf '%s' "$changes" | grep -c . || true)"
-    note "${entry}: $n file change(s) would be applied"
+    note "${entry}: $n file change(s) would be applied (skill-router/SKILL.md is always regenerated and not counted)"
     [ "$n" -gt 0 ] && printf '%s\n' "$changes" | head -40 | sed 's/^/       /'
   else
     rsync "${rsync_args[@]}" "${owned[@]}" "$src" "$dst"
@@ -222,6 +228,11 @@ for j in "$PLUGIN_DIR/.claude-plugin/plugin.json" "$PLUGIN_DIR/.codex-plugin/plu
   python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$j" || die "invalid JSON: $j"
 done
 ok "four manifests parse"
+for j in "$PLUGIN_DIR/.claude-plugin/plugin.json" "$PLUGIN_DIR/.codex-plugin/plugin.json" \
+         "$MKT_DIR/.claude-plugin/marketplace.json" "$MKT_DIR/.agents/plugins/marketplace.json"; do
+  hp_leak_check "$j" || die "project/machine-specific string in $j"
+done
+ok "no project/machine-specific strings in the manifests"
 if command -v claude >/dev/null 2>&1; then
   claude plugin validate "$PLUGIN_DIR" >/dev/null 2>&1 && ok "claude plugin validate" || die "claude plugin validate failed: run 'claude plugin validate $PLUGIN_DIR'"
 else
@@ -251,7 +262,7 @@ for f, d in zip(files, datas):
         d["version"] = new
 for f, d in zip(files, datas):  # write only after every file parsed and mutated
     with open(f, "w") as fh:
-        json.dump(d, fh, indent=2); fh.write("\n")
+        json.dump(d, fh, indent=2, ensure_ascii=False); fh.write("\n")
 print(new)
 PY
 )"

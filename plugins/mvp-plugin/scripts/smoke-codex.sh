@@ -13,6 +13,7 @@ command -v codex >/dev/null 2>&1 || { echo "codex CLI not on PATH — skipping s
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 ORIG_HOME="$HOME"
 export HOME="$TMP/home"; mkdir -p "$HOME/.codex"
+unset CODEX_HOME   # codex honours CODEX_HOME; a developer's setting would point the smoke at the real config
 # Reuse the real auth so codex does not prompt; everything else is fresh.
 [ -f "$ORIG_HOME/.codex/auth.json" ] && cp "$ORIG_HOME/.codex/auth.json" "$HOME/.codex/"
 
@@ -25,12 +26,14 @@ echo "OK   marketplace add + plugin add + list"
 # Expected implicit set = skills whose sidecar says allow_implicit_invocation: true.
 want=0; hidden=()
 for y in "$PLUGIN"/skills/*/agents/openai.yaml; do
+  [ -e "$y" ] || continue
   n="$(basename "$(dirname "$(dirname "$y")")")"
   if grep -q 'allow_implicit_invocation: *true' "$y"; then want=$((want+1)); else hidden+=("$n"); fi
 done
 out="$(timeout 180 codex debug prompt-input "list skills" 2>/dev/null || true)"
 got="$(printf '%s' "$out" | grep -oE 'mvp-plugin/[^ ]*/skills/[a-z-]+/SKILL\.md' | sed 's#.*/skills/##; s#/SKILL.md##' | sort -u)"
 n_got="$(printf '%s\n' "$got" | grep -c . || true)"
+[ "$want" -gt 0 ] || { echo "FAIL: no agents/openai.yaml sidecars found under $PLUGIN/skills"; exit 1; }
 [ "$n_got" = "$want" ] || { echo "FAIL: expected $want implicit skills, codex lists $n_got"; printf '%s\n' "$got" | sed 's/^/   /'; exit 1; }
 for h in "${hidden[@]}"; do
   printf '%s\n' "$got" | grep -qx "$h" && { echo "FAIL: slash-only skill '$h' is implicitly listed"; exit 1; }

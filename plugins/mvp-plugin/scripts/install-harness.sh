@@ -210,13 +210,16 @@ fi
 SJ="$TARGET/.claude/settings.json"
 if [ -f "$SJ" ]; then
   if python3 - "$SJ" <<'PY'
-import json, sys
+import json, os, sys
 p = sys.argv[1]
 d = json.load(open(p))
 m = d.setdefault("extraKnownMarketplaces", {})
 if "mvp-harness" not in m:
     m["mvp-harness"] = {"source": {"source": "github", "repo": "MVPavan/mvp-harness"}}
-    json.dump(d, open(p, "w"), indent=2); open(p, "a").write("\n")
+    tmp = p + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(d, fh, indent=2); fh.write("\n")
+    os.replace(tmp, p)   # never leave a truncated settings.json behind
 PY
   then hp_ok "settings.json: extraKnownMarketplaces.mvp-harness recommended"; else hp_warn "settings.json: could not add extraKnownMarketplaces (invalid JSON?)"; fi
 fi
