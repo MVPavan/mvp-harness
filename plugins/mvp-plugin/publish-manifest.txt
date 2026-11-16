@@ -5,7 +5,16 @@
 #
 # Directives (one per line; '#' comments; blank lines ignored):
 #   source   <src-rel-to-harness-root> -> <dest-rel-to-plugin-root>   rsync this tree (delete extras)
-#   exclude  <glob-rel-to-dest>          never copied from the source (root-only curation tooling, drafts)
+#   exclude  <glob-rel-to-dest>          never copied from the source (root-only curation tooling, drafts);
+#                                         matches TOP-LEVEL entry names only (use `drop` for a nested path)
+#   drop     <dest-rel-path>[/]          a nested root-only file or directory, taken literally (no glob): never
+#                                         shipped, and a copy a past publish left is deleted; the publish fails
+#                                         if the path is missing from the source (renamed? fix this line)
+#   strip    <dest-rel-file> <prefix>    remove every line STARTING with <prefix> (literal text, not a regex;
+#                                         no ' #' in it) from the SHIPPED copy of that file, never the source;
+#                                         the publish (and --check) fails if no such line exists, so a
+#                                         reworded line stops the publish instead of leaking; one strip per
+#                                         file, and the file (or a directory above it) may not be a symlink
 #   plugin   <dest-rel-to-plugin-root>/  owned by THIS plugin — lives only here; publish never deletes or overwrites it
 #   expect   <dest-rel-to-plugin-root>   <count>   number of top-level entries the script must find after copying
 #   skip     <dest-rel-prefix>/   exempt from the neutrality audit (a skill whose SUBJECT is those paths)
@@ -13,6 +22,10 @@
 #   neutral  <regex>   a line matching any `neutral` regex is a two-branch phrase and passes the audit
 #   (machine paths and project names are NOT audit patterns: the genericise sweep rewrites them and the
 #    leak check fails on survivors — see scripts/lib/genericize.sh)
+#
+# Git-ignored source files (__pycache__/, *.pyc, …) never ship: the script asks
+# Git for them, so the source harness must be a Git checkout, and a `source`
+# directory Git ignores as a whole stops the publish.
 #
 # Skills are copied as REAL directories (no symlinks): the plugin cache is a
 # clone of mvp-harness and cannot point into the source harness.
@@ -23,6 +36,10 @@ source   .claude/agents -> agents
 # --- root-only, never shipped (harness-lifecycle curation tooling + parked drafts)
 exclude  harness-*
 exclude  in-progress
+# root-only curation playbook inside mvp-mode (owner ruling: it stays in the source, leaves the plugin)
+drop     skills/mvp-mode/playbooks/skill-curation.md
+drop     skills/mvp-mode/playbooks/skill-curation/
+strip    skills/mvp-mode/SKILL.md - `playbooks/skill-curation.md`:
 
 # --- plugin-owned skills (not in the source harness)
 plugin   skills/adopt/
