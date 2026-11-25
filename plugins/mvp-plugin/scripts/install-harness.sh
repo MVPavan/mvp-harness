@@ -9,25 +9,54 @@
 # repo-discoverable Codex marketplace file, and recommends the marketplace in
 # .claude/settings.json.
 #
-#   install-harness.sh [--fork-skills] [--force-duplicate]
+#   install-harness.sh [--fork-skills] [--force-duplicate] | --list-stubs
 #   --fork-skills      copy the plugin's skills into the repo (Claude Code:
 #                      .claude/skills/; Codex: .agents/skills/) as editable
 #                      copies. Refused while the plugin is enabled here (every
 #                      skill would load twice) unless --force-duplicate.
+#   --list-stubs       print the repo paths of the stubs the installer lays for the
+#                      .agents/skills layout (one per line) and exit; writes
+#                      nothing. The publisher builds its install inventory from it.
 #
 # Idempotent and non-destructive: identical files are skipped, user-owned files
 # are never clobbered, beads is never re-initialised, nothing is `git add`ed by this
 # script (bd init itself commits .beads/ + .gitignore — see section 0).
-# The judgement half (filling the overlay) is the harness-adopt skill.
+# The judgement half (filling the overlay) is adopt's references/fill-overlay.md.
 set -euo pipefail
-FORK=0; FORCE_DUP=0; FORK_REFUSED=0
+FORK=0; FORCE_DUP=0; FORK_REFUSED=0; LIST_STUBS=0
 for arg in "$@"; do
   case "$arg" in
     --fork-skills) FORK=1 ;;
     --force-duplicate) FORCE_DUP=1 ;;
+    --list-stubs) LIST_STUBS=1 ;;
     *) printf 'install-harness: unknown option %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
+# Project-overlay files, "<name>|<title>", laid as skeletons when absent.
+OVERLAY=(
+  "brief.md|Project Brief"
+  "repo-map.md|Repository Map"
+  "docs-index.md|Docs Index"
+  "verification.md|Verification"
+  "invariants.md|Invariants"
+  "tools.md|Tools & Subagents"
+  "tracking.md|Issue Tracking"
+  "learnings.md|Learnings"
+  "adoption-report.md|Adoption Report"
+  "code-intel.md|Code Intelligence (code-intel plugin)"
+)
+# The stubs of the .agents/skills layout, each laid only when absent: the overlay
+# in .repo-context/ with the glossary and coding style, the settings file, the
+# router's routes.md and the Codex marketplace file (section 4a). The writer in
+# section 2 still lays the legacy .claude/project overlay; the installer for the
+# .agents/skills layout moves it onto this list.
+if [ "$LIST_STUBS" -eq 1 ]; then
+  for entry in "${OVERLAY[@]}" "GLOSSARY.md|" "coding-style.md|" "harness-settings.txt|"; do
+    printf '.repo-context/%s\n' "${entry%%|*}"
+  done
+  printf '.agents/skills/mvp-mode/routes.md\n.agents/plugins/marketplace.json\n'
+  exit 0
+fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
@@ -150,21 +179,9 @@ write_stub() {
   } > "$dst"
   copied=$((copied+1))
 }
-OVERLAY=(
-  "brief.md|Project Brief"
-  "repo-map.md|Repository Map"
-  "docs-index.md|Docs Index"
-  "verification.md|Verification"
-  "invariants.md|Invariants"
-  "tools.md|Tools & Subagents"
-  "tracking.md|Issue Tracking"
-  "learnings.md|Learnings"
-  "adoption-report.md|Adoption Report"
-)
 for entry in "${OVERLAY[@]}"; do
   write_stub ".claude/project/${entry%%|*}" "${entry##*|}"
 done
-write_stub ".claude/project/code-intel.md" "Code Intelligence (code-intel plugin)"
 
 # --- 2b. Codex view: symlinks into the canonical .claude tree. ----------------
 # One overlay and one rules set, read by both tools. A REAL directory already
@@ -301,6 +318,6 @@ printf '#### install-harness done: %s new, %s core updated, %s preserved/kept, %
 if [ "$conflicts" -gt 0 ]; then
   printf 'NOTE: %s file(s) changed BOTH locally and upstream — your version was kept; review the *.template-new copies.\n' "$conflicts"
 fi
-printf 'NEXT: fill the project overlay (.claude/project/*) from repo reality — the harness-adopt skill does this.\n'
+printf 'NEXT: fill the project overlay (.claude/project/*) from repo reality: the adopt skill fills it (references/fill-overlay.md).\n'
 # --fork-skills was asked for and refused: say so in the exit code too.
 [ "$FORK_REFUSED" -eq 0 ] || exit 3

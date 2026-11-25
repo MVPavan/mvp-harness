@@ -53,31 +53,6 @@ hp_to_dotted() {
   esac
 }
 
-# Fail-closed layout guard for publish-plugin.sh and build-template.sh: both still
-# assume .claude/skills is the real skill tree. Once a source moves its skills to
-# .agents/skills (.claude/skills, or one entry in it, a symlink), Git lists nothing
-# through the link, so ignored files would ship. Prints the refusal and returns 0
-# when <repo> is in that layout, or when a real .claude/skills cannot be listed;
-# prints nothing and returns 1 otherwise (an absent .claude/skills included). Unit
-# U10 (the publisher for the .agents/skills layout) replaces this guard.
-hp_agents_layout_refusal() {
-  local repo="$1" why="" link
-  local fix='The fix is unit U10, the publisher for the .agents/skills layout'
-  if [ -e "$repo/.agents/skills" ] || [ -L "$repo/.agents/skills" ]; then
-    why=".agents/skills exists"
-  elif [ -L "$repo/.claude/skills" ]; then
-    why=".claude/skills is a symlink"
-  elif [ -d "$repo/.claude/skills" ]; then
-    if ! link="$(find "$repo/.claude/skills" -mindepth 1 -maxdepth 1 -type l -print -quit 2>/dev/null)"; then
-      printf 'cannot list %s/.claude/skills to check it for the .agents/skills layout; refusing until it can be listed. %s' "$repo" "$fix"
-      return 0
-    fi
-    [ -z "$link" ] || why=".claude/skills/${link##*/} is a symlink"
-  fi
-  [ -n "$why" ] || return 1
-  printf 'source harness %s uses the .agents/skills layout (%s); this script handles only a real .claude/skills tree and would ship the wrong files. %s' "$repo" "$why" "$fix"
-}
-
 # Content hash (sha256) of a file, for the three-way update merge. Prints an empty
 # string for a missing file. Portable across the sha256sum / shasum front-ends.
 # The contents go through stdin: in filename mode GNU sha256sum prefixes the digest
@@ -162,4 +137,4 @@ hp_status_line() {  # $1 tool label, $2 status, $3 install hint
 CLAUDE_INSTALL_HINT='/plugin marketplace add MVPavan/mvp-harness  then  /plugin install mvp-plugin@mvp-harness  (choose user or project scope)'
 CODEX_INSTALL_HINT='codex plugin marketplace add MVPavan/mvp-harness  then  codex plugin add mvp-plugin@mvp-harness'
 # Plugin-owned skills that must never be forked into a repo.
-HP_PLUGIN_OWNED_SKILLS="adopt update doctor harness-adopt"
+HP_PLUGIN_OWNED_SKILLS="adopt update doctor"

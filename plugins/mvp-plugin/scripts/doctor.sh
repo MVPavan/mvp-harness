@@ -132,9 +132,9 @@ if [ -d "$TARGET/.claude/project" ] && ls "$TARGET/.claude/project"/*.md >/dev/n
   for f in "$TARGET/.claude/project"/*.md; do
     grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
   done
-  if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left)"; else W "$skeletons overlay file(s) still skeletons — run the harness-adopt skill to fill them"; fi
+  if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left)"; else W "$skeletons overlay file(s) still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
 else
-  W "project overlay absent (.claude/project has no *.md) — run adopt, then the harness-adopt skill"
+  W "project overlay absent (.claude/project has no *.md) — run adopt, which fills it"
 fi
 
 # 7. Residue version: manifest present (must be committed), staleness, conflicts.

@@ -15,7 +15,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.sh"
 (Codex: `<plugin-root>/scripts/doctor.sh`.)
 
 Summarize the PASS/WARN/FAIL lines. For each WARN or FAIL give the one
-concrete fix — an install command, `adopt`, `update`, the harness-adopt skill
+concrete fix — an install command, `adopt`, `update`, adopt's overlay step
 to fill the overlay, or a `chmod +x`. Do not change anything unless the user
 asks.
 

@@ -1,40 +1,53 @@
 #!/usr/bin/env bash
 # publish-plugin.sh — push the source harness into this plugin.
 #
-# The source harness (the coding-ritual repo: .claude/skills, .claude/agents,
-# rules, hooks, CLAUDE.md/AGENTS.md) is the single source of truth. This script
-# copies the shippable part into the plugin per publish-manifest.txt (never a
-# Git-ignored file, a `drop` path or a `strip` line), proves it is
-# provider-neutral and project-neutral, regenerates the shipped skill-router
-# catalog and every agents/openai.yaml sidecar, rebuilds the slim template/
-# residue, validates both plugin manifests, and bumps the version. It never
-# commits: the human commits the plugin repo and bumps the submodule pointer.
+# The source harness (the workshop: the real skill tree in .agents/skills, the
+# .claude/.codex residue, CLAUDE.md/AGENTS.md) is the single source of truth.
+# The shipped skill tree is the template PAYLOAD (template/agents/skills), which
+# adopt lays into a repository's .agents/skills; the plugin's own skills/ holds
+# only the plugin-owned skills. Per publish-manifest.txt this script:
+#   1. stages the payload from .agents/skills, never a Git-ignored file and never
+#      a `repo-owned` path of the workshop's .repo-context/harness-settings.txt,
+#      and asserts no repo-owned path reached the stage;
+#   2. regenerates the payload's router catalog and agents/openai.yaml sidecars,
+#      genericises it, and proves it and the plugin-owned skills provider- and
+#      project-neutral;
+#   3. mirrors it into template/agents/skills, writes its payload list (final
+#      bytes) and rebuilds the template residue (build-template.sh --payload-list);
+#   4. checks every pointer against the staged install inventory (skill-catalog.py
+#      --inventory: the template manifest paths and the overlay stubs
+#      install-harness.sh --list-stubs prints), never against the workshop;
+#   5. removes retired content, validates the manifests, bumps the version, copies
+#      skill-catalog.py into scripts/ and stamps publish-info.txt.
+# It never commits: the human commits the plugin repo and bumps the submodule pointer.
 #
-#   publish-plugin.sh [--check] [--allow-dirty] [--bump patch|minor|major | --version X.Y.Z]
-#                     [--smoke] [--no-template]
+#   publish-plugin.sh [--check] [--allow-dirty] [--bump patch|minor|major | --version X.Y.Z] [--smoke]
 #
-#   --check        dry run: gates + audit + what rsync WOULD change; writes nothing
-#   --allow-dirty  proceed with uncommitted changes in the source harness / plugin repo
+#   --check        dry run: gates + staging + audit + what would change; writes nothing
+#   --allow-dirty  proceed with uncommitted changes in the source harness / plugin
+#                  repo (passed on to build-template.sh)
 #   --bump / --version   new plugin version (all four manifests); default: no bump
 #   --smoke        after publishing, install into a throwaway HOME with codex and
-#                  assert discovery (needs `codex` on PATH)
-#   --no-template  skip build-template.sh (residue unchanged)
+#                  assert discovery (needs `codex` on PATH; scripts/smoke-codex.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 MKT_DIR="$(cd "$PLUGIN_DIR/../.." && pwd)"
 MANIFEST="$PLUGIN_DIR/publish-manifest.txt"
+LAYOUT_FILE="$SCRIPT_DIR/skill-layout.txt"
 # shellcheck source=lib/genericize.sh
 . "$SCRIPT_DIR/lib/genericize.sh"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=lib/repo-owned.sh
+. "$SCRIPT_DIR/lib/repo-owned.sh"
 
 note() { printf '  %s\n' "$1"; }
 ok()   { printf '  OK   %s\n' "$1"; }
 die()  { printf 'publish FAIL: %s\n' "$1" >&2; exit 1; }
 
-CHECK=0; ALLOW_DIRTY=0; BUMP=""; NEWVER=""; SMOKE=0; TEMPLATE=1
+CHECK=0; ALLOW_DIRTY=0; BUMP=""; NEWVER=""; SMOKE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK=1 ;;
@@ -46,33 +59,57 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || die "--version needs X.Y.Z"
       printf '%s' "$2" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "--version must be X.Y.Z (got '$2')"; NEWVER="$2"; shift ;;
     --smoke) SMOKE=1 ;;
-    --no-template) TEMPLATE=0 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
 done
 
-# --- Locate the source harness (same rule as build-template.sh). --------------
+# --- Locate the source harness (same rule as build-template.sh, plus the view). --
+# A source has a real .agents/skills directory and .codex (build-template.sh's rule).
+is_source() { [ -d "$1/.agents/skills" ] && [ ! -L "$1/.agents/skills" ] && [ -d "$1/.codex" ]; }
+[ -f "$LAYOUT_FILE" ] || die "missing $LAYOUT_FILE (the Claude view layout)"
+LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$LAYOUT_FILE" | head -n1 | tr -d '[:space:]')"
+case "$LAYOUT" in dir|per-skill) ;; *) die "$LAYOUT_FILE names no layout (want dir or per-skill, got '$LAYOUT')" ;; esac
+# view_problem <repo>: prints why .claude/skills is not the Claude view skill-layout.txt
+# selects (dir: one link -> ../.agents/skills; per-skill: a real directory holding
+# exactly one link <n> -> ../../.agents/skills/<n> per skill); prints nothing if it is.
+view_problem() {
+  local v="$1/.claude/skills" e n
+  if [ "$LAYOUT" = dir ]; then
+    [ -L "$v" ] && [ "$(readlink "$v")" = ../.agents/skills ] || \
+      printf '.claude/skills is not a link to ../.agents/skills'
+    return 0
+  fi
+  [ -d "$v" ] && [ ! -L "$v" ] || { printf '.claude/skills is not a real directory'; return 0; }
+  for e in "$v"/* "$v"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    n="${e##*/}"
+    [ -L "$e" ] && [ "$(readlink "$e")" = "../../.agents/skills/$n" ] || { printf '.claude/skills/%s is not a link to ../../.agents/skills/%s' "$n" "$n"; return 0; }
+  done
+  for e in "$1/.agents/skills"/*/; do
+    n="${e%/}"; n="${n##*/}"
+    [ -L "$v/$n" ] || { printf '.agents/skills/%s has no link in .claude/skills' "$n"; return 0; }
+  done
+}
 REPO="${HARNESS_SRC:-}"
 if [ -z "$REPO" ]; then
   d="$(dirname "$PLUGIN_DIR")"
   while [ "$d" != "/" ]; do
-    # A migrated candidate refuses before the legacy markers are required or the search climbs past it.
-    if why="$(hp_agents_layout_refusal "$d")"; then die "$why"; fi
-    if [ -d "$d/.claude/rules" ] && [ -d "$d/.claude/skills" ] && [ "$d" != "$PLUGIN_DIR" ]; then REPO="$d"; break; fi
+    if [ "$d" != "$PLUGIN_DIR" ] && is_source "$d"; then REPO="$d"; break; fi
     d="$(dirname "$d")"
   done
 fi
-# Before anything is written, --check included (hp_agents_layout_refusal, lib/common.sh).
-if [ -n "$REPO" ] && why="$(hp_agents_layout_refusal "$REPO")"; then die "$why"; fi
-[ -n "$REPO" ] && [ -d "$REPO/.claude/skills" ] || \
-  die "source harness not found — run from a checkout that contains the harness, or set HARNESS_SRC=/path/to/harness"
+[ -n "$REPO" ] && is_source "$REPO" || \
+  die "source harness not found (needs a real .agents/skills directory and .codex) — run from a checkout that contains the harness, or set HARNESS_SRC=/path/to/harness"
+why="$(view_problem "$REPO")"
+[ -z "$why" ] || die "the Claude view of $REPO does not match $LAYOUT_FILE ($LAYOUT): $why"
 [ -f "$MANIFEST" ] || die "missing $MANIFEST"
 command -v rsync >/dev/null 2>&1 || die "rsync is required"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 CATALOG="$REPO/.claude/scripts/skill-catalog.py"
 [ -f "$CATALOG" ] || die "missing $CATALOG (skill-catalog generator)"
+SETTINGS="$REPO/.repo-context/harness-settings.txt"
 # Git decides which source files are ignored (__pycache__, *.pyc, …); without it
 # they would ship silently.
 [ "$(git -C "$REPO" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || \
@@ -82,7 +119,7 @@ printf '#### publish-plugin: %s -> %s%s\n' "$REPO" "$PLUGIN_DIR" "$([ $CHECK -eq
 
 # --- 0. Gates: clean trees, source commit. ------------------------------------
 SRC_COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-dirty_src="$(git -C "$REPO" status --porcelain -- .claude AGENTS.md CLAUDE.md .beads/beads.md 2>/dev/null | grep -v '^?? ' || true)"
+dirty_src="$(git -C "$REPO" status --porcelain -- .agents .claude .codex AGENTS.md CLAUDE.md 2>/dev/null | grep -v '^?? ' || true)"
 dirty_plg="$(git -C "$MKT_DIR" status --porcelain 2>/dev/null || true)"
 if [ -n "$dirty_src" ] || [ -n "$dirty_plg" ]; then
   if [ $ALLOW_DIRTY -eq 1 ]; then
@@ -97,8 +134,8 @@ if [ -n "$dirty_src" ] || [ -n "$dirty_plg" ]; then
 fi
 ok "source harness @ $SRC_COMMIT"
 
-# --- 1. Parse the manifest. ---------------------------------------------------
-SOURCES=(); EXCLUDES=(); PLUGIN_OWNED=(); EXPECTS=(); PATTERNS=(); NEUTRALS=(); SKIPS=(); DROPS=(); STRIPS=()
+# --- 1. Parse the manifest and the workshop's settings. -------------------------
+SOURCES=(); PLUGIN_OWNED=(); RETIRES=(); EXPECTS=(); PATTERNS=(); NEUTRALS=(); SKIPS=()
 while IFS= read -r line; do
   # A comment is a `#` at line start or after whitespace — never strip `#` inside a regex token.
   line="$(printf '%s' "$line" | sed -E 's/(^|[[:space:]])#.*$//; s/[[:space:]]*$//')"
@@ -106,109 +143,44 @@ while IFS= read -r line; do
   kind="${line%% *}"; rest="$(printf '%s' "${line#* }" | sed 's/^[[:space:]]*//')"
   case "$kind" in
     source)  SOURCES+=("$rest") ;;
-    exclude) EXCLUDES+=("$rest") ;;
     plugin)  PLUGIN_OWNED+=("${rest%/}") ;;
+    retire)  RETIRES+=("${rest%/}") ;;
     expect)  EXPECTS+=("$rest") ;;
     pattern) PATTERNS+=("$rest") ;;
     neutral) NEUTRALS+=("$rest") ;;
     skip)    SKIPS+=("${rest%/}") ;;
-    drop)    DROPS+=("${rest%/}") ;;
-    strip)   STRIPS+=("$rest") ;;   # "<dest-file> <line-prefix>"
     *) die "manifest: unknown directive '$kind'" ;;
   esac
 done < "$MANIFEST"
-[ ${#SOURCES[@]} -gt 0 ] || die "manifest has no 'source' lines"
-ok "manifest: ${#SOURCES[@]} sources, ${#EXCLUDES[@]} excludes, ${#PLUGIN_OWNED[@]} plugin-owned, ${#DROPS[@]} drops, ${#STRIPS[@]} strips, ${#PATTERNS[@]} audit patterns"
-
-# Every temp file is registered here and removed on exit, whatever the exit path.
-# RO_DIR/RO_MODE: a read-only copied dir opened for a strip, restored here too.
-TMPS=(); EMPTY=""; RO_DIR=""; RO_MODE=""
-cleanup() {
-  [ ${#TMPS[@]} -eq 0 ] || rm -f -- "${TMPS[@]}"
-  [ -z "$EMPTY" ] || rmdir -- "$EMPTY" 2>/dev/null || true
-  [ -z "$RO_DIR" ] || chmod "$RO_MODE" "$RO_DIR" 2>/dev/null || true
-}
-trap cleanup EXIT
-new_tmp() { REPLY="$(mktemp ${1:+"$1"})"; TMPS+=("$REPLY"); }  # [template]; never call in $( )
-
-# locate <dest-rel-path>: LOC_BASE = the source dir it is copied from, LOC_REL = the path below it.
-locate() {
-  local rel="$1" entry dest
-  for entry in "${SOURCES[@]}"; do
-    dest="${entry##* -> }"
-    case "$rel" in "$dest"/*) LOC_BASE="$REPO/${entry%% -> *}"; LOC_REL="${rel#"$dest"/}"; return 0 ;; esac
-  done
-  return 1
-}
-# has_symlink <base> <rel>: is any component of <rel>, walked from <base>, a symlink?
-has_symlink() {
-  local p="$1" rest="$2" c
-  while [ -n "$rest" ]; do
-    c="${rest%%/*}"; p="$p/$c"
-    [ -L "$p" ] && return 0
-    [ "$rest" = "$c" ] && break
-    rest="${rest#*/}"
-  done
-  return 1
-}
-# strip_count / strip_apply <file> <prefix>: lines that START with the literal prefix.
-strip_count() { P="$2" awk 'index($0, ENVIRON["P"]) == 1 { n++ } END { print n + 0 }' "$1"; }
-strip_apply() { P="$2" awk 'index($0, ENVIRON["P"]) != 1' "$1"; }
-strip_prefix_for() {  # $1 = dest-rel path; prints the strip prefix, or fails
-  local s; for s in "${STRIPS[@]}"; do [ "${s%% *}" = "$1" ] && { printf '%s' "${s#* }"; return 0; }; done; return 1
-}
-# strip_write <abs-file> <prefix>: replace the shipped copy with a NEW file (same
-# mode) holding the stripped text. Writing a temp and renaming it never opens the
-# old copy, so a read-only copy works and nothing it might point at changes. The
-# rename needs a writable parent: rsync -a copies a read-only source dir's mode,
-# so that copy gets owner-write for the swap and its exact mode back after (the
-# EXIT trap restores it on any failure).
-file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-strip_write() {
-  local f="$1" dir tmp
-  dir="$(dirname "$f")"
-  if [ ! -w "$dir" ]; then
-    RO_MODE="$(file_mode "$dir")"; RO_DIR="$dir"
-    chmod u+w "$dir"
-  fi
-  new_tmp "$dir/.strip.XXXXXX"; tmp="$REPLY"
-  strip_apply "$f" "$2" > "$tmp"
-  chmod "$(file_mode "$f")" "$tmp"
-  mv -f "$tmp" "$f"
-  if [ -n "$RO_DIR" ]; then chmod "$RO_MODE" "$RO_DIR"; RO_DIR=""; fi
-}
-is_dropped() {  # $1 = dest-rel path
-  local d; for d in "${DROPS[@]}"; do case "$1" in "$d"|"$d"/*) return 0 ;; esac; done; return 1
-}
-# Root-only content declared in the manifest must exist where declared, so a
-# renamed path or a reworded line stops the publish instead of leaking.
-for d in "${DROPS[@]}"; do
-  locate "$d" || die "manifest: drop '$d' is under no 'source' destination"
-  [ -e "$LOC_BASE/$LOC_REL" ] || die "manifest: drop '$d' not found in the source ($LOC_BASE/$LOC_REL): fix the manifest"
+[ ${#SOURCES[@]} -eq 1 ] || die "manifest needs exactly one 'source' line (the skill payload), found ${#SOURCES[@]}"
+SRC_REL="${SOURCES[0]%% -> *}"; DEST="${SOURCES[0]##* -> }"
+[ "$SRC_REL" != "${SOURCES[0]}" ] && [ -n "$DEST" ] || die "manifest: source needs '<src> -> <dest>' (got '${SOURCES[0]}')"
+for r in "${PLUGIN_OWNED[@]}" "${RETIRES[@]}" "$DEST"; do
+  case "/$r/" in *//*|*/./*|*/../*) die "manifest: '$r' is not a clean plugin-relative path" ;; esac
 done
-strip_files=()
-for i in "${!STRIPS[@]}"; do
-  st="${STRIPS[$i]}"; f="${st%% *}"; pfx="$(printf '%s' "${st#"$f"}" | sed 's/^[[:space:]]*//')"
-  [ -n "$pfx" ] && [ "$pfx" != "$st" ] || die "manifest: strip needs '<dest-file> <line-prefix>' (got '$st')"
-  for g in "${strip_files[@]}"; do
-    [ "$g" != "$f" ] || die "manifest: more than one strip for $f; one strip per file is supported: merge them or move the lines"
-  done
-  strip_files+=("$f")
-  locate "$f" || die "manifest: strip '$f' is under no 'source' destination"
-  ! has_symlink "$LOC_BASE" "$LOC_REL" || \
-    die "manifest: strip file '$f' is, or sits under, a symlink in the source; the copy would keep the link and a strip could write through it: make it a regular path"
-  [ -f "$LOC_BASE/$LOC_REL" ] || die "manifest: strip file '$f' not found in the source ($LOC_BASE/$LOC_REL)"
-  ! is_dropped "$f" || die "manifest: strip file '$f' is also dropped, so it never ships"
-  [ "$(strip_count "$LOC_BASE/$LOC_REL" "$pfx")" -gt 0 ] || \
-    die "manifest: strip line not found in $f (no line starts with '$pfx'): it was reworded or removed; fix the manifest"
-  STRIPS[i]="$f $pfx"   # normalised: one space, so "${st#* }" is the prefix
-done
+[ -d "$REPO/$SRC_REL" ] && [ ! -L "$REPO/$SRC_REL" ] || die "manifest: source $SRC_REL is not a real directory in $REPO"
+ok "manifest: $SRC_REL -> $DEST, ${#PLUGIN_OWNED[@]} plugin-owned, ${#RETIRES[@]} retired, ${#PATTERNS[@]} audit patterns"
 
-# --- 1b. What each source may ship: rsync filters shared by audit and copy. ----
-# Git-ignored source files and `drop` paths are hidden with `H` rules: `H` hides
-# on the sending side only, so --delete also clears copies a past publish left.
-# Plugin-owned dirs stay --exclude, which also protects them on the receiver.
-# Every path is a LITERAL filter rule, never a pattern (rsync_literal).
+msg="$(hp_read_repo_owned "$SETTINGS" 2>&1)" || die "$SETTINGS: $msg"
+hp_read_repo_owned "$SETTINGS"
+for p in "${HP_REPO_OWNED[@]}"; do
+  f="$REPO/$SRC_REL/${p%/}"
+  [ -e "$f" ] || [ -L "$f" ] || die "repo-owned path '$p' not found in $SRC_REL ($SETTINGS): renamed or removed? fix the settings"
+  case "$p" in */) [ -d "$f" ] || die "repo-owned path '$p' is not a directory in $SRC_REL" ;; esac
+done
+UPSTREAM="$(awk -F'\t' '$1 == "upstream" { print $2; exit }' "$SETTINGS" | tr -d '\r')"
+[ -n "$UPSTREAM" ] || die "$SETTINGS has no 'upstream<TAB><url>' line (publish-info.txt carries it to adopted repos)"
+ok "settings: ${#HP_REPO_OWNED[@]} repo-owned path(s) stay in the workshop; upstream $UPSTREAM"
+
+# Every temp file and dir is removed on exit, whatever the exit path.
+STAGE="$(mktemp -d)"
+trap 'rm -rf -- "$STAGE"' EXIT
+PAYLOAD="$STAGE/payload"   # the staged payload, mirrored into $DEST
+
+# --- 2. Stage the payload: tracked and untracked-unignored files, minus repo-owned.
+# Git-ignored paths and repo-owned paths are hidden with `H` rules: `H` hides on the
+# sending side only, so --delete also clears copies a past publish left. Every
+# path is a LITERAL filter rule, never a pattern (rsync_literal).
 # rsync_literal <path>: sets REPLY to the path as a literal rsync pattern. With
 # no wildcard (*?[) rsync compares a rule literally and a backslash is plain;
 # with one, backslash escapes, so escape \ first, then * ? [.
@@ -219,42 +191,35 @@ rsync_literal() {
   esac
   REPLY="$p"
 }
-rsync_args=(-a --delete)
-for g in "${EXCLUDES[@]}"; do rsync_args+=(--exclude "/$g"); done
-owned_for() {  # $1 = dest; sets OWNED to the --exclude args of its plugin-owned dirs
-  local p; OWNED=()
-  for p in "${PLUGIN_OWNED[@]}"; do case "$p" in "$1"/*) OWNED+=(--exclude "/${p#*/}/") ;; esac; done
-}
-HIDES=()   # HIDES[i] = the `H` rule file for SOURCES[i]; all built before anything is copied
-for i in "${!SOURCES[@]}"; do
-  srel="${SOURCES[$i]%% -> *}"; dest="${SOURCES[$i]##* -> }"
-  new_tmp; HIDES[i]="$REPLY"
-  new_tmp; list="$REPLY"
-  git -C "$REPO" ls-files -z --others --ignored --exclude-standard --directory -- "$srel" > "$list" \
-    || die "cannot list Git-ignored files under $srel"
-  while IFS= read -r -d '' p; do
-    case "$p" in *$'\n'*|*$'\r'*)
-      die "Git-ignored path under $srel has a newline or carriage return in its name, which an rsync filter line cannot hold: rename or delete it" ;;
-    esac
-    # Git names the source dir itself (or a parent) when all of it is ignored:
-    # there is then no path below it to hide, so refuse rather than ship it all.
-    case "$p" in "$srel"/?*) ;; *)
-      die "Git ignores the whole source directory $srel (it lists '$p'): un-ignore it in the source harness, or fix the manifest's 'source' line" ;;
-    esac
-    rsync_literal "${p#"$srel"/}"; printf 'H /%s\n' "$REPLY" >> "${HIDES[$i]}"
-  done < "$list"
-  for d in "${DROPS[@]}"; do
-    case "$d" in "$dest"/*) rsync_literal "${d#"$dest"/}"; printf 'H /%s\n' "$REPLY" >> "${HIDES[$i]}" ;; esac
-  done
-done
+HIDES="$STAGE/hides"; : > "$HIDES"
+git -C "$REPO" ls-files -z --others --ignored --exclude-standard --directory -- "$SRC_REL" > "$STAGE/ignored" \
+  || die "cannot list Git-ignored files under $SRC_REL"
+while IFS= read -r -d '' p; do
+  case "$p" in *$'\n'*|*$'\r'*)
+    die "Git-ignored path under $SRC_REL has a newline or carriage return in its name, which an rsync filter line cannot hold: rename or delete it" ;;
+  esac
+  # Git names the source dir itself (or a parent) when all of it is ignored:
+  # there is then no path below it to hide, so refuse rather than ship it all.
+  case "$p" in "$SRC_REL"/?*) ;; *)
+    die "Git ignores the whole source directory $SRC_REL (it lists '$p'): un-ignore it in the source harness, or fix the manifest's 'source' line" ;;
+  esac
+  rsync_literal "${p#"$SRC_REL"/}"; printf 'H /%s\n' "$REPLY" >> "$HIDES"
+done < "$STAGE/ignored"
+for p in "${HP_REPO_OWNED[@]}"; do rsync_literal "${p%/}"; printf 'H /%s\n' "$REPLY" >> "$HIDES"; done
+rsync -a --filter="merge $HIDES" "$REPO/$SRC_REL/" "$PAYLOAD/" || die "cannot stage $SRC_REL"
+# The boundary: whatever the filters did, no repo-owned path is in the stage.
+if leaks="$(hp_repo_owned_leaks "$PAYLOAD")"; then :; else
+  die "repo-owned path(s) reached the staged payload: $(printf '%s' "$leaks" | tr '\n' ' ')"
+fi
+ok "staged $SRC_REL: $(find "$PAYLOAD" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ') skill dirs, no repo-owned path"
 
-# --- 2. Provider-neutrality audit. -------------------------------------------
+# --- 3. Provider-neutrality audit. -------------------------------------------
 # Every shipped text line matching an audit pattern must also match a neutral
 # pattern (an explicit "Claude Code: … / Codex: …" two-branch phrase) — a bare
 # Claude-only instruction would dead-end on Codex, which reads the same file.
-# Runs on the SHIPPED tree after the router is regenerated (step 6), so root-only
-# rows in the source router never trip it; --check runs it on the source instead,
-# over exactly the files the copy would ship (same rsync filters), strips applied.
+# The real publish audits the staged payload after its router is regenerated;
+# --check audits the stage as copied, minus the catalog the publish regenerates.
+CATALOG_MD="mvp-mode/references/catalog.md"
 PAT_RE="$(IFS='|'; printf '%s' "${PATTERNS[*]}")"
 NEU_RE="$(IFS='|'; printf '%s' "${NEUTRALS[*]}")"
 is_skipped() {  # $1 = path relative to the plugin root (dest form)
@@ -262,103 +227,77 @@ is_skipped() {  # $1 = path relative to the plugin root (dest form)
   for sk in "${SKIPS[@]}"; do case "$rel" in "$sk"/*|"$sk") return 0 ;; esac; done
   return 1
 }
-is_audited() { case "$1" in *.md|*.sh|*.py|*.yaml|*.yml) return 0 ;; esac; return 1; }
-# audit_file <abs-file> <rel-in-dest-form> <label-root-for-messages>
-audit_file() {
-  local f="$1" rel="$2" label_root="$3" hits pfx
-  is_skipped "$rel" && return 0
-  is_dropped "$rel" && return 0
-  if pfx="$(strip_prefix_for "$rel")"; then
-    hits="$(strip_apply "$f" "$pfx" | grep -nE -- "$PAT_RE" 2>/dev/null | grep -vE -- "$NEU_RE" || true)"
-  else
-    hits="$(grep -nE -- "$PAT_RE" "$f" 2>/dev/null | grep -vE -- "$NEU_RE" || true)"
-  fi
-  [ -z "$hits" ] && return 0
-  printf 'NOT NEUTRAL %s:\n%s\n' "${f#"$label_root"/}" "$hits" | sed 's/^/  /' >&2
-  return 1
-}
-# audit_tree <abs-dir> <rel-prefix-in-dest-form> <label-root-for-messages>
+# audit_tree <abs-dir> <rel-prefix-in-dest-form> [<rel-in-dir to skip>]
 audit_tree() {
-  local dir="$1" prefix="$2" label_root="$3" fail=0 f
+  local dir="$1" prefix="$2" omit="${3:-}" fail=0 f rel hits
   while IFS= read -r -d '' f; do
-    audit_file "$f" "$prefix/${f#"$dir"/}" "$label_root" || fail=1
+    rel="${f#"$dir"/}"
+    [ "$rel" != "$omit" ] || continue
+    is_skipped "$prefix/$rel" && continue
+    hits="$(grep -nE -- "$PAT_RE" "$f" 2>/dev/null | grep -vE -- "$NEU_RE" || true)"
+    [ -z "$hits" ] && continue
+    printf 'NOT NEUTRAL %s:\n%s\n' "$prefix/$rel" "$hits" | sed 's/^/  /' >&2
+    fail=1
   done < <(find "$dir" -type f \( -name '*.md' -o -name '*.sh' -o -name '*.py' -o -name '*.yaml' -o -name '*.yml' \) -print0)
   return $fail
 }
-if [ $CHECK -eq 1 ]; then
-  audit_fail=0
-  EMPTY="$(mktemp -d)"
-  for i in "${!SOURCES[@]}"; do
-    srel="${SOURCES[$i]%% -> *}"; dest="${SOURCES[$i]##* -> }"
-    owned_for "$dest"
-    new_tmp; list="$REPLY"; new_tmp; names="$REPLY"
-    # The files a real copy would send: a dry run into an empty dir, same filters.
-    rsync "${rsync_args[@]}" "${OWNED[@]}" --filter="merge ${HIDES[$i]}" --dry-run --out-format='%n' \
-      "$REPO/$srel/" "$EMPTY/" > "$list" || die "cannot list the files $srel would ship"
-    # rsync prints a name byte it will not show raw (a control character, or the
-    # backslash of a literal "\#") as \#ooo octal, so each printed line is one
-    # name; decode them exactly and pass them on NUL-separated.
-    python3 -c 'import re, sys
-for line in sys.stdin.buffer.read().split(b"\n"):
-    if line:
-        sys.stdout.buffer.write(re.sub(rb"\\#([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), line) + b"\0")' \
-      < "$list" > "$names" || die "cannot decode the file list for $srel"
-    while IFS= read -r -d '' name; do
-      case "$name" in */) continue ;; esac
-      f="$REPO/$srel/$name"
-      # Every listed entry must resolve: an unresolved one would be a silent hole.
-      [ -e "$f" ] || [ -L "$f" ] || die "--check cannot resolve '$name' from rsync's file list under $srel: the audit would miss it"
-      case "$name" in skill-router/*) continue ;; esac   # regenerated for the plugin
-      is_audited "$name" || continue
-      [ -f "$f" ] && [ ! -L "$f" ] || continue   # the shipped audit reads regular files only
-      audit_file "$f" "$dest/$name" "$REPO" || audit_fail=1
-    done < "$names"
+audit_all() {  # $1 = rel path inside the payload to leave out, or empty; plugin-owned entries too
+  local fail=0 p
+  audit_tree "$PAYLOAD" "$DEST" "$1" || fail=1
+  for p in "${PLUGIN_OWNED[@]}"; do audit_tree "$PLUGIN_DIR/$p" "$p" || fail=1; done
+  return $fail
+}
+# owned <rel>: is it a plugin-owned entry?
+owned() { local p; for p in "${PLUGIN_OWNED[@]}"; do [ "$p" = "$1" ] && return 0; done; return 1; }
+stale_entries() {  # prints each plugin-relative entry beside a plugin-owned one that is not owned, then each retired path present
+  local p parent e seen=" "
+  for p in "${PLUGIN_OWNED[@]}"; do
+    parent="${p%/*}"; [ "$parent" != "$p" ] || continue
+    case "$seen" in *" $parent "*) continue ;; esac; seen+="$parent "
+    [ -d "$PLUGIN_DIR/$parent" ] || continue
+    while IFS= read -r -d '' e; do
+      owned "$parent/${e##*/}" || printf '%s\n' "$parent/${e##*/}"
+    done < <(find "$PLUGIN_DIR/$parent" -mindepth 1 -maxdepth 1 -print0 | sort -z)
   done
-  [ $audit_fail -eq 0 ] || die "provider-neutrality audit failed (source) — two-branch the lines above or fix the source"
-  ok "provider-neutrality audit clean (source files that would ship, minus skill-router)"
-fi
-
-# --- 3. Copy per manifest (rsync --delete; plugin-owned dirs protected). -------
-for i in "${!SOURCES[@]}"; do
-  entry="${SOURCES[$i]}"; srel="${entry%% -> *}"; dest="${entry##* -> }"
-  src="$REPO/$srel/"; dst="$PLUGIN_DIR/$dest/"
-  owned_for "$dest"
-  mkdir -p "$dst"
-  if [ $CHECK -eq 1 ]; then
-    # skill-router/SKILL.md always differs: its generated section is rebuilt for the shipped set.
-    changes="$(rsync "${rsync_args[@]}" "${OWNED[@]}" --filter="merge ${HIDES[$i]}" --checksum --dry-run --itemize-changes "$src" "$dst" | grep -v '^\.d' | grep -v ' skill-router/SKILL\.md$' || true)"
-    # A `strip` file changes iff its stripped source differs from the plugin copy.
-    for st in "${STRIPS[@]}"; do
-      f="${st%% *}"; case "$f" in "$dest"/*) ;; *) continue ;; esac
-      r="${f#"$dest"/}"
-      changes="$(printf '%s\n' "$changes" | R="$r" awk 'NF && substr($0, 13) != ENVIRON["R"]')"
-      if ! strip_apply "$src$r" "${st#* }" | cmp -s - "$dst$r"; then
-        changes="$(printf '%s\n>f(strip)   %s' "$changes" "$r" | grep . || true)"
-      fi
-      note "strip: $(strip_count "$src$r" "${st#* }") line(s) starting '${st#* }' would be removed from $f"
-    done
-    for d in "${DROPS[@]}"; do case "$d" in "$dest"/*) note "drop: $d would not ship" ;; esac; done
-    n="$(printf '%s' "$changes" | grep -c . || true)"
-    note "${entry}: $n file change(s) would be applied (skill-router/SKILL.md is always regenerated and not counted)"
-    [ "$n" -gt 0 ] && printf '%s\n' "$changes" | head -40 | sed 's/^/       /'
-  else
-    rsync "${rsync_args[@]}" "${OWNED[@]}" --filter="merge ${HIDES[$i]}" "$src" "$dst"
-    for st in "${STRIPS[@]}"; do
-      f="${st%% *}"; case "$f" in "$dest"/*) ;; *) continue ;; esac
-      ! has_symlink "$PLUGIN_DIR" "$f" || die "refusing to strip $f: it, or a directory above it, is a symlink in the plugin"
-      strip_write "$PLUGIN_DIR/$f" "${st#* }"
-      ok "stripped root-only line(s) from $f"
-    done
-    ok "synced ${entry}"
-  fi
-done
+  for p in "${RETIRES[@]}"; do [ -e "$PLUGIN_DIR/$p" ] || [ -L "$PLUGIN_DIR/$p" ] && printf '%s\n' "$p"; done
+  return 0
+}
 
 if [ $CHECK -eq 1 ]; then
+  audit_all "$CATALOG_MD" || die "provider-neutrality audit failed (source) — two-branch the lines above or fix the source"
+  ok "provider-neutrality audit clean (staged source payload minus $CATALOG_MD, and the plugin-owned skills)"
+  changes="$(rsync -a --delete --checksum --dry-run --itemize-changes "$PAYLOAD/" "$PLUGIN_DIR/$DEST/" 2>/dev/null \
+    | grep -v '^\.d' | grep -v " $CATALOG_MD\$" || true)"
+  n="$(printf '%s' "$changes" | grep -c . || true)"
+  note "$SRC_REL -> $DEST: $n file change(s) would be applied ($CATALOG_MD and the sidecars are regenerated at publish)"
+  [ "$n" -gt 0 ] && printf '%s\n' "$changes" | head -40 | sed 's/^/       /'
+  while IFS= read -r e; do [ -n "$e" ] && note "would remove $e"; done < <(stale_entries)
   printf '#### publish-plugin --check done (nothing written)\n'
   exit 0
 fi
 
-# --- 4. Counts the manifest asserts. ------------------------------------------
+# --- 4. Payload router catalog + sidecars, genericise, audits, leak check. -----
+# The generated section lists only shipped skills (the source router also lists
+# the repo-owned ones), and every payload skill needs its Codex policy sidecar.
+python3 "$CATALOG" --root "$REPO" --skills-dir "$PAYLOAD" --write | sed 's/^/  /' \
+  || die "skill-catalog --write failed on the staged payload"
+hp_sweep_tree "$PAYLOAD"
+audit_all "" || die "provider-neutrality audit failed — two-branch the lines above (Claude Code: … / Codex: …) in the source, then re-publish"
+ok "provider-neutrality audit clean (staged payload and the plugin-owned skills)"
+hp_leak_check "$PAYLOAD" || die "project/machine-specific strings in the payload (see LEAK lines)"
+for p in "${PLUGIN_OWNED[@]}"; do
+  hp_leak_check "$PLUGIN_DIR/$p" || die "project/machine-specific strings in plugin-owned $p (see LEAK lines)"
+done
+ok "no project/machine-specific strings in the payload or the plugin-owned skills"
+
+# --- 5. Lay the payload, remove retired content, assert counts. -----------------
+mkdir -p "$PLUGIN_DIR/$DEST"
+rsync -a --delete --checksum "$PAYLOAD/" "$PLUGIN_DIR/$DEST/"
+ok "payload -> $DEST"
+while IFS= read -r e; do
+  [ -n "$e" ] || continue
+  rm -rf -- "${PLUGIN_DIR:?}/$e"; ok "removed $e (no longer shipped)"
+done < <(stale_entries)
 for e in "${EXPECTS[@]}"; do
   rel="${e%% *}"; want="$(printf '%s' "${e#* }" | tr -d ' ')"
   got="$(find "$PLUGIN_DIR/$rel" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
@@ -366,32 +305,47 @@ for e in "${EXPECTS[@]}"; do
   ok "$rel: $got entries (as expected)"
 done
 
-# --- 5. Shipped skill-router catalog + agents/openai.yaml sidecars. -------------
-# The generated section must list only SHIPPED skills (the source router also
-# lists root-only curation skills), and every shipped skill — including the
-# plugin-owned ones — needs its Codex policy sidecar.
-python3 "$CATALOG" --root "$REPO" --skills-dir "$PLUGIN_DIR/skills" --write | sed 's/^/  /'
-python3 "$CATALOG" --root "$REPO" --skills-dir "$PLUGIN_DIR/skills" --check | sed 's/^/  /' \
-  || die "skill-catalog --check failed on the shipped skills"
-ok "shipped router catalog + sidecars current"
-audit_fail=0
-for entry in "${SOURCES[@]}"; do
-  dest="${entry##* -> }"
-  audit_tree "$PLUGIN_DIR/$dest" "$dest" "$PLUGIN_DIR" || audit_fail=1
-done
-[ $audit_fail -eq 0 ] || die "provider-neutrality audit failed on the shipped tree — two-branch the lines above (Claude Code: … / Codex: …) in the source, then re-publish"
-ok "provider-neutrality audit clean (shipped tree)"
+# --- 6. Payload list (final bytes) and the template residue. --------------------
+PAYLOAD_LIST="$STAGE/payload-list"
+python3 - "$PLUGIN_DIR/template" "${DEST#template/}" "$PAYLOAD_LIST" <<'PY' || die "cannot write the payload list"
+import hashlib, os, sys
+tpl, sub, out = sys.argv[1:4]
+rows = []
+for d, dirs, files in os.walk(os.path.join(tpl, sub)):
+    for n in files:
+        full = os.path.join(d, n)
+        rel = os.path.relpath(full, tpl).replace(os.sep, "/")
+        with open(full, "rb") as fh:
+            rows.append(f"{rel}\t{hashlib.sha256(fh.read()).hexdigest()}\n")
+with open(out, "w", encoding="utf-8", newline="\n") as fh:
+    fh.writelines(sorted(rows))
+PY
+build_args=(--payload-list "$PAYLOAD_LIST")
+[ $ALLOW_DIRTY -eq 1 ] && build_args+=(--allow-dirty)
+HARNESS_SRC="$REPO" bash "$SCRIPT_DIR/build-template.sh" "${build_args[@]}" | sed 's/^/  /' \
+  || die "build-template.sh failed (see above)"
+ok "template/ rebuilt with the payload"
 
-# --- 6. Genericise + leak check the shipped trees. ------------------------------
-for entry in "${SOURCES[@]}"; do hp_sweep_tree "$PLUGIN_DIR/${entry##* -> }"; done
-for entry in "${SOURCES[@]}"; do hp_leak_check "$PLUGIN_DIR/${entry##* -> }" || die "project/machine-specific strings in ${entry##* -> } (see LEAK lines)"; done
-ok "no project/machine-specific strings in shipped trees"
-
-# --- 7. Residue template. -----------------------------------------------------
-if [ $TEMPLATE -eq 1 ]; then
-  HARNESS_SRC="$REPO" bash "$SCRIPT_DIR/build-template.sh" | sed 's/^/  /'
-  ok "template/ rebuilt"
-fi
+# --- 7. Staged pointer check against the install inventory. ---------------------
+# Tokens outside the skill tree resolve against what an adopted repo holds: the
+# template manifest's paths (dotted), and the stubs the installer lays.
+INVENTORY="$STAGE/inventory"
+{ while IFS=$'\t' read -r p _; do
+    case "$p" in '#'*|'') continue ;; esac
+    hp_to_dotted "$p"; printf '\n'
+  done < "$PLUGIN_DIR/template/harness-manifest.txt"
+  bash "$SCRIPT_DIR/install-harness.sh" --list-stubs
+} > "$INVENTORY" || die "cannot build the install inventory"
+python3 "$CATALOG" --check --root "$REPO" --skills-dir "$PAYLOAD" --inventory "$INVENTORY" | sed 's/^/  /' \
+  || die "skill-catalog --check failed on the staged payload (pointers resolve against the install inventory, not the workshop)"
+# The plugin-owned skills point into the payload: their references resolve
+# against payload + skills/ together.
+mkdir -p "$STAGE/all"
+cp -R "$PAYLOAD/." "$STAGE/all/"
+for p in "${PLUGIN_OWNED[@]}"; do cp -R "$PLUGIN_DIR/$p" "$STAGE/all/"; done
+python3 "$CATALOG" --check --pointers-only --root "$REPO" --skills-dir "$STAGE/all" --inventory "$INVENTORY" | sed 's/^/  /' \
+  || die "skill-catalog --check --pointers-only failed on the plugin-owned skills"
+ok "staged payload and plugin skills: every pointer resolves in the install inventory"
 
 # --- 8. Manifest validation. --------------------------------------------------
 for j in "$PLUGIN_DIR/.claude-plugin/plugin.json" "$PLUGIN_DIR/.codex-plugin/plugin.json" \
@@ -441,14 +395,19 @@ PY
 fi
 VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$PLUGIN_DIR/.claude-plugin/plugin.json")"
 
-# --- 10. Provenance stamp. ----------------------------------------------------
+# --- 10. The catalog checker ships with the plugin; provenance stamp. -----------
+if ! cmp -s "$CATALOG" "$SCRIPT_DIR/skill-catalog.py"; then
+  cp "$CATALOG" "$SCRIPT_DIR/skill-catalog.py"
+fi
+ok "scripts/skill-catalog.py matches the source's"
 {
   printf '# publish-info — written by scripts/publish-plugin.sh; do not edit.\n'
   printf 'plugin-version\t%s\n' "$VERSION"
   printf 'source-commit\t%s\n' "$SRC_COMMIT"
   printf 'published-at\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'skills\t%s\n' "$(find "$PLUGIN_DIR/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
-  printf 'agents\t%s\n' "$(find "$PLUGIN_DIR/agents" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')"
+  printf 'payload-skills\t%s\n' "$(find "$PLUGIN_DIR/$DEST" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+  printf 'upstream\t%s\n' "$UPSTREAM"
 } > "$PLUGIN_DIR/publish-info.txt"
 ok "publish-info.txt stamped (source $SRC_COMMIT, v$VERSION)"
 
