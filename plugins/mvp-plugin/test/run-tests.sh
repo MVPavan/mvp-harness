@@ -121,6 +121,18 @@ if command -v bd >/dev/null 2>&1; then
   CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX5" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install9.log 2>&1
   chk "adopt in a non-Git directory creates no repository and no beads" '[ ! -e "$FIX5/.git" ] && [ ! -e "$FIX5/.beads/metadata.json" ] && grep -q "not a Git work tree" $LOGS/install9.log'
   rm -rf "$FIX5"
+  # sol-U11-4: a target inside a parent repository leaves the parent alone.
+  FIX6="$(mktemp -d)"; git -C "$FIX6" init -q; git -C "$FIX6" config user.email t@example.com; git -C "$FIX6" config user.name t
+  mkdir -p "$FIX6/sub"; printf 'x\n' > "$FIX6/sub/keep.txt"; git -C "$FIX6" add sub/keep.txt; git -C "$FIX6" commit -qm init
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX6/sub" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install10.log 2>&1
+  chk "adopt in a subdirectory leaves the parent's commits and hooks alone" '[ "$(git -C "$FIX6" rev-list --count HEAD)" -eq 1 ] && [ -z "$(git -C "$FIX6" config --get core.hooksPath)" ] && [ ! -e "$FIX6/sub/.beads/metadata.json" ] && grep -q "not its root" $LOGS/install10.log'
+  rm -rf "$FIX6"
+  # sol-U11-4: a broken index is a Git error, not a missing repository.
+  FIX7="$(mktemp -d)"; git -C "$FIX7" init -q; git -C "$FIX7" config user.email t@example.com; git -C "$FIX7" config user.name t; git -C "$FIX7" commit --allow-empty -qm init
+  printf 'DIRC' > "$FIX7/.git/index"
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX7" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install11.log 2>&1
+  chk "a failing git status says to resolve the Git error, not git init" 'grep -q "git status fails" $LOGS/install11.log && ! grep -q "run git init" $LOGS/install11.log && [ ! -e "$FIX7/.beads/metadata.json" ]'
+  rm -rf "$FIX7"
 else
   printf '  SKIP  bd not present\n'
 fi

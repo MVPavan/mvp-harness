@@ -285,16 +285,26 @@ elif command -v bd >/dev/null 2>&1; then
   # bd init commits, and would sweep any change already in the tree (an earlier
   # install, the repo's own work) into that commit unreviewed: it runs only on a
   # clean tree.
-  # A failed status (not a Git work tree) is not a clean tree.
-  if pending="$(git -C "$TARGET" status --porcelain --untracked-files=all 2>/dev/null)"; then
-    pending="${pending%%$'\n'*}"; in_git=1
-  else
-    pending=""; in_git=0
+  # It runs only at the root of a Git work tree (bd init in a subdirectory
+  # rewires the parent repository's hooks), and a failed status is not clean.
+  top="$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null || true)"
+  here="$(cd "$TARGET" && pwd -P)"
+  pending=""; status_ok=0; status_err=""
+  if [ -n "$top" ] && [ "$top" = "$here" ]; then
+    if pending="$(git -C "$TARGET" status --porcelain --untracked-files=all 2>/dev/null)"; then
+      pending="${pending%%$'\n'*}"; status_ok=1
+    else
+      status_err="$(git -C "$TARGET" status 2>&1 >/dev/null | head -n 1 || true)"
+    fi
   fi
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     hp_skip "beads already initialised (left as-is)"
-  elif [ "$in_git" -eq 0 ]; then
+  elif [ -z "$top" ]; then
     hp_warn "beads not initialised: $TARGET is not a Git work tree (bd init would create one and commit): run git init, commit, then re-run /mvp-plugin:adopt"
+  elif [ "$top" != "$here" ]; then
+    hp_warn "beads not initialised: $TARGET is inside the Git repository $top, not its root (bd init here would rewire that repository's hooks); initialise beads at the root yourself if you want it"
+  elif [ "$status_ok" -eq 0 ]; then
+    hp_warn "beads not initialised: git status fails in $TARGET ($status_err); resolve the Git error, then re-run /mvp-plugin:adopt"
   elif [ -n "$pending" ]; then
     hp_warn "beads not initialised: bd init commits, and the working tree has uncommitted changes it would sweep in (e.g. ${pending:3}). Review and commit them, then re-run /mvp-plugin:adopt"
   elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
@@ -302,9 +312,14 @@ elif command -v bd >/dev/null 2>&1; then
   else
     hp_warn "bd init failed — run 'bd init' in the repo manually"
   fi
-  ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
-  url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
-  [ -n "$url" ] && { ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; hp_ok "beads sync.remote -> git+$url"; }
+  # Configure only a store that lives at the target, never a parent's.
+  if [ -f "$TARGET/.beads/metadata.json" ]; then
+    ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
+    url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
+    if [ -n "$url" ] && [ -f "$TARGET/.beads/config.yaml" ]; then
+      ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; hp_ok "beads sync.remote -> git+$url"
+    fi
+  fi
 else
   hp_warn "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json), then re-run /mvp-plugin:adopt"
 fi
