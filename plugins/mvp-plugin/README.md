@@ -138,7 +138,13 @@ into a throwaway `$HOME` with `codex` and asserts discovery
 ([`scripts/smoke-codex.sh`](scripts/smoke-codex.sh)). It never commits — you commit this
 repo and bump the submodule pointer.
 
-`build-template.sh` alone rebuilds the residue; `check-sync.sh` reports drift between
+`build-template.sh` alone rebuilds the residue. It finds the source harness by a real
+`.agents/skills` directory next to `.codex`, ships only Git-tracked `.claude`/`.codex`
+files (plus `CLAUDE.md` and `AGENTS.md`, with the workshop-only lines genericised),
+refuses uncommitted changes to its tracked inputs unless `--allow-dirty`, and fails
+unless `template/harness-manifest.txt` lists exactly the template's files with matching
+hashes ([`scripts/test-build-template.sh`](scripts/test-build-template.sh) runs it on a
+fixture of the source's tracked files). `check-sync.sh` reports drift between
 the two residue trees (intentional divergences in
 [`scripts/sync-manifest.txt`](scripts/sync-manifest.txt); accepted state in
 `scripts/sync-baseline.txt`).

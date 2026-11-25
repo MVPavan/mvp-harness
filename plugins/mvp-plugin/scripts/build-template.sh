@@ -1,93 +1,120 @@
 #!/usr/bin/env bash
 # Regenerate the plugin's template/ RESIDUE from the source harness. The source
-# harness (coding-ritual) is the single source of truth; skills and agents ship
-# as plugin components (see publish-plugin.sh) — template/ carries only what no
-# plugin can: rules, hooks + their wiring, CLAUDE.md / AGENTS.md, .beads/beads.md,
-# Codex-native residue (config.toml, rules/default.rules, agents/*.toml,
-# hooks.json + hook scripts), and the project-overlay skeleton contract.
+# harness is the single source of truth. template/ carries the residue: Claude
+# hooks, settings.json and agents/*.md, Codex-native files (config.toml,
+# rules/default.rules, agents/*.toml, hooks.json + hook scripts), CLAUDE.md and
+# AGENTS.md. The skill tree is the publisher's payload (template/agents/skills).
 #
 # What it does:
-#   - mirrors .claude/ and .codex/ into template/ EXCLUDING skills, agents,
-#     commands, docs, the per-repo overlay, symlinked Codex dirs, the two
-#     project-flavoured python rule files, and curation-only tooling;
-#   - drops in genericised python coding-style.md / safety.md from scripts/overrides;
-#   - copies CLAUDE.md / AGENTS.md / .beads/beads.md, genericising the few
-#     project-specific lines;
+#   - finds the source harness by a real .agents/skills directory next to .codex;
+#   - refuses uncommitted changes to its tracked inputs unless --allow-dirty;
+#   - mirrors the TRACKED files of .claude/ and .codex/ (git ls-files; ignored and
+#     untracked files never ship) into template/, minus skills, commands, docs,
+#     scripts, the per-repo overlay and curation-only tooling;
+#   - copies CLAUDE.md / AGENTS.md, genericising the workshop-only lines;
 #   - sweeps machine-local paths out of the payload and fails if any survived;
-#   - writes the per-file hash manifest /mvp-plugin:update merges against.
+#   - writes the per-file hash manifest /mvp-plugin:update merges against
+#     (lib/manifest.sh), failing unless it lists exactly the expected files.
+#
+# The .claude/skills link (-> ../.agents/skills) is tracked as one link entry; it
+# is copied as a link into the staging copy and never followed, then dropped by
+# the /skills exclude, so no skill tree enters the residue from it.
+#
+# Usage: build-template.sh [--allow-dirty]
 set -euo pipefail
+
+ALLOW_DIRTY=0
+for arg in "$@"; do
+  case "$arg" in
+    --allow-dirty) ALLOW_DIRTY=1 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) printf 'build-template FAIL: unknown argument %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TPL="$PLUGIN_DIR/template"
 OVR="$SCRIPT_DIR/overrides"
 EXCLUDE_FILE="$SCRIPT_DIR/template-exclude.txt"
+# Tracked inputs whose uncommitted changes would ship unrecorded.
+INPUTS=(.agents .claude .codex AGENTS.md CLAUDE.md)
 # shellcheck source=lib/genericize.sh
 . "$SCRIPT_DIR/lib/genericize.sh"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=lib/manifest.sh
+. "$SCRIPT_DIR/lib/manifest.sh"
 
 note() { printf '  %s\n' "$1"; }
 die()  { printf 'build-template FAIL: %s\n' "$1" >&2; exit 1; }
-hashof() {  # portable sha256 (sha256sum on Linux, shasum on macOS)
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-  else shasum -a 256 "$1" | cut -d' ' -f1; fi
-}
 
-# Locate the SOURCE harness (the orchestrators checkout that owns .claude/.codex).
-# This plugin is its own git repo, so we can't use its git-toplevel — search up
-# from the plugin's parent for an ancestor that has the harness, or honour an
-# explicit HARNESS_SRC override. A standalone clone of just this plugin has no
-# source harness — that's fine; the shipped template/ is already built.
+# A source harness has a real .agents/skills directory (not a link) and .codex.
+is_source() { [ -d "$1/.agents/skills" ] && [ ! -L "$1/.agents/skills" ] && [ -d "$1/.codex" ]; }
+
+# Locate the SOURCE harness. This plugin is its own git repo, so we can't use its
+# git-toplevel — search up from the plugin's parent for the first ancestor that is
+# a source harness, or honour an explicit HARNESS_SRC override. A standalone clone
+# of just this plugin has no source harness — that's fine; the shipped template/
+# is already built.
 REPO="${HARNESS_SRC:-}"
 if [ -z "$REPO" ]; then
   d="$(dirname "$PLUGIN_DIR")"
   while [ "$d" != "/" ]; do
-    # A migrated candidate refuses before the legacy markers are required or the search climbs past it.
-    if why="$(hp_agents_layout_refusal "$d")"; then die "$why"; fi
-    if [ -d "$d/.claude/rules" ] && [ -d "$d/.codex" ] && [ "$d" != "$PLUGIN_DIR" ]; then REPO="$d"; break; fi
+    if [ "$d" != "$PLUGIN_DIR" ] && is_source "$d"; then REPO="$d"; break; fi
     d="$(dirname "$d")"
   done
 fi
-
-# Before anything is written (hp_agents_layout_refusal, lib/common.sh).
-if [ -n "$REPO" ] && why="$(hp_agents_layout_refusal "$REPO")"; then die "$why"; fi
 command -v rsync >/dev/null 2>&1 || die "rsync is required"
-[ -n "$REPO" ] && [ -d "$REPO/.claude/rules" ] || \
-  die "source harness not found — run from a checkout of the orchestrators harness, or set HARNESS_SRC=/path/to/harness"
+[ -n "$REPO" ] && is_source "$REPO" || \
+  die "source harness not found (needs a real .agents/skills directory and .codex) — run from a checkout of the source harness, or set HARNESS_SRC=/path/to/harness"
+[ "$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$REPO" && pwd -P)" ] || \
+  die "source harness $REPO is not the top of a git work tree; only its tracked files ship"
+
+# Before anything is written: tracked inputs must match HEAD (untracked files never ship).
+dirty="$(git -C "$REPO" status --porcelain --untracked-files=no -- "${INPUTS[@]}")"
+if [ -n "$dirty" ]; then
+  [ "$ALLOW_DIRTY" -eq 1 ] || die "uncommitted changes to tracked inputs (${INPUTS[*]}) would ship unrecorded; commit them or pass --allow-dirty:
+$dirty"
+  printf 'WARN: --allow-dirty: shipping working-tree bytes of modified tracked inputs:\n%s\n' "$dirty" >&2
+fi
 
 printf '#### Regenerating template/ from %s\n' "$REPO"
 mkdir -p "$TPL"
+STAGE="$(mktemp -d)"
+trap 'rm -rf -- "$STAGE"' EXIT
 
-# 1. Mirror the two harness trees (dotted source -> dot-less payload), minus the
-#    per-repo overlay, the project-flavoured python rules, and curation-only
-#    harness-lifecycle tooling (template-exclude.txt) that must stay root-only so
-#    the shipped template is a strict SUBSET of the root harness. The payload is
-#    stored dot-less so the source harness's own Claude Code does not scan
-#    template/.claude as project skills; install-harness.sh restores the dots.
+# 1. Mirror the two harness trees (dotted source -> dot-less payload). Only
+#    tracked files take part: git ls-files feeds a staging copy (links copied as
+#    links, never followed), and the staging copy is mirrored into template/ minus
+#    the per-repo overlay, the skill tree and curation-only tooling
+#    (template-exclude.txt), which stay root-only so the shipped template is a
+#    strict SUBSET of the root harness. The payload is stored dot-less so the
+#    source harness's own Claude Code does not scan template/.claude as project
+#    skills; install-harness.sh restores the dots. EXPECTED collects what the
+#    manifest must list exactly: the files the same filter selects from the
+#    staging copy, plus the root instruction files.
 [ -f "$EXCLUDE_FILE" ] || die "template exclude list not found: $EXCLUDE_FILE"
+git -C "$REPO" ls-files -z -- .claude .codex \
+  | rsync -a --from0 --files-from=- "$REPO/" "$STAGE/src/" || die "could not stage the tracked .claude/.codex files"
+EXPECTED="$STAGE/expected"
+printf 'AGENTS.md\nCLAUDE.md\n' > "$EXPECTED"
+mkdir -p "$STAGE/empty"
+filter=(--no-links
+  --exclude '/project' --exclude '/skills' --exclude '/commands' --exclude '/docs'
+  --exclude '/README.md' --exclude '/settings.local.json' --exclude '/scripts'
+  --exclude-from "$EXCLUDE_FILE")
 for tree in claude codex; do
-  [ -d "$REPO/.$tree" ] || { note "skip .$tree (absent)"; continue; }
-  rsync -a --delete --delete-excluded --no-links \
-    --exclude '/project' \
-    --exclude '/skills' \
-    --exclude '/agents/*.md' \
-    --exclude '/commands' \
-    --exclude '/docs' \
-    --exclude '/README.md' \
-    --exclude '/settings.local.json' \
-    --exclude '/scripts' \
-    --exclude '/rules/core' --exclude '/rules/python' --exclude '/rules/harness-lifecycle' \
-    --exclude '/rules/python/coding-style.md' \
-    --exclude '/rules/python/safety.md' \
-    --exclude-from "$EXCLUDE_FILE" \
-    "$REPO/.$tree/" "$TPL/$tree/"
-  # rules/core + rules/python ship once (claude tree); the codex tree gets symlinks at adopt time.
-  if [ "$tree" = claude ]; then
-    rsync -a --delete --exclude 'harness-lifecycle' "$REPO/.claude/rules/" "$TPL/claude/rules/"
+  if [ ! -d "$STAGE/src/.$tree" ]; then
+    rm -rf -- "${TPL:?}/$tree"; note "skip .$tree (no tracked files)"; continue
   fi
-  note "mirrored .$tree -> $tree"
+  rsync -a --delete --delete-excluded "${filter[@]}" "$STAGE/src/.$tree/" "$TPL/$tree/"
+  rsync -a -n --out-format='%n' "${filter[@]}" "$STAGE/src/.$tree/" "$STAGE/empty/" \
+    | { grep -v '/$' || true; } | sed "s|^|$tree/|" >> "$EXPECTED"
+  note "mirrored tracked .$tree -> $tree"
 done
+# Residue earlier releases wrote and this build no longer does.
+rm -rf -- "${TPL:?}/beads"
 
 # 2. Genericised python rules into whichever harness trees ship them.
 for tree in claude codex; do
@@ -135,51 +162,51 @@ PY
   note "stripped curation hooks + recommended marketplace in $tree/settings.json"
 done
 
-# 3. Root instruction files + beads policy doc.
+# 3. Root instruction files.
 cp "$REPO/CLAUDE.md" "$TPL/CLAUDE.md"
 cp "$REPO/AGENTS.md" "$TPL/AGENTS.md"
-mkdir -p "$TPL/beads"
-cp "$REPO/.beads/beads.md" "$TPL/beads/beads.md"
-note "copied CLAUDE.md, AGENTS.md, beads/beads.md"
+note "copied CLAUDE.md, AGENTS.md"
 
-# 4. Genericise the few project-specific lines in CLAUDE.md / AGENTS.md.
+# 4. Genericise the workshop-only lines of AGENTS.md's Repository section: the
+#    workflow_interpreter/ engine note goes, the reference submodules become any
+#    submodules, and the plugin-subset rule (harness-settings.txt) goes. Each rule
+#    matches across line wraps; a rule that stops matching leaves its marker
+#    behind, and the marker check below fails the build instead of shipping it.
 genericize() {
   local f="$1"
-  # Read-order line 6 + § External Submodules: the root harness describes its own
-  # reference_harnesses/ + harness_learnings/ setup, which is meaningless in an
-  # adopted repo. Neutralise both to the provider-agnostic external/ wording.
-  perl -0pi -e 's{`reference_harnesses/<name>/` docs — only when the task is explicitly about that reference submodule}{`external/<name>/` docs — only when the task is explicitly about that submodule}g' "$f"
-  perl -0pi -e 's{Third-party \*\*reference harness\*\* repos are tracked as Git submodules under `reference_harnesses/` \(see `\.gitmodules`\)\. The parent repo tracks their commit pointers only — they are read-only references, never copied into the local harness\. Do not edit submodule internals unless the task is explicitly submodule-local; for upstream sync, update and stage the submodule path\. Borrow only the smallest durable pattern \(see `harness_learnings/reference-harness-workflow\.md`\)\.}{External upstream projects, if any, are tracked as Git submodules under `external/` (see `.gitmodules`). The parent repo tracks their commit pointers only. Do not edit submodule internals unless the task is explicitly submodule-local; for upstream sync, update and stage the submodule path.}g' "$f"
-  perl -0pi -e 's/This repo currently has no first-party source tree or test suite\. Use the structural checks/Until the repo has real first-party code and CI, use the structural checks/g' "$f"
-  perl -0pi -e 's/ until real code and CI exist\././g' "$f"
+  perl -0pi -e 's{^- This repo also holds the first-party `workflow_interpreter/` engine\b.*?\bby hand\.\n(?=- |\n|\z)}{}msg' "$f"
+  perl -0pi -e 's{`reference_harnesses/`\s+and\s+`reference_tools/`\s+are\s+read-only\s+submodules\s+except\s+for\s+explicitly\s+authorized\s+submodule\s+work\s+or\s+pointer\s+updates;\s+borrow\s+only\s+the\s+smallest\s+justified\s+pattern\.}{Submodules, if any, are\n  read-only except for explicitly authorized submodule work or pointer updates.}g' "$f"
+  perl -0pi -e 's{^- The plugin\x27s shipped set stays a strict subset of the root harness\b.*?\bstay out of it\.\n(?=- |\n|#|\z)}{}msg' "$f"
 }
 genericize "$TPL/CLAUDE.md"
 genericize "$TPL/AGENTS.md"
-note "genericised submodule + verification lines"
+if hits="$(grep -nE 'workflow_interpreter|wf:attention|reference_tools|harness-settings\.txt|shipped set stays a strict subset' "$TPL/CLAUDE.md" "$TPL/AGENTS.md")"; then
+  die "workshop-only lines survived genericizing (a rule in step 4 no longer matches):
+$hits"
+fi
+note "genericised workshop-only Repository lines"
 
 # 5. Sweep machine-local paths + example tokens, then prove nothing leaked.
 hp_sweep_tree "$TPL"
 note "swept machine-local paths + example tokens"
 hp_leak_check "$TPL" || die "project/machine-specific strings leaked into template/ (see LEAK lines above)"
 
-# 6b. Payload manifest: per-file content hash so /mvp-plugin:update can three-way
-#     merge and never clobber a repo's local edits (incl. .beads/beads.md).
-#     Written atomically (temp + rename) so a hash failure can't leave it stale.
+# 6. Payload manifest (lib/manifest.sh): per-file content hash so
+#    /mvp-plugin:update can three-way merge and never clobber a repo's local
+#    edits. It must list exactly the expected files: the tracked residue
+#    selected in step 1, the root instruction files, and the skill payload the
+#    publisher lays at agents/skills/ (absent when this script runs alone).
+if [ -d "$TPL/agents/skills" ]; then
+  (cd "$TPL" && find agents/skills -type f) >> "$EXPECTED"
+fi
 MANIFEST="$TPL/harness-manifest.txt"
-{
-  printf '# harness-manifest: <payload-path> <TAB> <sha256>. Generated by build-template.sh; do not edit.\n'
-  find "$TPL" -type f ! -name harness-manifest.txt \
-    | sort | while IFS= read -r f; do
-        printf '%s\t%s\n' "${f#"$TPL"/}" "$(hashof "$f")"
-      done
-} > "$MANIFEST.tmp"
-mv "$MANIFEST.tmp" "$MANIFEST"
+hp_write_manifest "$TPL" "$EXPECTED" || die "payload manifest not written (see above)"
 note "payload manifest: $(grep -vc '^#' "$MANIFEST") files -> ${MANIFEST#"$PLUGIN_DIR"/}"
 
 # 7. Summary.
 n_claude=$(find "$TPL/claude" -type f 2>/dev/null | wc -l | tr -d ' ')
 n_codex=$(find "$TPL/codex" -type f 2>/dev/null | wc -l | tr -d ' ')
-printf '#### template/ (residue) regenerated: %s files under claude, %s under codex, plus CLAUDE.md/AGENTS.md/beads/beads.md\n' "$n_claude" "$n_codex"
+printf '#### template/ (residue) regenerated: %s files under claude, %s under codex, plus CLAUDE.md/AGENTS.md\n' "$n_claude" "$n_codex"
 printf 'OK: no project/machine-specific strings in payload.\n'
 
 # 8. Advisory drift check between the two payload trees. Never fails the build —
