@@ -390,7 +390,8 @@ DYN=('hook_root=aliases; bash "$hook_root"/'"$L" "cd aliases && bash $L" "bash \
   "bash -c 'cd aliases && bash $L'" 'hook_root=aliases; bash "$hook_root/"'"$L"
   'cd aliases && bash "$(git rev-parse --show-toplevel)/'"$L"'"'
   'top=$(git rev-parse --show-toplevel)/aliases && bash "$top/'"$L"'"'
-  'top=$(git rev-parse --show-toplevel) && top+=/aliases && bash "$top/'"$L"'"')
+  'top=$(git rev-parse --show-toplevel) && top+=/aliases && bash "$top/'"$L"'"'
+  'bash ".claude/hooks/bead-mirror-"session.sh')
 reach(){ (cd "$1" && bash -c "$(sed -E 's/bash ([^-])/test -f \1/g' <<< "$2")"); }   # `bash -c` wrappers stay
 i=0
 for c in "${DYN[@]}"; do

@@ -112,10 +112,14 @@ def mentions(text: str, managed: set[str]) -> set[str]:
     name appears as a whole word. Which copy a shell command reaches (through a
     cd, a variable, a wrapper, an alias folder or quoting) is not decided here;
     keeping an extra file is safe, deleting the one a retained command runs is
-    not. The one exception is `template_owner`."""
+    not. The one exception is `template_owners`. Quotes and backslashes are
+    dropped first, so a name the shell joins from quoted and unquoted pieces
+    (`".claude/hooks/bead-mirror-"session.sh`) is still found."""
     out = set()
+    joined = re.sub(r"[\"'\\]", "", text)
     for base in {m.rsplit("/", 1)[-1] for m in managed}:
-        if re.search(r"(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])", text):
+        pat = r"(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])"
+        if re.search(pat, text) or re.search(pat, joined):
             out |= {m for m in managed if m.rsplit("/", 1)[-1] == base}
     return out
 
