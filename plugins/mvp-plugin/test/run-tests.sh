@@ -91,7 +91,7 @@ chk "no settings.json.template-new conflict" '[ ! -e "$FIX2/.claude/settings.jso
 chk "settings.json still valid JSON" 'python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
 printf '{\n  "hooks": {"PreToolUse": []}\n}\n' > "$FIX2/.claude/settings.json"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install4.log 2>&1
-chk "a repo's own hooks block is kept, not overwritten" '! grep -q bd-prime "$FIX2/.claude/settings.json" && grep -q "has its own hooks block" $LOGS/install4.log'
+chk "a repo's own hooks block is kept and the harness hooks are added to it" 'grep -q bd-prime "$FIX2/.claude/settings.json" && grep -q "added .* harness entr" $LOGS/install4.log && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
 rm -rf "$FIX2"
 
 hdr "bd init commit stays contained (adopt leaves the residue for the adopter to commit)"

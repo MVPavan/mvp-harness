@@ -117,6 +117,57 @@ grep -q '0 new, 0 core updated' "$WORK/log" && ok "idempotent re-run" || no "not
 printf '\n== update commits nothing ==\n'
 [ "$(git -C "$FIX" rev-list --count HEAD)" -eq "$commits" ] && ok "git rev-list --count HEAD unchanged by update" || no "update made a commit"
 
+# cmd_count <file> <command>: how many hook entries run exactly <command>.
+cmd_count(){ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(h.get("command")==sys.argv[2] for gs in d.get("hooks",{}).values() for g in gs for h in g.get("hooks",[])))' "$1" "$2"; }
+tcmd(){ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(h["command"] for gs in d["hooks"].values() for g in gs for h in g["hooks"] if sys.argv[2] in h["command"]))' "$1" "$2"; }
+# drop_hooks <file> <substring>...: remove every hook entry whose command holds a substring.
+drop_hooks(){ python3 - "$@" <<'PY'
+import json, sys
+p, subs = sys.argv[1], sys.argv[2:]
+d = json.load(open(p))
+for ev, gs in d["hooks"].items():
+    for g in gs:
+        g["hooks"] = [h for h in g["hooks"] if not any(s in h.get("command", "") for s in subs)]
+    d["hooks"][ev] = [g for g in gs if g["hooks"]]
+json.dump(d, open(p, "w"), indent=2)
+PY
+}
+# add_hook <file> <event> <command>: append a one-hook group.
+add_hook(){ python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("hooks",{}).setdefault(sys.argv[2],[]).append({"matcher":"","hooks":[{"type":"command","command":sys.argv[3]}]}); json.dump(d,open(p,"w"),indent=2)' "$@"; }
+srows(){ grep "^settings-[a-z]*	$1 " "$FIX/.harness-wiring.txt" | cut -f2 | LC_ALL=C sort; }
+CT="$PC/template/claude/settings.json"; XT="$PC/template/codex/hooks.json"
+SJ="$FIX/.claude/settings.json"; XJ="$FIX/.codex/hooks.json"
+C_GUARD="$(tcmd "$CT" autopilot-branch-guard)"; C_MIRROR="$(tcmd "$CT" bead-mirror-session)"; X_GUARD="$(tcmd "$XT" autopilot-branch-guard)"
+
+printf '\n== settings merge: a settings.json from before the guard and mirror gets both, once ==\n'
+cp "$CT" "$SJ"; drop_hooks "$SJ" autopilot-branch-guard bead-mirror-session; add_hook "$SJ" PreToolUse ./my-own-check.sh
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["enabledPlugins"]={"mvp-plugin@mvp-harness":True}; json.dump(d,open(p,"w"),indent=2)' "$SJ"
+grep -v "^settings-" "$FIX/.harness-wiring.txt" > "$WORK/w" || true; cat "$WORK/w" > "$FIX/.harness-wiring.txt"   # adopted before the record
+update; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cmd_count "$SJ" "$C_GUARD")" = 1 ] && [ "$(cmd_count "$SJ" "$C_MIRROR")" = 1 ] \
+  && ok "guard and mirror entries added once" || no "guard/mirror entries missing or duplicated (rc=$rc)"
+[ "$(cmd_count "$SJ" ./my-own-check.sh)" = 1 ] && grep -q '"mvp-plugin@mvp-harness": true' "$SJ" \
+  && ok "own hook and enabledPlugins intact" || no "own hook or enabledPlugins lost"
+[ "$(srows .claude/settings.json)" = "$(printf '%s\n' ".claude/settings.json PreToolUse $C_GUARD" ".claude/settings.json SessionStart $C_MIRROR" | LC_ALL=C sort)" ] \
+  && ok "wiring record lists exactly the two added entries" || no "wiring rows: $(srows .claude/settings.json)"
+sb="$(sha256sum "$SJ")"; wb="$(cat "$FIX/.harness-wiring.txt")"; update
+[ "$(sha256sum "$SJ")" = "$sb" ] && [ "$(cat "$FIX/.harness-wiring.txt")" = "$wb" ] \
+  && ok "re-run adds nothing" || no "re-run changed settings.json or the wiring record"
+
+printf '\n== settings merge: .codex/hooks.json edited by the repo ==\n'
+drop_hooks "$XJ" autopilot-branch-guard; add_hook "$XJ" PreToolUse ./my-codex-check.sh; update
+[ "$(cmd_count "$XJ" "$X_GUARD")" = 0 ] && [ -z "$(srows .codex/hooks.json)" ] \
+  && ok "template unchanged: a hook the repo removed is not added back" || no "removed codex hook re-added with no template change"
+cp "$XT" "$WORK/hooks.json.tpl"; add_hook "$XT" SessionStart 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/new-hook.sh"'; regen; update
+NEWH='bash "$(git rev-parse --show-toplevel)/.codex/hooks/new-hook.sh"'
+[ "$(cmd_count "$XJ" "$NEWH")" = 1 ] && [ "$(cmd_count "$XJ" ./my-codex-check.sh)" = 1 ] && [ -f "$XJ.template-new" ] \
+  && srows .codex/hooks.json | grep -qxF ".codex/hooks.json SessionStart $NEWH" \
+  && ok "template change: new hook added once and recorded, own hook kept, .template-new written" || no "codex hooks.json merge on a template change"
+sb="$(sha256sum "$XJ")"; wb="$(cat "$FIX/.harness-wiring.txt")"; update
+[ "$(sha256sum "$XJ")" = "$sb" ] && [ "$(cat "$FIX/.harness-wiring.txt")" = "$wb" ] \
+  && ok "re-run adds nothing to .codex/hooks.json" || no "re-run changed .codex/hooks.json or the wiring record"
+cp "$WORK/hooks.json.tpl" "$XT"; regen
+
 printf '\n== update on a repo adopted without beads runs no bd init and makes no commit ==\n'
 if command -v bd >/dev/null 2>&1; then
   # A PATH without bd: each PATH directory that holds bd is replaced by a shim

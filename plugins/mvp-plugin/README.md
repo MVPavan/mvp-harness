@@ -74,8 +74,9 @@ Two halves — deterministic transforms are code, judgement is the model:
    absent (`--list-stubs` prints them: the overlay, `GLOSSARY.md`, `coding-style.md`
    and `harness-settings.txt` with `upstream` in `.repo-context/`, the router's
    `.agents/skills/mvp-mode/routes.md`, the Codex marketplace file); appends the
-   `.gitignore` block; merges the hooks and the marketplace recommendation into
-   `.claude/settings.json`; retires untouched files a newer payload dropped; and
+   `.gitignore` block; adds the missing harness hook entries and the marketplace
+   recommendation to `.claude/settings.json` (and to an edited `.codex/hooks.json`);
+   retires untouched files a newer payload dropped; and
    builds the Claude view named by [`scripts/skill-layout.txt`](scripts/skill-layout.txt)
    (`dir`: `.claude/skills -> ../.agents/skills`; `per-skill`: one link per skill).
    It reports whether the plugin is enabled on each tool and never installs
@@ -99,17 +100,25 @@ if you never edited it. `update` commits nothing.
   (the router reads it: repo route lines and `Replaces <old> with <new>` lines), and
   `.harness-retired.txt`: units the repo withdrew, one path per line relative to
   `.agents/skills`; `update` never lays them again and never retires them.
-- **Three-way merged:** the skills in `.agents/skills`, `.claude/hooks` +
-  `settings.json`, `CLAUDE.md`, `AGENTS.md`, `.codex/{config.toml,hooks/,hooks.json,
-  rules/default.rules}`. The hooks (same on both tools): `bd-prime` (SessionStart:
-  inject Beads context), `block-dangerous-commands` (PreToolUse Bash: git history and
-  worktree destroyers, hook bypass, `bd init` re-init, `rm -r` outside /tmp),
-  `block-generated-edits` (PreToolUse Write/Edit: hand-edits to bd-generated
-  workstream mirrors), `autopilot-branch-guard`, and the bead-mirror session observer.
+- **Three-way merged:** the skills in `.agents/skills`, `.claude/hooks`, `CLAUDE.md`,
+  `AGENTS.md`, `.codex/{config.toml,hooks/,hooks.json,rules/default.rules}`. The hooks,
+  on both tools unless noted: `bd-prime` (SessionStart: inject Beads context),
+  `block-dangerous-commands` (PreToolUse Bash: git history and worktree destroyers,
+  hook bypass, `bd init` re-init, `rm -r` outside /tmp), `block-generated-edits`
+  (PreToolUse Write/Edit: hand-edits to bd-generated workstream mirrors; bash on
+  Claude, Python on Codex), `autopilot-branch-guard` (bash on Claude, Python on
+  Codex), and the bead-mirror session observer (`bead-mirror-session.sh` on both,
+  running the Claude-side `bead-mirror.py`).
+- **Settings merged by entry:** `.claude/settings.json` gets each harness hook entry
+  an event lacks (matched by its command, or by the hook script it runs) and each
+  absent harness key (the marketplace recommendation); the repo's own hooks and keys,
+  `enabledPlugins` among them, stay as they are, and a re-run adds nothing.
+  `.codex/hooks.json` is three-way merged; when that keeps the repo's edited file
+  and the template changed, the missing harness entries are added to it the same way.
 - **Records:** `.harness-manifest.txt` (the merge base) and `.harness-wiring.txt` (the
-  links, the marketplace file and the `.gitignore` block the installer created, each
-  with a fingerprint). Commit both with the rest — that commit is how teammates get
-  the harness.
+  links, the marketplace file and the `.gitignore` block the installer created, and
+  each settings hook entry and key it added, each with a fingerprint). Commit both
+  with the rest — that commit is how teammates get the harness.
 - **Initialised per repo:** the beads store.
 
 ## Layout

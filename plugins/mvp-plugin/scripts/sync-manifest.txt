@@ -15,17 +15,21 @@
 #   codex  <rel-or-prefix/>           intentionally Codex-only; do not flag.
 #
 # A trailing slash means "directory prefix". Any same-relative-path file present
-# in BOTH trees and not listed here is auto-compared by body (today: the two
-# bash hook scripts). Any file present in only one tree and not allowlisted is
+# in BOTH trees and not listed here is auto-compared by body (today: the bash
+# hook scripts). Any file present in only one tree and not allowlisted is
 # reported as structural drift.
 
-# --- Format-divergent: the generated-edit guard is bash in Claude, Python in Codex.
+# --- Format-divergent: these guards are bash in Claude, Python in Codex.
 pair  hooks/block-generated-edits.sh  hooks/block-generated-edits.py
+pair  hooks/autopilot-branch-guard.sh  hooks/autopilot-branch-guard.py
 
 # --- Claude-only: rules ship once; adopt symlinks .codex/rules/{core,python} to them.
 #     settings.json is Claude's hook wiring; Codex expresses it via config.toml + hooks.json.
 claude  rules/
 claude  settings.json
+# The bead mirror command lives once, under .claude; the Codex launcher
+# (hooks/bead-mirror-session.sh, body-compared) calls it there.
+claude  hooks/bead-mirror.py
 
 # --- Codex-only: provider-native residue. The agent TOMLs are the hand-maintained
 #     twins of the plugin's agents/*.md (Codex plugins cannot carry agents).

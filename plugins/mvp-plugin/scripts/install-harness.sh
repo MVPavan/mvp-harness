@@ -30,7 +30,9 @@
 # harness-settings.txt), .agents/skills/mvp-mode/routes.md, .harness-retired.txt.
 # Units listed in .harness-retired.txt (paths relative to .agents/skills, one per
 # line) are never laid again and never retired. Every link, the marketplace file
-# and the .gitignore block the installer creates is recorded in .harness-wiring.txt.
+# and the .gitignore block the installer creates, and every hook entry and key it
+# merges into .claude/settings.json or .codex/hooks.json, is recorded in
+# .harness-wiring.txt.
 #
 # Idempotent and non-destructive: identical files are skipped, nothing is
 # `git add`ed (bd init itself commits .beads/ + .gitignore on a first adopt — see
@@ -501,43 +503,41 @@ else
   hp_ok "wrote $MARKET (teammates: codex plugin add mvp-plugin@mvp-harness)"; copied=$((copied+1))
 fi
 
-# --- 7. Claude settings: hooks + marketplace recommendation. -------------------
-SJ="$TARGET/.claude/settings.json"
-if [ ! -f "$SJ" ]; then
-  mkdir -p "$TARGET/.claude"
-  cp -p "$TPL/claude/settings.json" "$SJ"; hp_ok ".claude/settings.json (hooks + marketplace)"; copied=$((copied+1))
-else
-  # Merge, never overwrite: add the harness hooks only if the repo has no hooks
-  # block at all (a repo's own hooks are user-owned); add the marketplace
-  # recommendation if missing. Atomic write so a failure never truncates settings.
-  sj_res="$(python3 - "$SJ" "$TPL/claude/settings.json" <<'PYMERGE'
-import json, os, sys
-p, tpl = sys.argv[1], sys.argv[2]
-try:
-    d = json.load(open(p)); t = json.load(open(tpl))
-except Exception:
-    print("invalid"); sys.exit()
-changed = []
-if "hooks" not in d:
-    d["hooks"] = t["hooks"]; changed.append("hooks")
-m = d.setdefault("extraKnownMarketplaces", {})
-if "mvp-harness" not in m:
-    m["mvp-harness"] = t["extraKnownMarketplaces"]["mvp-harness"]; changed.append("marketplace")
-if changed:
-    tmp = p + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(d, fh, indent=2); fh.write("\n")
-    os.replace(tmp, p)   # never leave a truncated settings.json behind
-print(",".join(changed) or "current")
-print("own-hooks" if "hooks" not in changed and d.get("hooks") != t["hooks"] else "-")
-PYMERGE
-)"
-  case "${sj_res%%$'\n'*}" in
-    invalid)  hp_warn "settings.json: not valid JSON — merge the harness hooks + extraKnownMarketplaces by hand" ;;
-    current)  : ;;
-    *)        hp_ok "settings.json: merged ${sj_res%%$'\n'*}"; overwritten=$((overwritten+1)) ;;
+# --- 7. Settings: harness hook entries and keys, merged by command. -----------
+# lib/merge-settings.py adds each template hook an event lacks (matched by its
+# command, or by the hook script it runs) and each absent template key, keeping the
+# repo's own entries, and prints a wiring row per addition. .claude/settings.json is
+# outside the stamp (claude plugin install creates it before adopt runs), so it is
+# always merged and a file the installer creates is recorded entry by entry.
+# .codex/hooks.json is three-way merged in section 4; it is merged here only when
+# that kept the repo's file and the template changed since the stamp (or there is
+# no stamp entry), so a hook the repo removed is not added back for nothing new.
+merge_settings() {  # merge_settings <repo-rel> <template-file>
+  local rel="$1" tpl="$2" res line kind ident val status="" added=0
+  res="$(python3 "$SCRIPT_DIR/lib/merge-settings.py" "$TARGET/$rel" "$tpl" "$rel")" || res="status	invalid"
+  while IFS= read -r line; do
+    case "$line" in
+      status$'\t'*) status="${line#status$'\t'}" ;;
+      row$'\t'*)
+        line="${line#row$'\t'}"; kind="${line%%$'\t'*}"; line="${line#*$'\t'}"
+        ident="${line%$'\t'*}"; val="${line##*$'\t'}"
+        wiring_set "$kind" "$ident" "$val"; added=$((added+1)) ;;
+      note$'\t'*) hp_warn "$rel: ${line#note$'\t'}" ;;
+    esac
+  done <<< "$res"
+  case "$status" in
+    invalid) hp_warn "$rel: not valid JSON — merge the harness hooks and keys from the plugin template by hand" ;;
+    created) hp_ok "$rel (hooks + keys)"; copied=$((copied+1)) ;;
+    merged)  hp_ok "$rel: added $added harness entr$([ "$added" -eq 1 ] && echo y || echo ies) (recorded in .harness-wiring.txt)"; overwritten=$((overwritten+1)) ;;
   esac
-  case "$sj_res" in *own-hooks) hp_warn "settings.json: has its own hooks block (kept) — merge the harness hooks from the plugin template by hand if wanted" ;; esac
+}
+merge_settings .claude/settings.json "$TPL/claude/settings.json"
+CH="$TARGET/.codex/hooks.json"
+if [ -f "$TPL/codex/hooks.json" ] && [ -f "$CH" ] && [ ! -L "$CH" ]; then
+  ch_new="$(hp_hash "$TPL/codex/hooks.json")"; ch_base="$(hp_base_hash codex/hooks.json)"
+  if [ "$(hp_hash "$CH")" != "$ch_new" ] && { [ -z "$ch_base" ] || [ "$ch_new" != "$ch_base" ]; }; then
+    merge_settings .codex/hooks.json "$TPL/codex/hooks.json"
+  fi
 fi
 
 # --- 8. Retire files removed from the template, then stamp the new manifest. ---

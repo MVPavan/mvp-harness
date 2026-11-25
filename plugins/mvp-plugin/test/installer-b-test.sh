@@ -151,5 +151,51 @@ chk "pre-existing view link, marketplace file and gitignore block not recorded" 
 adopt "$K"
 chk "still unclaimed after a re-run" '! grep -q -e "^link	$vrow	" -e "^created	" -e "^gitignore-block	" "$K/.harness-wiring.txt" 2>/dev/null'
 
+hdr "settings merge: a repo with its own hooks and enabledPlugins"
+# tpl_rows <template> <label> [skip-command...]: the wiring identities of the
+# template's hooks (kind<TAB>label event command), less the named commands.
+tpl_rows(){ python3 - "$@" <<'PY'
+import json, sys
+t, label, skip = json.load(open(sys.argv[1])), sys.argv[2], set(sys.argv[3:])
+for ev, groups in t.get("hooks", {}).items():
+    for g in groups:
+        for h in g["hooks"]:
+            if h["command"] not in skip:
+                print(f"settings-hook\t{label} {ev} {h['command']}")
+for k, v in t.items():
+    if k != "hooks":
+        for sk in (v if isinstance(v, dict) else {}):
+            print(f"settings-key\t{label} {k}.{sk}")
+PY
+}
+# cmd_count <file> <command>: how many hook entries run exactly <command>.
+cmd_count(){ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(h.get("command")==sys.argv[2] for gs in d.get("hooks",{}).values() for g in gs for h in g.get("hooks",[])))' "$1" "$2"; }
+tcmd(){ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(h["command"] for gs in d["hooks"].values() for g in gs for h in g["hooks"] if sys.argv[2] in h["command"]))' "$1" "$2"; }
+CT="$PC/template/claude/settings.json"; XT="$PC/template/codex/hooks.json"
+C_BDP="$(tcmd "$CT" bd-prime.sh)"; C_GUARD="$(tcmd "$CT" autopilot-branch-guard)"; C_MIRROR="$(tcmd "$CT" bead-mirror-session)"
+X_GUARD="$(tcmd "$XT" autopilot-branch-guard)"; X_MIRROR="$(tcmd "$XT" bead-mirror-session)"
+chk "fresh adopt records every template hook and key of the settings.json it created" \
+  '[ "$(grep "^settings-[a-z]*	\.claude/settings\.json " "$F/.harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$CT" .claude/settings.json | LC_ALL=C sort)" ]'
+S="$WORK/own-settings"; mkfix "$S"; mkdir -p "$S/.claude" "$S/.codex"
+OWN_C="$(C_BDP="$C_BDP" python3 -c 'import json,os; print(json.dumps({"enabledPlugins":{"mvp-plugin@mvp-harness":True,"other@m":False},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./my-own-check.sh"}]}],"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":os.environ["C_BDP"]}]}]}},indent=2))')"
+printf '%s\n' "$OWN_C" > "$S/.claude/settings.json"
+printf '{\n  "hooks": {\n    "PreToolUse": [\n      {"matcher": "Bash", "hooks": [{"type": "command", "command": "./my-codex-check.sh"}]}\n    ]\n  }\n}\n' > "$S/.codex/hooks.json"
+git -C "$S" add -A; git -C "$S" commit -qm own
+adopt "$S"; rc=$?
+SJ="$S/.claude/settings.json"; XJ="$S/.codex/hooks.json"
+chk "exit 0" '[ "$rc" -eq 0 ]'
+chk ".claude: guard and mirror entries added once" '[ "$(cmd_count "$SJ" "$C_GUARD")" = 1 ] && [ "$(cmd_count "$SJ" "$C_MIRROR")" = 1 ]'
+chk ".claude: own hook kept, its bd-prime entry not duplicated" '[ "$(cmd_count "$SJ" ./my-own-check.sh)" = 1 ] && [ "$(cmd_count "$SJ" "$C_BDP")" = 1 ]'
+chk ".claude: enabledPlugins intact" '[ "$(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[\"enabledPlugins\"],sort_keys=True))" "$SJ")" = "{\"mvp-plugin@mvp-harness\": true, \"other@m\": false}" ]'
+chk ".codex: guard and mirror entries added once, own hook kept" '[ "$(cmd_count "$XJ" "$X_GUARD")" = 1 ] && [ "$(cmd_count "$XJ" "$X_MIRROR")" = 1 ] && [ "$(cmd_count "$XJ" ./my-codex-check.sh)" = 1 ]'
+chk ".claude rows are exactly the added entries and keys (bd-prime was there)" \
+  '[ "$(grep "^settings-[a-z]*	\.claude/settings\.json " "$S/.harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$CT" .claude/settings.json "$C_BDP" | LC_ALL=C sort)" ]'
+chk ".codex rows are exactly the added entries" \
+  '[ "$(grep "^settings-[a-z]*	\.codex/hooks\.json " "$S/.harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$XT" .codex/hooks.json | LC_ALL=C sort)" ]'
+gfp="$(python3 -c 'import hashlib,json,sys; t=json.load(open(sys.argv[1])); g=next(g for gs in t["hooks"].values() for g in gs if g["hooks"][0]["command"]==sys.argv[2]); print(hashlib.sha256(json.dumps(g,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$CT" "$C_GUARD")"
+chk "the guard row carries the fingerprint of the added entry" 'grep -qxF "settings-hook	.claude/settings.json PreToolUse $C_GUARD	$gfp" "$S/.harness-wiring.txt"'
+sb="$(sha256sum "$SJ" "$XJ")"; wb="$(cat "$S/.harness-wiring.txt")"; adopt "$S"; rc=$?
+chk "re-run: exit 0, both settings files and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$SJ" "$XJ")" = "$sb" ] && [ "$(cat "$S/.harness-wiring.txt")" = "$wb" ]'
+
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
