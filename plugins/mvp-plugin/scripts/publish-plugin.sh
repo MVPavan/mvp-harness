@@ -27,6 +27,8 @@ MKT_DIR="$(cd "$PLUGIN_DIR/../.." && pwd)"
 MANIFEST="$PLUGIN_DIR/publish-manifest.txt"
 # shellcheck source=lib/genericize.sh
 . "$SCRIPT_DIR/lib/genericize.sh"
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
 
 note() { printf '  %s\n' "$1"; }
 ok()   { printf '  OK   %s\n' "$1"; }
@@ -56,10 +58,14 @@ REPO="${HARNESS_SRC:-}"
 if [ -z "$REPO" ]; then
   d="$(dirname "$PLUGIN_DIR")"
   while [ "$d" != "/" ]; do
+    # A migrated candidate refuses before the legacy markers are required or the search climbs past it.
+    if why="$(hp_agents_layout_refusal "$d")"; then die "$why"; fi
     if [ -d "$d/.claude/rules" ] && [ -d "$d/.claude/skills" ] && [ "$d" != "$PLUGIN_DIR" ]; then REPO="$d"; break; fi
     d="$(dirname "$d")"
   done
 fi
+# Before anything is written, --check included (hp_agents_layout_refusal, lib/common.sh).
+if [ -n "$REPO" ] && why="$(hp_agents_layout_refusal "$REPO")"; then die "$why"; fi
 [ -n "$REPO" ] && [ -d "$REPO/.claude/skills" ] || \
   die "source harness not found — run from a checkout that contains the harness, or set HARNESS_SRC=/path/to/harness"
 [ -f "$MANIFEST" ] || die "missing $MANIFEST"

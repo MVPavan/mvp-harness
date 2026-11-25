@@ -24,6 +24,8 @@ OVR="$SCRIPT_DIR/overrides"
 EXCLUDE_FILE="$SCRIPT_DIR/template-exclude.txt"
 # shellcheck source=lib/genericize.sh
 . "$SCRIPT_DIR/lib/genericize.sh"
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
 
 note() { printf '  %s\n' "$1"; }
 die()  { printf 'build-template FAIL: %s\n' "$1" >&2; exit 1; }
@@ -41,11 +43,15 @@ REPO="${HARNESS_SRC:-}"
 if [ -z "$REPO" ]; then
   d="$(dirname "$PLUGIN_DIR")"
   while [ "$d" != "/" ]; do
+    # A migrated candidate refuses before the legacy markers are required or the search climbs past it.
+    if why="$(hp_agents_layout_refusal "$d")"; then die "$why"; fi
     if [ -d "$d/.claude/rules" ] && [ -d "$d/.codex" ] && [ "$d" != "$PLUGIN_DIR" ]; then REPO="$d"; break; fi
     d="$(dirname "$d")"
   done
 fi
 
+# Before anything is written (hp_agents_layout_refusal, lib/common.sh).
+if [ -n "$REPO" ] && why="$(hp_agents_layout_refusal "$REPO")"; then die "$why"; fi
 command -v rsync >/dev/null 2>&1 || die "rsync is required"
 [ -n "$REPO" ] && [ -d "$REPO/.claude/rules" ] || \
   die "source harness not found — run from a checkout of the orchestrators harness, or set HARNESS_SRC=/path/to/harness"

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # test-publish-plugin.sh — behaviour test for publish-plugin.sh's copy step.
 #
-#   test-publish-plugin.sh [PUBLISHER] [MANIFEST]
+#   test-publish-plugin.sh [PUBLISHER] [MANIFEST] [BUILDER]
 #
-# Defaults: the sibling publish-plugin.sh and ../publish-manifest.txt. Builds a
+# Defaults: the sibling publish-plugin.sh, ../publish-manifest.txt and the sibling
+# build-template.sh (run only by the U1 cases). Builds a
 # synthetic Git source harness and a throwaway plugin copy under one mktemp -d
 # directory, runs the publisher until it stops at the `expect` count (after the
 # copy), and inspects the copy. Never touches a real plugin or source; removes
@@ -20,16 +21,25 @@
 # strips on one file are refused; a read-only source copy strips cleanly and no
 # temp file is left behind. Round 3 (critic 95 r2): --check audits names rsync
 # prints escaped (a literal \#123, a tab, a newline); a strip works inside a
-# copied read-only directory and restores its mode.
+# copied read-only directory and restores its mode. U1: the publisher and the
+# template builder refuse a source in the .agents/skills layout (.claude/skills
+# or one of its entries a symlink, or .agents/skills present) or an unlistable
+# .claude/skills, given or found (the U3 workshop has no .claude/rules, even under
+# a legacy harness), and write nothing under the plugin.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUBLISHER="$(realpath "${1:-$HERE/publish-plugin.sh}")"
 MANIFEST="$(realpath "${2:-$HERE/../publish-manifest.txt}")"
+BUILDER="$(realpath "${3:-$HERE/build-template.sh}")"
 GENERICIZE="$HERE/lib/genericize.sh"
+COMMON="$HERE/lib/common.sh"
+U1_MSG='U10, the publisher for the .agents/skills layout'   # the U1 guard's refusal names the fix
 
 T="$(mktemp -d)"
-trap 'chmod -R u+w "$T"; rm -rf "$T"' EXIT   # u+w: fixtures hold read-only dirs
+# u+rwX: fixtures hold read-only dirs and an unlistable (mode 0100) one, which a
+# failing run may copy into the plugin.
+trap 'chmod -R u+rwX "$T"; rm -rf "$T"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
@@ -43,6 +53,13 @@ absent()  { [ ! -e "$1" ]; }
 present() { [ -e "$1" ]; }
 has()     { grep -qF -- "$2" "$1"; }   # has <file> <literal text>
 lacks()   { ! grep -qF -- "$2" "$1"; }
+# snap <dir>: one digest over every entry under <dir>: path, type, mode, link target, file content.
+snap() {
+  (cd "$1" && find . -print0 | sort -z | while IFS= read -r -d '' f; do
+    printf '%s\0%s\0' "$f" "$(stat -c '%F %a' -- "$f")"
+    if [ -L "$f" ]; then readlink -- "$f"; elif [ -f "$f" ]; then sha256sum < "$f"; fi
+  done | sha256sum)
+}
 
 ROUTER_LINE='- `playbooks/skill-curation.md`: adding, placing, reviewing, comparing, updating or retiring a skill.'
 
@@ -103,7 +120,7 @@ make_plugin() {
   mkdir -p "$p/scripts/lib" "$p/agents" "$p/skills/adopt" "$p/skills/demo/scripts/__pycache__" \
     "$p/skills/mvp-mode/playbooks/skill-curation"
   cp "$PUBLISHER" "$p/scripts/publish-plugin.sh"
-  cp "$GENERICIZE" "$p/scripts/lib/genericize.sh"
+  cp "$GENERICIZE" "$COMMON" "$p/scripts/lib/"
   cp "$MANIFEST" "$p/publish-manifest.txt"
   printf '# adopt\n' > "$p/skills/adopt/SKILL.md"
   printf 'x' > "$p/skills/demo/scripts/__pycache__/old.pyc"
@@ -111,12 +128,13 @@ make_plugin() {
   printf '# old\n' > "$p/skills/mvp-mode/playbooks/skill-curation/old.md"
 }
 
-# publish <case-dir> [args...]: run the publisher; output in <case-dir>/out.
+# publish <case-dir> [args...]: run the publisher; output in <case-dir>/out, status in RC.
 publish() {
   local c="$1"; shift
   mkdir -p "$c/tmp"   # a private TMPDIR, so leftover temp files are visible
   TMPDIR="$c/tmp" HARNESS_SRC="$c/src" bash "$c/mkt/plugins/mvp-plugin/scripts/publish-plugin.sh" --allow-dirty "$@" \
     > "$c/out" 2>&1
+  RC=$?
   return 0
 }
 
@@ -216,16 +234,19 @@ publish "$C"
 echo "-- symlinked strip file"
 check "R1: a symlinked strip file stops the publish" has "$C/out" "is, or sits under, a symlink in the source"
 check "R1: the symlink's target in the source is unchanged" test "$(sha256sum < "$M/router.md")" = "$SHA"
+# The link sits inside a real skill (a skill-level link is the U1 layout guard's case).
 C="$T/symdir"; make_source "$C/src"; make_plugin "$C/mkt"
-M="$C/src/.claude/skills/mvp-mode"
-mv "$M" "$C/outside-mvp-mode"; ln -s "$C/outside-mvp-mode" "$M"
+mkdir -p "$C/outside-deep"; printf '# deep\n- `x`: root-only.\n' > "$C/outside-deep/router.md"
+ln -s "$C/outside-deep" "$C/src/.claude/skills/mvp-mode/deep"
 git -C "$C/src" add -A .claude/skills/mvp-mode; git -C "$C/src" commit -qm symlink-dir
-SHA="$(sha256sum < "$C/outside-mvp-mode/SKILL.md")"
+printf 'strip    skills/mvp-mode/deep/router.md - `x`:\n' >> "$C/mkt/plugins/mvp-plugin/publish-manifest.txt"
+SHA="$(sha256sum < "$C/outside-deep/router.md")"; B="$(snap "$C/mkt")"
 publish "$C"
 echo "-- strip file under a symlinked directory"
 check "R1: a symlinked ancestor of the strip file stops the publish" has "$C/out" "is, or sits under, a symlink in the source"
 check "R1: the file behind the symlinked directory is unchanged" \
-  test "$(sha256sum < "$C/outside-mvp-mode/SKILL.md")" = "$SHA"
+  test "$(sha256sum < "$C/outside-deep/router.md")" = "$SHA"
+check "R1: the plugin is unchanged" test "$(snap "$C/mkt")" = "$B"
 
 # --- Case 7 (R2): a wholly ignored source directory stops the publish. ----------
 C="$T/ignskills"; make_source "$C/src"; make_plugin "$C/mkt"
@@ -299,6 +320,101 @@ check "N2: the shipped directory's mode 555 is restored" test "$(stat -c %a "$S/
 check "N2: the shipped copy keeps mode 644" test "$(stat -c %a "$S/mvp-mode/SKILL.md")" = 644
 check "N2: no temp file left in TMPDIR" test -z "$(ls -A "$C/tmp")"
 check "N2: no strip temp left in the plugin" test -z "$(find "$C/mkt" -name '.strip.*')"
+
+# --- Case 12 (U1): the old publisher and builder refuse the .agents/skills layout.
+# migrate <src> <kind>: give a fixture source one mark of the migrated layout.
+migrate() {
+  local s="$1"
+  mkdir -p "$s/.codex" "$s/elsewhere"   # .codex: the builder's discovery marker
+  case "$2" in
+    dirlink)  mv "$s/.claude/skills" "$s/elsewhere/skills"; ln -s ../elsewhere/skills "$s/.claude/skills" ;;
+    perskill) mv "$s/.claude/skills/demo" "$s/elsewhere/demo"; ln -s ../../elsewhere/demo "$s/.claude/skills/demo" ;;
+    agents)   mkdir -p "$s/.agents/skills/demo"; printf '# demo\n' > "$s/.agents/skills/demo/SKILL.md" ;;
+  esac
+}
+# to_workshop <src> dir|per: the U3 layout: real .agents/skills, the Claude view a
+# directory link or one link per skill, no .claude/rules.
+to_workshop() {
+  local s="$1" n
+  mkdir -p "$s/.agents" "$s/.codex"; rmdir "$s/.claude/rules"
+  mv "$s/.claude/skills" "$s/.agents/skills"
+  if [ "$2" = dir ]; then ln -s ../.agents/skills "$s/.claude/skills"
+  else
+    mkdir "$s/.claude/skills"
+    for n in "$s/.agents/skills"/*/; do n="${n%/}"; n="${n##*/}"; ln -s "../../.agents/skills/$n" "$s/.claude/skills/$n"; done
+  fi
+}
+# make_builder <plugin-dir>: a throwaway plugin holding the builder under test.
+make_builder() {
+  mkdir -p "$1/scripts/lib"
+  cp "$BUILDER" "$1/scripts/build-template.sh"
+  cp "$GENERICIZE" "$COMMON" "$1/scripts/lib/"
+  cp "$HERE/template-exclude.txt" "$1/scripts/"
+}
+# build <case-dir> <plugin-dir> [src]: run the builder (HARNESS_SRC=<src>, unset when empty).
+build() {
+  if [ -n "${3:-}" ]; then HARNESS_SRC="$3" bash "$2/scripts/build-template.sh" > "$1/out" 2>&1
+  else env -u HARNESS_SRC bash "$2/scripts/build-template.sh" > "$1/out" 2>&1; fi
+  RC=$?
+}
+# found <case-dir> <plugin-dir> [args...]: run the publisher with HARNESS_SRC unset.
+found() {
+  local c="$1" p="$2"; shift 2
+  mkdir -p "$c/tmp"
+  TMPDIR="$c/tmp" env -u HARNESS_SRC bash "$p/scripts/publish-plugin.sh" --allow-dirty "$@" > "$c/out" 2>&1
+  RC=$?
+}
+# refused <case-dir> <snapshot-before> <dir>: the last run failed, named U10, and left <dir> unchanged.
+refused() {
+  local named=no same=no
+  has "$1/out" "$U1_MSG" && named=yes
+  [ "$(snap "$3")" = "$2" ] && same=yes
+  [ "$RC" -ne 0 ] && [ $named = yes ] && [ $same = yes ] && return 0
+  printf '        exit %s, names U10: %s, plugin unchanged: %s, last line: %s\n' "$RC" $named $same "$(tail -n1 "$1/out")"
+  return 1
+}
+echo "-- U1: migrated-layout sources"
+for kind in dirlink perskill agents; do
+  C="$T/u1-$kind"; make_source "$C/src"; make_plugin "$C/mkt"; make_builder "$C/bld"; migrate "$C/src" "$kind"
+  B="$(snap "$C/mkt")"; publish "$C"
+  check "U1: $kind source, HARNESS_SRC: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
+  if [ "$kind" = dirlink ]; then
+    B="$(snap "$C/mkt")"; publish "$C" --check
+    check "U1: $kind source, HARNESS_SRC: --check refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
+  fi
+  B="$(snap "$C/bld")"; build "$C" "$C/bld" "$C/src"
+  check "U1: $kind source, HARNESS_SRC: the builder refuses, names U10, writes nothing" refused "$C" "$B" "$C/bld"
+done
+# A real .claude/skills that cannot be listed is refused, not taken as link-free.
+C="$T/u1-locked"; make_source "$C/src"; make_plugin "$C/mkt"; make_builder "$C/bld"; migrate "$C/src" perskill
+chmod 0100 "$C/src/.claude/skills"   # restored below and by the trap
+if ls "$C/src/.claude/skills" >/dev/null 2>&1; then
+  echo "  skip  U1: unlistable skills dir (this runner can list a mode-0100 directory)"
+else
+  B="$(snap "$C/mkt")"; publish "$C"
+  check "U1: unlistable skills dir, HARNESS_SRC: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
+  check "U1: unlistable skills dir: the publisher names the listing error" has "$C/out" "cannot list"
+  B="$(snap "$C/bld")"; build "$C" "$C/bld" "$C/src"
+  check "U1: unlistable skills dir, HARNESS_SRC: the builder refuses, names U10, writes nothing" refused "$C" "$B" "$C/bld"
+  check "U1: unlistable skills dir: the builder names the listing error" has "$C/out" "cannot list"
+fi
+chmod 755 "$C/src/.claude/skills"
+# Found by the upward search: the U3 workshop (no .claude/rules), alone or inside a legacy harness.
+for layout in dir per; do
+  for anc in alone legacy; do
+    C="$T/u1-found-$layout-$anc"; W="$C/ws"
+    if [ "$anc" = legacy ]; then make_source "$C/legacy"; mkdir -p "$C/legacy/.codex"; W="$C/legacy/ws"; fi
+    make_source "$W"; to_workshop "$W" "$layout"
+    make_plugin "$W/mkt"; make_builder "$W/bld"   # inside the workshop
+    P="$W/mkt/plugins/mvp-plugin"; d="U1: $layout-link workshop, $anc, found"
+    B="$(snap "$W/mkt")"; found "$C" "$P"
+    check "$d: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$W/mkt"
+    B="$(snap "$W/mkt")"; found "$C" "$P" --check
+    check "$d: --check refuses, names U10, writes nothing" refused "$C" "$B" "$W/mkt"
+    B="$(snap "$W/bld")"; build "$C" "$W/bld"
+    check "$d: the builder refuses, names U10, writes nothing" refused "$C" "$B" "$W/bld"
+  done
+done
 
 echo "#### $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
