@@ -1,11 +1,12 @@
 # mvp-plugin — one agent-coding harness for Claude Code and Codex
 
-Install once per machine in **Claude Code** and/or **Codex**, and every repo gets the
-same curated skill set — brainstorming, planning, execution, code review, debugging,
-TDD, research, security, architecture — from one `skills/` directory that both tools
-read. Run `adopt` in any repo to lay down the per-repo **residue** (rules, hooks,
-`CLAUDE.md`/`AGENTS.md`, project overlay, beads) that a plugin cannot carry; `update`
-re-syncs that residue non-destructively; `doctor` verifies the wiring.
+`adopt` lays the curated skill set — brainstorming, planning, execution, code review,
+debugging, TDD, research, security, architecture — into a repository's
+`.agents/skills`, which both tools read (Claude Code through its `.claude/skills`
+view), together with what else the harness needs per repo: hooks and their wiring,
+`CLAUDE.md`/`AGENTS.md`, the `.repo-context/` overlay and beads. The repository owns
+and commits that result; `update` re-syncs it from a newer plugin without
+overwriting local edits; `doctor` verifies the wiring.
 
 ## What you get
 
@@ -14,10 +15,9 @@ re-syncs that residue non-destructively; `doctor` verifies the wiring.
 
 | Component | Claude Code | Codex |
 |---|---|---|
-| 43 skills (`skills/<name>/SKILL.md`, one copy) | `/mvp-plugin:<name>`; model-invocable ones fire on their description | `$<name>`; implicit invocation governed by each skill's `agents/openai.yaml` |
-| 4 agents (`agents/*.md`) | plugin agents | — (Codex twins are hand-maintained TOML in the residue) |
-| `adopt` · `update` · `doctor` · `harness-adopt` | `/mvp-plugin:adopt` … | `$adopt` … |
-| `template/` residue | copied into the repo by `adopt` | same — plus `.codex/` config, hooks, agent TOMLs, exec rules |
+| `adopt` · `update` · `doctor` (`skills/`) | `/mvp-plugin:adopt` … | `$adopt` … |
+| 62 skills (`template/agents/skills/`) | laid into `.agents/skills`, read through `.claude/skills`; `/<name>` | laid into `.agents/skills`; `$<name>`, implicit invocation governed by each skill's `agents/openai.yaml` |
+| the rest of `template/` | hooks, `settings.json` wiring, `CLAUDE.md`, `AGENTS.md` | `.codex/` config, hooks, `hooks.json`, exec rules |
 
 Slash-only workflows (e.g. `wayfinder`, `teach`, `adopt`) carry
 `disable-model-invocation: true` and the matching `policy.allow_implicit_invocation:
@@ -40,8 +40,9 @@ codex plugin add mvp-plugin@mvp-harness        # user level; start a new session
 ```
 
 Codex has no project-scope install. A repo that ran `adopt` carries
-`.agents/plugins/marketplace.json`, so teammates find the marketplace from the repo
-and run the two commands once.
+`.agents/plugins/marketplace.json`, so teammates find the marketplace from the repo.
+Teammates need the plugin only to run `adopt`, `update` or `doctor`: the skills come
+with the repository.
 
 External tools the adopted repo uses:
 
@@ -57,42 +58,57 @@ External tools the adopted repo uses:
 
 Two halves — deterministic transforms are code, judgement is the model:
 
-1. **Copy + initialise** — [`scripts/install-harness.sh`](scripts/install-harness.sh):
-   reports whether the plugin is enabled on each tool (`claude plugin list --json`,
-   `codex plugin list --json`; it never installs plugins for you), copies the residue
-   with a three-way merge that **never clobbers local edits**, creates the Codex view
-   (`.codex/project`, `.codex/rules/{core,python}` → symlinks into `.claude/`), drops
-   the overlay skeletons, initialises beads and points its sync at the repo's origin,
-   writes `.agents/plugins/marketplace.json`, and recommends the marketplace in
-   `.claude/settings.json` (`extraKnownMarketplaces`). Idempotent; never `git add`s.
-2. **Adapt** — the [`harness-adopt`](skills/harness-adopt/SKILL.md) skill replaces the
-   overlay skeletons in `.claude/project/*` (the one overlay both tools read) with
-   facts from the repo and appends report-only automation recommendations.
+1. **Copy + initialise** — [`scripts/install-harness.sh`](scripts/install-harness.sh).
+   A preflight runs before anything is written and refuses: the repository that
+   publishes the plugin (it holds `mvp-harness` or this plugin's
+   `publish-manifest.txt`); a skill name in both a real `.claude/skills` and
+   `.agents/skills`, or in either and the incoming payload (keep one copy, then
+   re-run). Then it initialises beads and points its sync at the repo's origin;
+   moves each other `.claude/skills/<name>` into `.agents/skills` and lists it
+   `repo-owned` in `.repo-context/harness-settings.txt`; moves an old
+   `.claude/project/` overlay file to `.repo-context/` where that name is free, and
+   removes the old `.codex/project` and `.codex/rules/{core,python}` links when they
+   still point where the old installer pointed them; lays the payload with a
+   three-way merge that **never clobbers local edits**; writes the stubs it finds
+   absent (`--list-stubs` prints them: the overlay, `GLOSSARY.md`, `coding-style.md`
+   and `harness-settings.txt` with `upstream` in `.repo-context/`, the router's
+   `.agents/skills/mvp-mode/routes.md`, the Codex marketplace file); appends the
+   `.gitignore` block; merges the hooks and the marketplace recommendation into
+   `.claude/settings.json`; retires untouched files a newer payload dropped; and
+   builds the Claude view named by [`scripts/skill-layout.txt`](scripts/skill-layout.txt)
+   (`dir`: `.claude/skills -> ../.agents/skills`; `per-skill`: one link per skill).
+   It reports whether the plugin is enabled on each tool and never installs
+   plugins. Idempotent; never `git add`s.
+2. **Adapt** — the adopt skill's
+   [`references/fill-overlay.md`](skills/adopt/references/fill-overlay.md) replaces
+   the overlay skeletons in `.repo-context/` with facts from the repo and appends
+   report-only automation recommendations.
 
-**Skills are not copied into the repo.** `adopt --fork-skills` exists for the rare case
-where a repo wants editable copies (`.claude/skills/` + `.agents/skills/`); it is
-refused while the plugin is enabled on the machine (every skill would load twice) unless
-`--force-duplicate`. `doctor` warns about that duplicate state.
+`update` re-runs the deterministic half. A per-file manifest
+(`template/harness-manifest.txt`, stamped into the repo as `.harness-manifest.txt`)
+drives a base/local/new merge: a file you edited is never overwritten; if it also
+changed upstream, yours stays and the new version lands beside it as
+`<file>.template-new`, with a report line. A file the payload dropped is removed only
+if you never edited it. `update` commits nothing.
 
-`update` re-runs only the deterministic half for the residue — skills update through
-the plugin itself (`/plugin update mvp-plugin` · `codex plugin marketplace upgrade`).
-A per-file manifest (`template/harness-manifest.txt`, stamped into the repo as
-`.harness-manifest.txt`) drives a base/local/new merge: a residue file you edited is
-never overwritten; if it also changed upstream, yours stays and the new version lands
-beside it as `<file>.template-new`.
+### What the repo owns
 
-### Project-specific vs reusable
-
-- **From the plugin, read in place:** skills, agents.
-- **Residue, copied by adopt:** `.claude/rules`, `.claude/hooks` + `settings.json`,
-  `CLAUDE.md`, `AGENTS.md`, `.beads/beads.md`, `.codex/{config.toml,hooks/,hooks.json,
-  rules/default.rules,agents/*.toml}`. The three hooks (same on both tools):
-  `bd-prime` (SessionStart: inject Beads context), `block-dangerous-commands`
-  (PreToolUse Bash: git history/worktree destroyers, `--no-verify`, `bd init`
-  re-init, `rm -r` outside /tmp), `block-generated-edits` (PreToolUse Write/Edit:
-  hand-edits to bd-generated workstream mirrors). Commit the residue — that is
-  how teammates get it; they install the plugin separately.
-- **Per-repo overlay, generated by adopt:** `.claude/project/*`.
+- **Never overwritten:** `.repo-context/*` (the overlay, `GLOSSARY.md`,
+  `coding-style.md`, `harness-settings.txt`), `.agents/skills/mvp-mode/routes.md`
+  (the router reads it: repo route lines and `Replaces <old> with <new>` lines), and
+  `.harness-retired.txt`: units the repo withdrew, one path per line relative to
+  `.agents/skills`; `update` never lays them again and never retires them.
+- **Three-way merged:** the skills in `.agents/skills`, `.claude/hooks` +
+  `settings.json`, `CLAUDE.md`, `AGENTS.md`, `.codex/{config.toml,hooks/,hooks.json,
+  rules/default.rules}`. The hooks (same on both tools): `bd-prime` (SessionStart:
+  inject Beads context), `block-dangerous-commands` (PreToolUse Bash: git history and
+  worktree destroyers, hook bypass, `bd init` re-init, `rm -r` outside /tmp),
+  `block-generated-edits` (PreToolUse Write/Edit: hand-edits to bd-generated
+  workstream mirrors), `autopilot-branch-guard`, and the bead-mirror session observer.
+- **Records:** `.harness-manifest.txt` (the merge base) and `.harness-wiring.txt` (the
+  links, the marketplace file and the `.gitignore` block the installer created, each
+  with a fingerprint). Commit both with the rest — that commit is how teammates get
+  the harness.
 - **Initialised per repo:** the beads store.
 
 ## Layout
@@ -100,23 +116,23 @@ beside it as `<file>.template-new`.
 ```text
 .claude-plugin/plugin.json     Claude Code manifest (marketplace.json lives at the mvp-harness root)
 .codex-plugin/plugin.json      Codex manifest — same skills/ directory
-skills/<name>/SKILL.md         43 skills; each with agents/openai.yaml (Codex policy sidecar)
-agents/*.md                    4 Claude agents
-template/                      residue payload (DOT-LESS: claude/ codex/ beads/) + harness-manifest.txt
-scripts/                       install-harness.sh doctor.sh build-template.sh check-sync.sh publish-plugin.sh smoke-codex.sh lib/
+skills/{adopt,update,doctor}   the plugin's own skills; each with agents/openai.yaml (Codex policy sidecar)
+template/                      payload (DOT-LESS: agents/skills/ claude/ codex/ + CLAUDE.md AGENTS.md) + harness-manifest.txt
+scripts/                       install-harness.sh doctor.sh build-template.sh check-sync.sh publish-plugin.sh smoke-codex.sh skill-catalog.py skill-layout.txt lib/ overrides/
 publish-manifest.txt           what publish copies from the source harness, ownership, counts, neutrality audit
-publish-info.txt               provenance stamp: plugin version, source commit, counts
-test/                          Dockerfile run-tests.sh update-merge-test.sh from-zero.sh
+publish-info.txt               provenance stamp: plugin version, source commit, counts, upstream
+test/                          Dockerfile run-tests.sh installer-b-test.sh update-merge-test.sh from-zero.sh
 ```
 
-The payload dirs are stored **dot-less** so the source harness's own Claude Code does
-not scan `template/.claude` as project files; `install-harness.sh` restores the dots.
+The payload dirs are stored **dot-less** so the source harness's own tools do not
+scan `template/.claude` or `template/.agents` as project files; `install-harness.sh`
+restores the dots.
 
 ## Maintaining the plugin (publish)
 
-The source harness repo (the checkout that owns the canonical `.claude/`) is the
-single source of truth; this plugin is a build artifact of it. After editing skills,
-agents, rules, or hooks there:
+The source harness repo (the checkout that owns the canonical `.agents/skills`, with
+the Claude view `skill-layout.txt` names) is the single source of truth; this plugin's
+payload is a build artifact of it. After editing skills or hooks there:
 
 ```bash
 bash scripts/publish-plugin.sh --check                 # dry run: gates + neutrality audit + what would change
@@ -124,16 +140,19 @@ bash scripts/publish-plugin.sh --bump patch [--smoke]  # publish: copy, regenera
 ```
 
 `publish-plugin.sh` reads [`publish-manifest.txt`](publish-manifest.txt) and, in order:
-refuses dirty trees (`--allow-dirty` to override) and records the source commit; rsyncs
-`.claude/skills` → `skills/` and `.claude/agents` → `agents/` (root-only `harness-*`
-tooling and `in-progress/` drafts excluded; plugin-owned `adopt/update/doctor/harness-adopt`
-protected); asserts the counts; regenerates the shipped `skill-router` catalog and every
-`agents/openai.yaml` from each skill's `disable-model-invocation` flag; runs the
+refuses dirty trees (`--allow-dirty` to override) and records the source commit; stages
+`.agents/skills` as the payload `template/agents/skills` (Git-ignored files and the
+workshop's `repo-owned` units, listed in its `.repo-context/harness-settings.txt`, stay
+out; the plugin-owned `adopt/update/doctor` are protected); asserts the counts;
+regenerates the router catalog and every `agents/openai.yaml` from each skill's
+`disable-model-invocation` flag; checks every pointer against the install inventory
+(the template's paths plus `install-harness.sh --list-stubs`); runs the
 **provider-neutrality audit** (a shipped line naming a Claude-only tool, env var, or
 `.claude/skills/…` path must be two-branched "Claude Code: … / Codex: …"); sweeps
 project/machine strings and fails on any leak; rebuilds `template/` via
 `build-template.sh`; parses all four manifests and runs `claude plugin validate`; bumps
-the version in all four; stamps `publish-info.txt`. `--smoke` then installs the plugin
+the version in all four; stamps `publish-info.txt` (with the `upstream` adopted repos
+record). `--smoke` then installs the plugin
 into a throwaway `$HOME` with `codex` and asserts discovery
 ([`scripts/smoke-codex.sh`](scripts/smoke-codex.sh)). It never commits — you commit this
 repo and bump the submodule pointer.

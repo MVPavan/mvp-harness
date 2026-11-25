@@ -24,16 +24,29 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
    levels up — `<plugin-root>/scripts/install-harness.sh`.)
 
    What it does:
+   - Refuses, before writing anything, in the repository that publishes the
+     plugin (it holds `mvp-harness` or the plugin's `publish-manifest.txt`), and
+     when a skill name is in both a real `.claude/skills` and `.agents/skills`, or
+     in either and the incoming payload. Its message lists the clashes; keep one
+     copy of each, then re-run.
+   - Moves each other skill of a real `.claude/skills` folder into `.agents/skills`
+     and lists it `repo-owned` in `.repo-context/harness-settings.txt`, then makes
+     `.claude/skills` the Claude view of `.agents/skills`. A file of an older
+     install's Claude-side project overlay moves to `.repo-context/` where that
+     name is free; the Codex links that older install made are removed.
    - Reports whether the plugin is enabled per tool (`claude plugin list
      --json` / `codex plugin list --json`). It does not install plugins.
    - Copies the template: the skill payload into `.agents/skills`, the Claude
      hooks and `settings.json` wiring, `CLAUDE.md`, `AGENTS.md`, and the Codex
-     residue (`config.toml`, hooks, `hooks.json`, `rules/default.rules`, agent
-     files). Anything the repo already owns is preserved via a three-way merge
-     (base = last-installed hash in `.harness-manifest.txt`); a file changed
-     both locally and upstream is kept and the new one lands beside it as
-     `<file>.template-new`.
-   - Lays the project-overlay skeletons under `.repo-context/` where absent.
+     residue (`config.toml`, hooks, `hooks.json`, `rules/default.rules`). A unit
+     listed in `.harness-retired.txt` is never laid again. Anything the repo
+     already owns is preserved via a three-way merge (base = last-installed
+     hash in `.harness-manifest.txt`); a file changed both locally and upstream
+     is kept and the new one lands beside it as `<file>.template-new`.
+   - Lays, where absent: the project-overlay skeletons, `GLOSSARY.md`,
+     `coding-style.md` and `harness-settings.txt` (with `upstream`) under
+     `.repo-context/`, and the router's `routes.md` in the `mvp-mode` skill
+     folder.
    - Initialises beads (`bd`) if absent and points its sync at the repo's git
      origin; appends the harness block to `.gitignore`. Know that `bd init`
      itself makes one git commit (`.beads/` + `.gitignore`, plus any
@@ -43,7 +56,9 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
      hooks the repo already had.
    - Writes `.agents/plugins/marketplace.json` (repo-discoverable Codex
      marketplace) and recommends the marketplace in `.claude/settings.json`
-     (`extraKnownMarketplaces`) so teammates are prompted to install.
+     (`extraKnownMarketplaces`) so teammates are prompted to install. The links,
+     the marketplace file and the `.gitignore` block it creates are recorded in
+     `.harness-wiring.txt`.
 
    It is idempotent and never `git add`s (only `bd init`'s own commit, above).
 
@@ -54,8 +69,8 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
 3. **Review.** Present `.repo-context/adoption-report.md` and stop. Do not
    commit or `git add`; let the user review first. Remind them to commit the
    whole result including `.harness-manifest.txt` (the merge base for
-   `update`): **teammates get the skills, hooks and the overlay only from that
-   commit.** A teammate installs the plugin only for `adopt`, `update` and
+   `update`) and `.harness-wiring.txt`: **teammates get the skills, hooks and
+   the overlay only from that commit.** A teammate installs the plugin only for `adopt`, `update` and
    `doctor` (Claude Code prompts from `extraKnownMarketplaces`; Codex reads
    `.agents/plugins/marketplace.json`), which works once the marketplace repo
    is reachable from their machine (the recommendation points at

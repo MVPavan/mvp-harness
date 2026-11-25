@@ -1,38 +1,46 @@
 #!/usr/bin/env bash
-# Deterministic half of adopt / update: lay the harness RESIDUE into the target
-# repo. Skills and agents are NOT copied — they load from the installed plugin
-# on each tool; this script reports whether that plugin is enabled. It copies
-# what no plugin can carry (rules, hooks + wiring, CLAUDE.md/AGENTS.md,
-# .beads/beads.md, the Codex-native residue), preserves anything the repo owner
-# customised (three-way merge against .harness-manifest.txt), creates the Codex
-# symlink view, drops overlay skeletons, initialises beads, writes the
-# repo-discoverable Codex marketplace file, and recommends the marketplace in
-# .claude/settings.json.
+# Deterministic half of adopt / update: lay the harness into the target repo.
+# The shipped skills (template/agents/skills) land in .agents/skills, which both
+# tools read; Claude Code reads them through the view scripts/skill-layout.txt
+# names (dir: .claude/skills -> ../.agents/skills; per-skill: one link
+# .claude/skills/<n> -> ../../.agents/skills/<n> per skill). It also lays the
+# hooks + wiring, CLAUDE.md/AGENTS.md and the Codex residue, preserves anything
+# the repo owner customised (three-way merge against .harness-manifest.txt),
+# writes the .repo-context/ overlay stubs, initialises beads, and writes the
+# repo-discoverable Codex marketplace file. The plugin itself carries only adopt,
+# update and doctor.
 #
-#   install-harness.sh [--fork-skills] [--force-duplicate] | --list-stubs
-#   --fork-skills      copy the plugin's skills into the repo (Claude Code:
-#                      .claude/skills/; Codex: .agents/skills/) as editable
-#                      copies. Refused while the plugin is enabled here (every
-#                      skill would load twice) unless --force-duplicate.
-#   --list-stubs       print the repo paths of the stubs the installer lays for the
-#                      .agents/skills layout (one per line) and exit; writes
-#                      nothing. The publisher builds its install inventory from it.
+#   install-harness.sh [--list-stubs]
+#   --list-stubs   print the repo paths of the stubs the installer lays when they
+#                  are absent (one per line) and exit; writes nothing. The
+#                  publisher builds its install inventory from it.
 #
-# Idempotent and non-destructive: identical files are skipped, user-owned files
-# are never clobbered, beads is never re-initialised, nothing is `git add`ed by this
-# script (bd init itself commits .beads/ + .gitignore — see section 0).
-# The judgement half (filling the overlay) is adopt's references/fill-overlay.md.
+# Preflight runs before anything is written (no move, stub, link or bd init) and
+# refuses: the workshop (a repo holding the plugin's publish-manifest.txt or an
+# mvp-harness submodule); a skill name found in both a real .claude/skills and
+# .agents/skills, or in either and the incoming payload (move or rename one copy
+# first). Otherwise each legacy .claude/skills/<n> moves into .agents/skills and
+# is listed `repo-owned` in .repo-context/harness-settings.txt.
+#
+# Repo files the installer never overwrites: .repo-context/* (with
+# harness-settings.txt), .agents/skills/mvp-mode/routes.md, .harness-retired.txt.
+# Units listed in .harness-retired.txt (paths relative to .agents/skills, one per
+# line) are never laid again and never retired. Every link, the marketplace file
+# and the .gitignore block the installer creates is recorded in .harness-wiring.txt.
+#
+# Idempotent and non-destructive: identical files are skipped, nothing is
+# `git add`ed (bd init itself commits .beads/ + .gitignore on a first adopt — see
+# section 1). The judgement half (filling the overlay) is adopt's
+# references/fill-overlay.md.
 set -euo pipefail
-FORK=0; FORCE_DUP=0; FORK_REFUSED=0; LIST_STUBS=0
+LIST_STUBS=0
 for arg in "$@"; do
   case "$arg" in
-    --fork-skills) FORK=1 ;;
-    --force-duplicate) FORCE_DUP=1 ;;
     --list-stubs) LIST_STUBS=1 ;;
     *) printf 'install-harness: unknown option %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
-# Project-overlay files, "<name>|<title>", laid as skeletons when absent.
+# Project-overlay files in .repo-context/, "<name>|<title>", laid as skeletons when absent.
 OVERLAY=(
   "brief.md|Project Brief"
   "repo-map.md|Repository Map"
@@ -44,42 +52,147 @@ OVERLAY=(
   "learnings.md|Learnings"
   "adoption-report.md|Adoption Report"
   "code-intel.md|Code Intelligence (code-intel plugin)"
+  "GLOSSARY.md|Glossary"
 )
-# The stubs of the .agents/skills layout, each laid only when absent: the overlay
-# in .repo-context/ with the glossary and coding style, the settings file, the
-# router's routes.md and the Codex marketplace file (section 4a). The writer in
-# section 2 still lays the legacy .claude/project overlay; the installer for the
-# .agents/skills layout moves it onto this list.
+# Other stubs, each laid only when absent: the coding style (from overrides/python),
+# the settings file, the router's routes.md and the Codex marketplace file.
+# --list-stubs prints exactly the paths the installer writes as stubs.
+ROUTES=".agents/skills/mvp-mode/routes.md"
+MARKET=".agents/plugins/marketplace.json"
+SETTINGS_REL=".repo-context/harness-settings.txt"
 if [ "$LIST_STUBS" -eq 1 ]; then
-  for entry in "${OVERLAY[@]}" "GLOSSARY.md|" "coding-style.md|" "harness-settings.txt|"; do
+  for entry in "${OVERLAY[@]}" "coding-style.md|" "harness-settings.txt|"; do
     printf '.repo-context/%s\n' "${entry%%|*}"
   done
-  printf '.agents/skills/mvp-mode/routes.md\n.agents/plugins/marketplace.json\n'
+  printf '%s\n%s\n' "$ROUTES" "$MARKET"
   exit 0
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=lib/repo-owned.sh
+. "$SCRIPT_DIR/lib/repo-owned.sh"
 
 PLUGIN="$HP_PLUGIN_DIR"
 TPL="$PLUGIN/template"
 TARGET="$(hp_target)"
 STAMP="$TARGET/.harness-manifest.txt"     # this repo's record of the last-installed payload hashes
 NEW_MANIFEST="$TPL/harness-manifest.txt"  # the payload we are installing now
+WIRING="$TARGET/.harness-wiring.txt"      # what the installer created outside the stamp
+RETIRED="$TARGET/.harness-retired.txt"    # units this repo withdrew (user-owned)
+SETTINGS="$TARGET/$SETTINGS_REL"
+SKILLS_REL=".agents/skills"
 
-[ -d "$TPL/claude" ] || hp_die "template payload missing at $TPL — run scripts/build-template.sh"
-[ -d "$TARGET" ]      || hp_die "target repo not found: $TARGET"
+[ -d "$TPL/agents/skills" ] || hp_die "template payload missing at $TPL/agents/skills — run scripts/publish-plugin.sh"
+[ -d "$TARGET" ]             || hp_die "target repo not found: $TARGET"
+LAYOUT_FILE="$SCRIPT_DIR/skill-layout.txt"
+[ -f "$LAYOUT_FILE" ] || hp_die "missing $LAYOUT_FILE (the Claude view layout)"
+LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$LAYOUT_FILE" | head -n1 | tr -d '[:space:]')"
+case "$LAYOUT" in dir|per-skill) ;; *) hp_die "$LAYOUT_FILE names no layout (want dir or per-skill, got '$LAYOUT')" ;; esac
+DIR_LINK="../.agents/skills"              # the dir layout's .claude/skills target
+view_link() { printf '../../.agents/skills/%s' "$1"; }   # the per-skill layout's link target
+
+# --- 0. Preflight: refuse before anything is written. --------------------------
+# The workshop publishes the plugin; adopt/update there would overwrite the source.
+is_workshop() {
+  [ -f "$TARGET/mvp-harness/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
+  [ -f "$TARGET/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
+  [ -e "$TARGET/mvp-harness/.git" ] && return 0
+  [ -f "$TARGET/.gitmodules" ] && git config -f "$TARGET/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
+    | awk '{print $2}' | grep -qx 'mvp-harness' && return 0
+  return 1
+}
+if is_workshop; then
+  hp_die "$TARGET is the workshop (it holds mvp-harness or the plugin's publish-manifest.txt): adopt and update refuse to run here; publish with scripts/publish-plugin.sh instead"
+fi
+
+# hp_retired <rel>: true when <rel> (relative to .agents/skills) is a tombstoned
+# unit or lies beneath one.
+TOMBS=()
+if [ -f "$RETIRED" ]; then
+  while IFS= read -r t || [ -n "$t" ]; do
+    t="${t%$'\r'}"; t="${t%/}"
+    case "$t" in ''|'#'*|/*|*..*) continue ;; esac
+    TOMBS+=("$t")
+  done < "$RETIRED"
+fi
+hp_retired() {
+  local t
+  for t in ${TOMBS[@]+"${TOMBS[@]}"}; do
+    case "$1" in "$t"|"$t"/*) return 0 ;; esac
+  done
+  return 1
+}
+# A name in .agents/skills is the installer's when the stamp lists files under it.
+stamped_skill() {
+  [ -f "$STAMP" ] && awk -F'\t' -v p="agents/skills/$1/" 'index($1, p) == 1 {f=1; exit} END {exit !f}' "$STAMP"
+}
+# Payload skill names (tombstoned ones excluded: they will not be laid).
+PAYLOAD_NAMES=()
+for d in "$TPL/agents/skills"/*/; do
+  n="${d%/}"; n="${n##*/}"
+  hp_retired "$n" || PAYLOAD_NAMES+=("$n")
+done
+in_payload() { case " ${PAYLOAD_NAMES[*]} " in *" $1 "*) return 0 ;; esac; return 1; }
+
+CS="$TARGET/.claude/skills"; AS="$TARGET/$SKILLS_REL"
+LEGACY=()       # real entries of a real .claude/skills (not view links) to move
+problems=()
+if [ -L "$CS" ]; then
+  [ "$(readlink "$CS")" = "$DIR_LINK" ] || problems+=(".claude/skills is a link to $(readlink "$CS"), not to $DIR_LINK; move or remove it")
+elif [ -d "$CS" ]; then
+  for e in "$CS"/* "$CS"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    n="${e##*/}"
+    if [ -L "$e" ]; then
+      [ "$(readlink "$e")" = "$(view_link "$n")" ] && continue       # a view link of ours
+      problems+=(".claude/skills/$n is a link to $(readlink "$e"); move it into .agents/skills by hand"); continue
+    fi
+    LEGACY+=("$n")
+  done
+elif [ -e "$CS" ]; then
+  problems+=(".claude/skills exists and is not a directory")
+fi
+if [ -L "$TARGET/.agents" ] || [ -L "$AS" ] || { [ -e "$AS" ] && [ ! -d "$AS" ]; }; then
+  problems+=(".agents/skills must be a real directory (found a link or a file)")
+fi
+AGENTS_OWN=()   # pre-existing .agents/skills entries that are not the installer's
+if [ -d "$AS" ] && [ ! -L "$AS" ]; then
+  for e in "$AS"/* "$AS"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    n="${e##*/}"
+    stamped_skill "$n" || AGENTS_OWN+=("$n")
+  done
+fi
+for n in ${LEGACY[@]+"${LEGACY[@]}"}; do
+  if [ -e "$AS/$n" ] || [ -L "$AS/$n" ]; then problems+=("$n is in both .claude/skills and .agents/skills")
+  elif in_payload "$n"; then problems+=("$n is in .claude/skills and in the incoming payload"); fi
+done
+for n in ${AGENTS_OWN[@]+"${AGENTS_OWN[@]}"}; do
+  in_payload "$n" && problems+=("$n is in .agents/skills (not installed by the harness) and in the incoming payload")
+done
+if [ "${#problems[@]}" -gt 0 ]; then
+  {
+    printf 'harness FAIL: skill name clash; nothing was changed.\n'
+    [ -d "$CS" ] && [ ! -L "$CS" ] && printf '  real .claude/skills: %s\n' "${LEGACY[*]:-(no real entries)}"
+    [ -d "$AS" ] && [ ! -L "$AS" ] && printf '  real .agents/skills (not installed by the harness): %s\n' "${AGENTS_OWN[*]:-(none)}"
+    printf '  - %s\n' "${problems[@]}"
+    printf 'Keep one copy of each clashing skill (rename your own, or delete a stale copy), then re-run.\n'
+  } >&2
+  exit 1
+fi
 
 printf '#### Adopting harness into %s\n' "$TARGET"
 git -C "$TARGET" rev-parse --show-toplevel >/dev/null 2>&1 || \
   hp_warn "target is not a git repo — changes will not be under version control; review carefully"
 
-# --- 0. Skill availability per tool (report only; never installs a plugin). ----
+# Plugin availability per tool (report only; never installs a plugin). The plugin
+# carries adopt, update and doctor; the skills themselves live in the repo.
 CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
 hp_info "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")"
 hp_info "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")"
 
-copied=0; overwritten=0; preserved=0; conflicts=0; retired=0
+copied=0; overwritten=0; preserved=0; conflicts=0; retired=0; moved=0
 
 # Hash the target's last-installed version of a payload file (from the stamp), or
 # empty if we have no record (fresh adopt, or adopted before manifests existed).
@@ -88,11 +201,24 @@ hp_base_hash() {
   awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$STAMP" 2>/dev/null || true
 }
 
-# --- 0b. Beads FIRST: init the store and point sync at this remote. ------------
+# wiring_set <kind> <path-or-> <value>: record one row in .harness-wiring.txt,
+# replacing a row with the same kind and path.
+wiring_set() {
+  local tmp="$WIRING.tmp"
+  { [ -f "$WIRING" ] && awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING"
+    printf '%s\t%s\t%s\n' "$1" "$2" "$3"; } > "$tmp"
+  mv "$tmp" "$WIRING"
+}
+wiring_drop() {
+  [ -f "$WIRING" ] || return 0
+  awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING" > "$WIRING.tmp" && mv "$WIRING.tmp" "$WIRING"
+}
+
+# --- 1. Beads: init the store and point sync at this remote. -------------------
 # `bd init` makes a git commit of its own files (.beads/, .gitignore) AND stages any
 # still-untracked file at the paths it knows (CLAUDE.md, AGENTS.md,
-# .claude/settings.json, .codex/*). Running it before the residue is laid keeps that
-# commit to beads' own files; the residue stays uncommitted for the adopter to review
+# .claude/settings.json, .codex/*). Running it before the harness is laid keeps that
+# commit to beads' own files; the rest stays uncommitted for the adopter to review
 # and commit. (Verified bd 1.1.0 and 1.2.2; there is no flag to suppress the commit.)
 ensure_yaml_key() {
   local file="$1" key="$2" val="$3"
@@ -112,7 +238,7 @@ if command -v bd >/dev/null 2>&1; then
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     hp_skip "beads already initialised (left as-is)"
   elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
-    hp_ok "bd init (note: bd made one commit of .beads/ + .gitignore — plus any CLAUDE.md/AGENTS.md/.claude/settings.json/.codex files that were already present but untracked; the harness residue laid below is left for you to review and commit)"
+    hp_ok "bd init (note: bd made one commit of .beads/ + .gitignore — plus any CLAUDE.md/AGENTS.md/.claude/settings.json/.codex files that were already present but untracked; the harness laid below is left for you to review and commit)"
   else
     hp_warn "bd init failed — run 'bd init' in the repo manually"
   fi
@@ -123,14 +249,66 @@ else
   hp_warn "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json), then re-run /mvp-plugin:adopt"
 fi
 
-# --- 1. Copy the payload (both harness trees + root instruction files). --------
-# Three-way merge on re-run (/mvp-plugin:update) so a repo's local edits to core
-# files are never silently overwritten: base = last-installed (stamp), local =
-# what's in the repo now, new = the current template.
+# --- 2. Legacy layout: overlay into .repo-context/, old Codex links removed. ----
+# A file of the old .claude/project overlay moves only where .repo-context/ has no
+# file of that name; otherwise both stay and the old one is reported.
+if [ -d "$TARGET/.claude/project" ] && [ ! -L "$TARGET/.claude/project" ]; then
+  mkdir -p "$TARGET/.repo-context"
+  for e in "$TARGET/.claude/project"/* "$TARGET/.claude/project"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    n="${e##*/}"
+    if [ -e "$TARGET/.repo-context/$n" ] || [ -L "$TARGET/.repo-context/$n" ]; then
+      hp_warn ".claude/project/$n kept: .repo-context/$n already exists (merge them by hand)"
+    else
+      mv "$e" "$TARGET/.repo-context/$n"; moved=$((moved+1)); hp_ok ".claude/project/$n -> .repo-context/$n"
+    fi
+  done
+  rmdir "$TARGET/.claude/project" 2>/dev/null || true
+fi
+# The old installer's Codex links, removed only when the target is exactly the one
+# it wrote; anything else at those paths belongs to the repo.
+for pair in ".codex/project|../.claude/project" ".codex/rules/core|../../.claude/rules/core" \
+            ".codex/rules/python|../../.claude/rules/python"; do
+  l="$TARGET/${pair%%|*}"
+  if [ -L "$l" ] && [ "$(readlink "$l")" = "${pair##*|}" ]; then
+    rm -f "$l"; hp_ok "${pair%%|*} (old link removed)"
+  fi
+done
+
+# --- 3. Settings stub, then legacy .claude/skills/<n> into .agents/skills. -----
+mkdir -p "$TARGET/.repo-context"
+if [ ! -e "$SETTINGS" ]; then
+  up="$(awk -F'\t' '$1=="upstream"{print $2; exit}' "$PLUGIN/publish-info.txt" 2>/dev/null || true)"
+  {
+    printf '# harness settings: <key><TAB><value>, one per line. Edited by you, never by update.\n'
+    printf '# upstream: where this harness is published from. repo-owned: a unit of\n'
+    printf '# .agents/skills that is this repo'"'"'s own (path relative to .agents/skills; / = folder).\n'
+    [ -n "$up" ] && printf 'upstream\t%s\n' "$up"
+  } > "$SETTINGS"
+  [ -n "$up" ] || hp_warn "publish-info.txt names no upstream; $SETTINGS_REL has no upstream line"
+  copied=$((copied+1))
+fi
+if [ "${#LEGACY[@]}" -gt 0 ]; then
+  hp_read_repo_owned "$SETTINGS" || hp_die "cannot read $SETTINGS_REL"
+  mkdir -p "$AS"
+  for n in "${LEGACY[@]}"; do
+    mv "$CS/$n" "$AS/$n"; moved=$((moved+1)); hp_ok ".claude/skills/$n -> .agents/skills/$n (repo-owned)"
+    if ! hp_is_repo_owned "$n"; then
+      suffix=""; [ -d "$AS/$n" ] && suffix="/"
+      printf 'repo-owned\t%s%s\n' "$n" "$suffix" >> "$SETTINGS"
+    fi
+  done
+fi
+
+# --- 4. Copy the payload (skills, both harness trees, root instruction files). --
+# Three-way merge on re-run (/mvp-plugin:update) so a repo's local edits are never
+# silently overwritten: base = last-installed (stamp), local = what's in the repo
+# now, new = the current template. A tombstoned unit is never laid.
 copy_one() {
-  local rel="$1"                              # dot-less path within template/ (claude/…, codex/…)
+  local rel="$1"                              # dot-less path within template/ (agents/…, claude/…, codex/…)
   local src="$TPL/$rel"
-  local drel; drel="$(hp_to_dotted "$rel")"   # dotted path the adopted repo needs (.claude/…)
+  case "$rel" in agents/skills/*) hp_retired "${rel#agents/skills/}" && return 0 ;; esac
+  local drel; drel="$(hp_to_dotted "$rel")"   # dotted path the adopted repo needs (.agents/…)
   local dst="$TARGET/$drel"
   mkdir -p "$(dirname "$dst")"
   if [ ! -e "$dst" ]; then
@@ -155,8 +333,8 @@ copy_one() {
 while IFS= read -r -d '' src; do
   copy_one "${src#"$TPL"/}"
 done < <(find "$TPL" -type f ! -name harness-manifest.txt ! -path "$TPL/claude/settings.json" -print0)
-# .claude/settings.json is merged as JSON (below), not copied: `claude plugin install
-# --scope project` creates it with enabledPlugins BEFORE adopt runs, and a
+# .claude/settings.json is merged as JSON (section 7), not copied: `claude plugin
+# install --scope project` creates it with enabledPlugins BEFORE adopt runs, and a
 # three-way file merge would treat that as a local edit and leave hooks unwired.
 
 # Hook scripts must stay executable (settings.json invokes them directly).
@@ -164,12 +342,10 @@ for d in "$TARGET/.claude/hooks" "$TARGET/.codex/hooks"; do
   [ -d "$d" ] && find "$d" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod +x {} +
 done
 
-# --- 2. Overlay skeletons: structure now, facts filled by the adopt skill. -----
+# --- 5. Stubs, each only when absent: structure now, facts filled by adopt. ----
 write_stub() {
-  local rel="$1"
-  local title="$2"
-  local dst="$TARGET/$rel"
-  [ -e "$dst" ] && { preserved=$((preserved+1)); return; }
+  local rel="$1" title="$2" dst="$TARGET/$1"
+  [ -e "$dst" ] || [ -L "$dst" ] && { preserved=$((preserved+1)); return; }
   mkdir -p "$(dirname "$dst")"
   {
     printf '# %s\n\n' "$title"
@@ -180,49 +356,49 @@ write_stub() {
   copied=$((copied+1))
 }
 for entry in "${OVERLAY[@]}"; do
-  write_stub ".claude/project/${entry%%|*}" "${entry##*|}"
+  write_stub ".repo-context/${entry%%|*}" "${entry##*|}"
 done
-
-# --- 2b. Codex view: symlinks into the canonical .claude tree. ----------------
-# One overlay and one rules set, read by both tools. A REAL directory already
-# at the link path is a repo decision — left alone with a warning.
-link_into_claude() {  # $1 = link path rel to target, $2 = link target (relative)
-  local link="$TARGET/$1"
-  if [ -L "$link" ]; then
-    [ "$(readlink "$link")" = "$2" ] || { rm -f "$link"; ln -s "$2" "$link"; hp_ok "$1 -> $2 (relinked)"; }
-  elif [ -e "$link" ]; then
-    hp_warn "$1 exists as a real path — left alone (expected a symlink to $2)"
-  else
-    mkdir -p "$(dirname "$link")"; ln -s "$2" "$link"; hp_ok "$1 -> $2"; copied=$((copied+1))
-  fi
-}
-link_into_claude ".codex/project"      "../.claude/project"
-link_into_claude ".codex/rules/core"   "../../.claude/rules/core"
-link_into_claude ".codex/rules/python" "../../.claude/rules/python"
-
-# --- 4. Gitignore: keep harness scratch/runtime artifacts out of git. ----------
-GI="$TARGET/.gitignore"; MARKER="# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
-if grep -qF "$MARKER" "$GI" 2>/dev/null; then
-  hp_skip ".gitignore already has harness block"
-else
-  { printf '\n%s\n' "$MARKER"; printf 'scratchpad/\n**/scratchpad/*\n.serena/\n.codebase-memory/\n'; } >> "$GI"
-  hp_ok "appended harness block to .gitignore"
+CSTYLE="$TARGET/.repo-context/coding-style.md"
+if [ ! -e "$CSTYLE" ] && [ ! -L "$CSTYLE" ]; then
+  cp "$SCRIPT_DIR/overrides/python/coding-style.md" "$CSTYLE"; copied=$((copied+1))
+fi
+if [ -d "$AS/mvp-mode" ] && [ ! -e "$TARGET/$ROUTES" ] && [ ! -L "$TARGET/$ROUTES" ]; then
+  {
+    printf '# Routes\n\n'
+    printf 'This repository'"'"'s own routes for mvp-mode, read with its SKILL.md. Route lines use\n'
+    printf 'the router'"'"'s formats. A forked unit adds one line of the form\n'
+    printf '`- Replaces `<old unit or path>` with `<new unit or path>` (baseline <sha256>)`.\n'
+    printf 'update never changes this file.\n'
+  } > "$TARGET/$ROUTES"
+  copied=$((copied+1))
 fi
 
-# --- 4a. Repo-discoverable Codex marketplace + Claude marketplace recommendation.
-MK="$TARGET/.agents/plugins/marketplace.json"
-if [ -f "$MK" ]; then
-  hp_skip ".agents/plugins/marketplace.json exists (left as-is)"
+# --- 6. Gitignore block and the repo-discoverable Codex marketplace. -----------
+GI="$TARGET/.gitignore"; MARKER="# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
+GI_LINES=("$MARKER" "scratchpad/" "**/scratchpad/*" ".serena/" ".codebase-memory/")
+# Fingerprint: sha256 of the sorted-key, whitespace-free JSON of the value (the lines).
+json_fp() { python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(sys.argv[1:],sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$@"; }
+GI_FP="$(json_fp "${GI_LINES[@]}")"
+if grep -qxF "$MARKER" "$GI" 2>/dev/null; then
+  hp_skip ".gitignore already has harness block"
+  # A block the installer wrote earlier (unchanged) is recorded too.
+  mapfile -t have < <(awk -v m="$MARKER" '$0==m{on=1} on&&$0==""{exit} on{print}' "$GI")
+  [ "${#have[@]}" -gt 0 ] && [ "$(json_fp "${have[@]}")" = "$GI_FP" ] && wiring_set gitignore-block - "$GI_FP"
 else
-  mkdir -p "$(dirname "$MK")"
-  cat > "$MK" <<'JSON'
+  { printf '\n'; printf '%s\n' "${GI_LINES[@]}"; } >> "$GI"
+  wiring_set gitignore-block - "$GI_FP"
+  hp_ok "appended harness block to .gitignore"
+fi
+MK="$TARGET/$MARKET"
+mk_body() {
+  cat <<'JSON'
 {
   "name": "mvp-harness",
   "interface": { "displayName": "mvp-harness" },
   "plugins": [
     {
       "name": "mvp-plugin",
-      "description": "Curated agent-coding skills for Claude Code and Codex; run $adopt to lay the harness residue into a repo.",
+      "description": "adopt, update and doctor for the mvp-plugin harness: the curated skills live in the repo's .agents/skills.",
       "source": { "source": "git", "url": "https://github.com/MVPavan/mvp-harness.git", "subdir": "plugins/mvp-plugin" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Productivity"
@@ -230,10 +406,22 @@ else
   ]
 }
 JSON
-  hp_ok "wrote .agents/plugins/marketplace.json (teammates: codex plugin add mvp-plugin@mvp-harness)"; copied=$((copied+1))
+}
+if [ -e "$MK" ] || [ -L "$MK" ]; then
+  hp_skip "$MARKET exists (left as-is)"
+  # Recorded when it is still exactly what the installer writes.
+  [ "$(hp_hash "$MK")" = "$(mk_body | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)" ] && wiring_set created "$MARKET" "$(hp_hash "$MK")"
+else
+  mkdir -p "$(dirname "$MK")"
+  mk_body > "$MK"
+  wiring_set created "$MARKET" "$(hp_hash "$MK")"
+  hp_ok "wrote $MARKET (teammates: codex plugin add mvp-plugin@mvp-harness)"; copied=$((copied+1))
 fi
+
+# --- 7. Claude settings: hooks + marketplace recommendation. -------------------
 SJ="$TARGET/.claude/settings.json"
 if [ ! -f "$SJ" ]; then
+  mkdir -p "$TARGET/.claude"
   cp -p "$TPL/claude/settings.json" "$SJ"; hp_ok ".claude/settings.json (hooks + marketplace)"; copied=$((copied+1))
 else
   # Merge, never overwrite: add the harness hooks only if the repo has no hooks
@@ -269,36 +457,16 @@ PYMERGE
   case "$sj_res" in *own-hooks) hp_warn "settings.json: has its own hooks block (kept) — merge the harness hooks from the plugin template by hand if wanted" ;; esac
 fi
 
-# --- 4c. Optional: fork the skills into the repo (explicit, rare). ------------
-if [ $FORK -eq 1 ]; then
-  dup=0
-  case "$CLAUDE_ST" in user:*|project:*|local:*|cache:*) dup=1 ;; esac
-  case "$CODEX_ST"  in user:*|cache:*) dup=1 ;; esac
-  if [ $dup -eq 1 ] && [ $FORCE_DUP -eq 0 ]; then
-    hp_warn "--fork-skills refused: mvp-plugin is enabled on this machine, so forked copies would load every skill twice. Disable the plugin first, or pass --force-duplicate."
-    FORK_REFUSED=1
-  else
-    for dest in ".claude/skills" ".agents/skills"; do
-      mkdir -p "$TARGET/$dest"
-      for sdir in "$HP_PLUGIN_DIR"/skills/*/; do
-        sname="$(basename "$sdir")"
-        case " $HP_PLUGIN_OWNED_SKILLS " in *" $sname "*) continue ;; esac
-        if [ -e "$TARGET/$dest/$sname" ]; then hp_skip "$dest/$sname exists (left as-is)"; else cp -R "$sdir" "$TARGET/$dest/$sname"; copied=$((copied+1)); fi
-      done
-      hp_ok "forked skills -> $dest (editable copies; they will NOT be updated by update)"
-    done
-  fi
-fi
-
-# --- 4b. Retire files removed from the template, then stamp the new manifest. ---
+# --- 8. Retire files removed from the template, then stamp the new manifest. ---
 # A file dropped from the payload should not linger in the adopted repo — but only
 # delete it if it is unmodified (local hash == old base); otherwise keep it + warn,
-# so a repo's own work is never destroyed. Stamp last so all three-way reads above
-# saw the OLD base.
+# so a repo's own work is never destroyed. Tombstoned units are left alone. Stamp
+# last so all three-way reads above saw the OLD base.
 if [ -f "$STAMP" ] && [ -f "$NEW_MANIFEST" ]; then
   while IFS=$'\t' read -r orel ohash; do
     case "$orel" in ''|'#'*) continue ;; esac
     case "$orel" in /*|*..*) hp_warn "manifest path skipped (unsafe: $orel)"; continue ;; esac  # no escape from $TARGET
+    case "$orel" in agents/skills/*) hp_retired "${orel#agents/skills/}" && continue ;; esac
     odrel="$(hp_to_dotted "$orel")"
     hp_is_user_owned "$odrel" && continue                    # never retire a user-owned file
     awk -F'\t' -v k="$orel" '$1==k{f=1} END{exit !f}' "$NEW_MANIFEST" && continue
@@ -306,6 +474,9 @@ if [ -f "$STAMP" ] && [ -f "$NEW_MANIFEST" ]; then
     [ -e "$odst" ] || continue
     if [ "$(hp_hash "$odst")" = "$ohash" ]; then
       rm -f "$odst"; retired=$((retired+1)); hp_ok "$odrel (retired; removed from harness)"
+      # Drop directories the retirement emptied (rmdir never removes a non-empty one).
+      d="$(dirname "$odst")"
+      while [ "$d" != "$TARGET" ] && rmdir "$d" 2>/dev/null; do d="$(dirname "$d")"; done
     else
       hp_warn "$odrel (removed from harness but locally modified — left in place)"
     fi
@@ -313,11 +484,39 @@ if [ -f "$STAMP" ] && [ -f "$NEW_MANIFEST" ]; then
 fi
 if [ -f "$NEW_MANIFEST" ]; then cp -p "$NEW_MANIFEST" "$STAMP"; fi
 
-# --- 5. Summary. --------------------------------------------------------------
-printf '#### install-harness done: %s new, %s core updated, %s preserved/kept, %s conflicts, %s retired\n' "$copied" "$overwritten" "$preserved" "$conflicts" "$retired"
+# --- 9. Claude view of .agents/skills, per skill-layout.txt. -------------------
+mkdir -p "$AS"
+if [ "$LAYOUT" = dir ]; then
+  if [ -d "$CS" ] && [ ! -L "$CS" ]; then
+    # Only per-skill view links can remain here (preflight moved everything else).
+    for e in "$CS"/* "$CS"/.[!.]*; do
+      [ -L "$e" ] || continue
+      rm -f "$e"; wiring_drop link ".claude/skills/${e##*/}"
+    done
+    rmdir "$CS"
+  fi
+  if [ ! -L "$CS" ]; then
+    mkdir -p "$TARGET/.claude"; ln -s "$DIR_LINK" "$CS"; hp_ok ".claude/skills -> $DIR_LINK"
+  fi
+  wiring_set link .claude/skills "$DIR_LINK"
+else
+  if [ -L "$CS" ]; then rm -f "$CS"; wiring_drop link .claude/skills; fi
+  mkdir -p "$CS"
+  for e in "$CS"/* "$CS"/.[!.]*; do            # stale view links (their skill was retired)
+    [ -L "$e" ] && [ ! -e "$e" ] && [ "$(readlink "$e")" = "$(view_link "${e##*/}")" ] || continue
+    rm -f "$e"; wiring_drop link ".claude/skills/${e##*/}"
+  done
+  for e in "$AS"/*/; do
+    [ -d "$e" ] || continue
+    n="${e%/}"; n="${n##*/}"
+    [ -L "$CS/$n" ] || ln -s "$(view_link "$n")" "$CS/$n"
+    wiring_set link ".claude/skills/$n" "$(view_link "$n")"
+  done
+fi
+
+# --- 10. Summary. ---------------------------------------------------------------
+printf '#### install-harness done: %s new, %s core updated, %s preserved/kept, %s conflicts, %s retired, %s moved\n' "$copied" "$overwritten" "$preserved" "$conflicts" "$retired" "$moved"
 if [ "$conflicts" -gt 0 ]; then
   printf 'NOTE: %s file(s) changed BOTH locally and upstream — your version was kept; review the *.template-new copies.\n' "$conflicts"
 fi
-printf 'NEXT: fill the project overlay (.claude/project/*) from repo reality: the adopt skill fills it (references/fill-overlay.md).\n'
-# --fork-skills was asked for and refused: say so in the exit code too.
-[ "$FORK_REFUSED" -eq 0 ] || exit 3
+printf 'NEXT: fill the project overlay (.repo-context/*) from repo reality: the adopt skill fills it (references/fill-overlay.md).\n'

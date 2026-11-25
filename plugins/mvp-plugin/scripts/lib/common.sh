@@ -28,13 +28,15 @@ hp_skip() { printf '  SKIP %s\n' "$1"; }
 hp_warn() { printf '  WARN %s\n' "$1"; }
 hp_die()  { printf 'harness FAIL: %s\n' "$1" >&2; exit 1; }
 
-# A payload path is "user-owned" only if it is per-repo facts we must NEVER touch:
-# the project overlay. Everything else — including CLAUDE.md/AGENTS.md and the
-# settings.json / config.toml wiring — goes through the three-way merge, which
-# protects a repo's local edits while still letting an UNTOUCHED file receive
-# upstream improvements (e.g. new hook wiring). See install-harness.sh copy_one.
+# A repo path is "user-owned" when it holds per-repo facts the installer must NEVER
+# touch: the project overlay and settings (.repo-context/*, the legacy
+# .claude/project/*), the router's routes.md and the tombstone list. Everything
+# else — including CLAUDE.md/AGENTS.md and the settings.json / config.toml wiring —
+# goes through the three-way merge, which protects a repo's local edits while still
+# letting an UNTOUCHED file receive upstream improvements. See install-harness.sh copy_one.
 hp_is_user_owned() {
   case "$1" in
+    .repo-context/*|.agents/skills/mvp-mode/routes.md|.harness-retired.txt) return 0 ;;
     .claude/project/*|.codex/project/*) return 0 ;;
     *) return 1 ;;
   esac
@@ -84,9 +86,9 @@ hp_index_flagged() {
   printf '%s' "${flagged%$'\n'}"
 }
 
-# --- Skill availability per tool ---------------------------------------------
-# Skills ship as plugin components, so an adopted repo needs the plugin enabled
-# on each tool the developer uses. Detection goes through the tools' own JSON
+# --- Plugin availability per tool --------------------------------------------
+# The plugin carries adopt, update and doctor; the skills live in the repo's
+# .agents/skills. Detection goes through the tools' own JSON
 # listings (`claude plugin list --json`, `codex plugin list --json`); the cache
 # directories are only a fallback when a CLI is absent. Prints one of:
 #   user:<version> | project:<version> | cache:<version> | none | no-cli
@@ -148,5 +150,3 @@ hp_status_line() {  # $1 tool label, $2 status, $3 install hint
 }
 CLAUDE_INSTALL_HINT='/plugin marketplace add MVPavan/mvp-harness  then  /plugin install mvp-plugin@mvp-harness  (choose user or project scope)'
 CODEX_INSTALL_HINT='codex plugin marketplace add MVPavan/mvp-harness  then  codex plugin add mvp-plugin@mvp-harness'
-# Plugin-owned skills that must never be forked into a repo.
-HP_PLUGIN_OWNED_SKILLS="adopt update doctor"

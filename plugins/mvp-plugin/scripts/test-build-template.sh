@@ -26,7 +26,10 @@ FX="$TMP/src"; FP="$FX/mvp-harness/plugins/mvp-plugin"
 mkdir -p "$FX" "$FP"
 git -C "$SRC" ls-files -z -- .agents .claude .codex AGENTS.md CLAUDE.md \
   | rsync -a --from0 --files-from=- "$SRC/" "$FX/" || { echo "FAIL: fixture copy (source)"; exit 1; }
+# The published payload (template/agents/skills) stays out: the residue cases
+# build without one, and section F2 plants its own with a --payload-list.
 git -C "$PLUG" ls-files -z --cached --others --exclude-standard \
+  | { grep -zv '^template/agents/' || true; } \
   | rsync -a --from0 --files-from=- "$PLUG/" "$FP/" || { echo "FAIL: fixture copy (plugin)"; exit 1; }
 printf '__pycache__/\n.claude/worktrees/\n.claude/settings.local.json\n/mvp-harness/\n' > "$FX/.gitignore"
 G init -q && G add -A && G commit -qm fixture || { echo "FAIL: fixture commit"; exit 1; }
