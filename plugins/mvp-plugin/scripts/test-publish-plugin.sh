@@ -1,43 +1,35 @@
 #!/usr/bin/env bash
-# test-publish-plugin.sh — behaviour test for publish-plugin.sh's copy step.
+# test-publish-plugin.sh — behaviour test for publish-plugin.sh (distribution
+# model B) and smoke-codex.sh's parse step.
 #
-#   test-publish-plugin.sh [PUBLISHER] [MANIFEST]
+#   test-publish-plugin.sh [SCRIPTS_DIR]
 #
-# Defaults: the sibling publish-plugin.sh and ../publish-manifest.txt. Builds a
-# synthetic Git source harness and a throwaway plugin copy under one mktemp -d
-# directory, runs the publisher until it stops at the `expect` count (after the
-# copy), and inspects the copy. Never touches a real plugin or source; removes
-# its temp directory on exit. Exit 0 = every case passed.
-#
-# Covers: Git-ignored files never ship and stale copies are deleted, while
-# tracked, negated and untracked-unignored files ship; Git paths are literal
-# rsync rules (names holding * ? [ \ never hide a tracked file); plugin-owned
-# skills survive; a non-Git source or an unrepresentable name stops the
-# publish; manifest `drop`/`strip` keep root-only content out of the copy only,
-# and a reworded strip line stops the publish; --check reports the same and
-# audits only what would ship. Round 2 (critic 95): a strip never writes through
-# a symlink into the source; a wholly ignored source dir stops the publish; two
-# strips on one file are refused; a read-only source copy strips cleanly and no
-# temp file is left behind. Round 3 (critic 95 r2): --check audits names rsync
-# prints escaped (a literal \#123, a tab, a newline); a strip works inside a
-# copied read-only directory and restores its mode. U1: the publisher refuses a
-# source in the .agents/skills layout (.claude/skills
-# or one of its entries a symlink, or .agents/skills present) or an unlistable
-# .claude/skills, given or found (the U3 workshop has no .claude/rules, even under
-# a legacy harness), and writes nothing under the plugin. (The template builder
-# takes that layout since U9; test-build-template.sh covers it.)
+# Default: this file's directory. Each case builds a synthetic workshop under one
+# mktemp -d directory: a Git checkout with a real .agents/skills, the Claude view
+# .claude/skills -> ../.agents/skills, .codex, AGENTS.md/CLAUDE.md, the root
+# skill-catalog.py and .repo-context/harness-settings.txt, and NO .claude/rules;
+# the marketplace (its own Git checkout) sits inside it at mvp-harness/, with a
+# copy of the plugin scripts under test. The publisher runs as documented
+# (`publish-plugin.sh --check`, then the non-check publish) with HARNESS_SRC
+# unset, so it finds the workshop by the upward search. Never touches a real
+# plugin or source, never calls a provider (the smoke cases use --parse-only and
+# a stub codex on PATH), and removes its temp directory on exit. Exit 0 = every
+# case passed.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PUBLISHER="$(realpath "${1:-$HERE/publish-plugin.sh}")"
-MANIFEST="$(realpath "${2:-$HERE/../publish-manifest.txt}")"
-GENERICIZE="$HERE/lib/genericize.sh"
-COMMON="$HERE/lib/common.sh"
-U1_MSG='U10, the publisher for the .agents/skills layout'   # the U1 guard's refusal names the fix
+SCRIPTS="$(realpath "${1:-$HERE}")"
+PLUG_SRC="$(cd "$SCRIPTS/.." && pwd)"
+MKT_SRC="$(cd "$PLUG_SRC/../.." && pwd)"
+# The root catalog generator: beside the plugin in the workshop, else the copy the
+# publisher leaves in the plugin's scripts/.
+CATALOG_SRC=""
+for c in "$MKT_SRC/../.claude/scripts/skill-catalog.py" "$SCRIPTS/skill-catalog.py"; do
+  [ -f "$c" ] && { CATALOG_SRC="$(realpath "$c")"; break; }
+done
+[ -n "$CATALOG_SRC" ] || { echo "FATAL: no skill-catalog.py found (workshop .claude/scripts or $SCRIPTS)"; exit 2; }
 
 T="$(mktemp -d)"
-# u+rwX: fixtures hold read-only dirs and an unlistable (mode 0100) one, which a
-# failing run may copy into the plugin.
 trap 'chmod -R u+rwX "$T"; rm -rf "$T"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -48,352 +40,305 @@ check() {  # check <description> <command...>
   if "$@"; then PASS=$((PASS + 1)); printf '  ok    %s\n' "$d"
   else FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$d"; fi
 }
-absent()  { [ ! -e "$1" ]; }
+absent()  { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 present() { [ -e "$1" ]; }
 has()     { grep -qF -- "$2" "$1"; }   # has <file> <literal text>
 lacks()   { ! grep -qF -- "$2" "$1"; }
+# empty_dir <dir>: nothing left there but the claude-<uid> cache the claude CLI keeps under TMPDIR.
+empty_dir() {
+  local left; left="$(ls -A "$1" | grep -vx "claude-$(id -u)" || true)"
+  [ -z "$left" ] || { printf '        left: %s\n' "$(printf '%s' "$left" | tr '\n' ' ')"; return 1; }
+}
+rc_is()   { [ "$RC" = "$1" ] || { printf '        exit %s, want %s; last lines:\n' "$RC" "$1"; tail -n5 "$OUT" | sed 's/^/          /'; return 1; }; }
+rc_fail() { [ "$RC" -ne 0 ] || { printf '        exit 0, want a failure\n'; return 1; }; }
 # snap <dir>: one digest over every entry under <dir>: path, type, mode, link target, file content.
 snap() {
-  (cd "$1" && find . -print0 | sort -z | while IFS= read -r -d '' f; do
+  (cd "$1" && find . -path ./.git -prune -o -print0 | sort -z | while IFS= read -r -d '' f; do
     printf '%s\0%s\0' "$f" "$(stat -c '%F %a' -- "$f")"
     if [ -L "$f" ]; then readlink -- "$f"; elif [ -f "$f" ]; then sha256sum < "$f"; fi
   done | sha256sum)
 }
 
-ROUTER_LINE='- `playbooks/skill-curation.md`: adding, placing, reviewing, comparing, updating or retiring a skill.'
+skill() {  # skill <dir> <name> [slash-only]: a SKILL.md with valid frontmatter
+  mkdir -p "$1/$2"
+  { printf -- '---\nname: %s\ndescription: Use for %s work in this fixture.\n' "$2" "$2"
+    [ -n "${3:-}" ] && printf 'disable-model-invocation: true\n'
+    printf -- '---\n\n# %s\n' "$2"; } > "$1/$2/SKILL.md"
+}
 
-# make_source <dir>: a synthetic source harness, committed, with planted
-# ignored / tracked / untracked files under .claude/skills.
-make_source() {
-  local s="$1" k="$1/.claude/skills"
-  mkdir -p "$s/.claude/rules" "$s/.claude/scripts" "$s/.claude/agents" \
-    "$k/demo/scripts/__pycache__" "$k/wild/scripts" \
-    "$k/mvp-mode/playbooks/skill-curation" "$k/harness-scan"
-  # Stops the publisher if it ever gets past the count step.
-  printf 'import sys\nsys.exit("test stub")\n' > "$s/.claude/scripts/skill-catalog.py"
-  printf '# agent\n' > "$s/.claude/agents/one.md"
-  printf '__pycache__/\n*.pyc\n!keep.pyc\nbuild/\n' > "$s/.gitignore"
-  # Part A: ordinary ignored, negated, forced and untracked files.
-  printf '# demo\n' > "$k/demo/SKILL.md"
+# make_ws <dir>: a committed workshop with the marketplace at <dir>/mvp-harness.
+make_ws() {
+  local w="$1" k="$1/.agents/skills" m="$1/mvp-harness" p="$1/mvp-harness/plugins/mvp-plugin" n
+  mkdir -p "$k" "$w/.claude/scripts" "$w/.codex" "$w/.repo-context"
+  printf '__pycache__/\n*.pyc\n!keep.pyc\n' > "$w/.gitignore"
+  ln -s ../.agents/skills "$w/.claude/skills"
+  cp "$CATALOG_SRC" "$w/.claude/scripts/skill-catalog.py"
+  printf '{\n  "hooks": {}\n}\n' > "$w/.claude/settings.json"
+  printf 'model = "x"\n' > "$w/.codex/config.toml"
+  printf '# Guide\n\nShared text.\n' > "$w/CLAUDE.md"
+  { printf '# Agents\n\nShared text.\n'
+    for n in 1 2 3; do printf '<!-- workshop-only -->\nworkshop note %s\n<!-- /workshop-only -->\n' "$n"; done
+  } > "$w/AGENTS.md"
+  printf 'upstream\thttps://example.invalid/up\n' > "$w/.repo-context/harness-settings.txt"
+  for n in harness-scan in-progress mvp-mode/routes.md mvp-mode/playbooks/skill-curation.md \
+           mvp-mode/playbooks/skill-curation/; do
+    printf 'repo-owned\t%s\n' "$n" >> "$w/.repo-context/harness-settings.txt"
+  done
+  printf '# unit kinds\n' > "$w/.repo-context/unit-kinds.md"
+  # Skills.
+  skill "$k" demo; mkdir -p "$k/demo/scripts/__pycache__"
   printf 'print(1)\n' > "$k/demo/scripts/run.py"
-  printf 'x' > "$k/demo/scripts/__pycache__/run.cpython-312.pyc"
-  printf 'x' > "$k/demo/stray.pyc"
-  printf 'x' > "$k/demo/keep.pyc"
-  printf 'x' > "$k/demo/forced.pyc"
-  mkdir -p "$k/demo/build"; printf 'x' > "$k/demo/build/out.txt"
-  printf 'Use the Agent tool here.\n' > "$k/demo/build/private.md"   # ignored: an audit trigger that never ships
-  # Part A: ignored literal names holding rsync metacharacters, each beside a
-  # tracked file that an unescaped rule would also match.
-  printf '# wild\n' > "$k/wild/SKILL.md"
-  printf 'scripts/run*.py\nscripts/q*.sh\nscripts/b*.sh\nscripts/back*.txt\n*.log\n' > "$k/wild/.gitignore"
-  printf 'print(2)\n' > "$k/wild/scripts/run.py";      printf 'x' > "$k/wild/scripts/run*.py"
-  printf 'echo\n'     > "$k/wild/scripts/qa.sh";       printf 'x' > "$k/wild/scripts/q?.sh"
-  printf 'echo\n'     > "$k/wild/scripts/ba.sh";       printf 'x' > "$k/wild/scripts/b[a].sh"
-  printf 'x\n'        > "$k/wild/scripts/backsl1.txt"; printf 'x' > "$k/wild/scripts/back\\sl*.txt"
-  printf 'x' > "$k/wild/scripts/bs\\x.log"
-  # Part B: the root-only curation playbook, its folder and its router line.
-  printf '# mvp-mode\n\n- `playbooks/plan.md`: planning.\n%s\n- `playbooks/trace.md`: traces.\n' \
-    "$ROUTER_LINE" > "$k/mvp-mode/SKILL.md"
+  printf 'x' > "$k/demo/scripts/__pycache__/y.pyc"           # ignored: never ships
+  printf 'x' > "$k/demo/keep.pyc"                            # negated: ships
+  skill "$k" migrate-claude-to-codex
+  printf 'Links live under `.codex/skills/` in the legacy layout.\n' >> "$k/migrate-claude-to-codex/SKILL.md"
+  skill "$k" harness-scan slash; skill "$k" in-progress
+  skill "$k" mvp-mode
+  printf 'Full list: `references/catalog.md`.\n\n## Playbooks\n\n- `playbooks/plan.md`: planning.\n\n## Principles\n\nIf `routes.md` exists in this folder, read it too.\n' \
+    >> "$k/mvp-mode/SKILL.md"
+  mkdir -p "$k/mvp-mode/references" "$k/mvp-mode/playbooks/skill-curation"
+  printf '# Catalog\n\n<!-- generated:skill-catalog -->\n' > "$k/mvp-mode/references/catalog.md"
   printf '# plan\n' > "$k/mvp-mode/playbooks/plan.md"
   printf '# curation\n' > "$k/mvp-mode/playbooks/skill-curation.md"
   printf '# placing\n' > "$k/mvp-mode/playbooks/skill-curation/placing.md"
-  printf '# root-only\n' > "$k/harness-scan/SKILL.md"
-  git -C "$s" init -q
-  git -C "$s" add .gitignore .claude/rules .claude/scripts .claude/agents \
-    "$k/demo/SKILL.md" "$k/demo/scripts/run.py" \
-    "$k/wild/SKILL.md" "$k/wild/.gitignore" "$k/mvp-mode" "$k/harness-scan"
-  # Tracked although an ignore rule matches them (the critic's case): -f.
-  git -C "$s" add -f "$k/demo/forced.pyc" "$k/wild/scripts/run.py" "$k/wild/scripts/qa.sh" \
-    "$k/wild/scripts/ba.sh" "$k/wild/scripts/backsl1.txt"
-  git -C "$s" commit -qm fixture
-  printf '# notes\n' > "$k/demo/notes.md"   # untracked, not ignored: ships
-  # Benign tracked names rsync prints escaped: --check must resolve them, not stop.
-  printf '# ok\n' > "$k/demo/ok\\#123.md"; printf '# ok\n' > "$k/demo/tab"$'\t'"ok.md"
-  git -C "$s" add "$k/demo/ok\\#123.md" "$k/demo/tab"$'\t'"ok.md"; git -C "$s" commit -qm escaped-names
+  printf '# routes\n\n## Playbooks\n\n- `playbooks/skill-curation.md`: curating skills.\n' > "$k/mvp-mode/routes.md"
+  python3 "$w/.claude/scripts/skill-catalog.py" --root "$w" --write >/dev/null || return 1
+  git -C "$w" init -q
+  git -C "$w" add .gitignore .agents .claude .codex .repo-context AGENTS.md CLAUDE.md
+  git -C "$w" add -f "$k/demo/keep.pyc"
+  git -C "$w" commit -qm workshop
+  # The marketplace: its own checkout, holding the plugin scripts under test, the
+  # three plugin-owned skills, and leftovers of a model-A publish.
+  mkdir -p "$m/.claude-plugin" "$m/.agents/plugins" "$p/agents" "$p/skills/old-skill"
+  cp "$MKT_SRC/.claude-plugin/marketplace.json" "$m/.claude-plugin/"
+  cp "$MKT_SRC/.agents/plugins/marketplace.json" "$m/.agents/plugins/"
+  cp -r "$PLUG_SRC/.claude-plugin" "$PLUG_SRC/.codex-plugin" "$p/"
+  rsync -a --exclude '/test-*.sh' --exclude '/skill-catalog.py' "$SCRIPTS/" "$p/scripts/"
+  cp "$PLUG_SRC/publish-manifest.txt" "$p/publish-manifest.txt"
+  for n in adopt doctor update; do cp -r "$PLUG_SRC/skills/$n" "$p/skills/"; done
+  printf 'Use the Agent tool.\n' > "$p/skills/old-skill/SKILL.md"; printf '# agent\n' > "$p/agents/one.md"   # model A leftovers, never audited
+  # The fixture's payload has 3 skills (demo, migrate-claude-to-codex, mvp-mode).
+  sed -i -E 's#^expect +template/agents/skills +[0-9]+#expect   template/agents/skills 3#' "$p/publish-manifest.txt"
+  git -C "$m" init -q; git -C "$m" add -A; git -C "$m" commit -qm marketplace
 }
 
-# make_plugin <marketplace-dir>: a throwaway plugin with the publisher under test,
-# a plugin-owned skill and stale leftovers from a "past publish".
-make_plugin() {
-  local p="$1/plugins/mvp-plugin"
-  mkdir -p "$p/scripts/lib" "$p/agents" "$p/skills/adopt" "$p/skills/demo/scripts/__pycache__" \
-    "$p/skills/mvp-mode/playbooks/skill-curation"
-  cp "$PUBLISHER" "$p/scripts/publish-plugin.sh"
-  cp "$GENERICIZE" "$COMMON" "$p/scripts/lib/"
-  cp "$MANIFEST" "$p/publish-manifest.txt"
-  printf '# adopt\n' > "$p/skills/adopt/SKILL.md"
-  printf 'x' > "$p/skills/demo/scripts/__pycache__/old.pyc"
-  printf 'x' > "$p/skills/demo/stale.pyc"
-  printf '# old\n' > "$p/skills/mvp-mode/playbooks/skill-curation/old.md"
-}
-
-# publish <case-dir> [args...]: run the publisher; output in <case-dir>/out, status in RC.
-publish() {
+# run <case-dir> [args...]: the plugin's own publisher, HARNESS_SRC unset; output in OUT, status in RC.
+run() {
   local c="$1"; shift
-  mkdir -p "$c/tmp"   # a private TMPDIR, so leftover temp files are visible
-  TMPDIR="$c/tmp" HARNESS_SRC="$c/src" bash "$c/mkt/plugins/mvp-plugin/scripts/publish-plugin.sh" --allow-dirty "$@" \
-    > "$c/out" 2>&1
-  RC=$?
-  return 0
-}
-
-echo "#### test-publish-plugin: $PUBLISHER"
-echo "     manifest: $MANIFEST"
-
-# --- Case 1: a real run on the full fixture. ------------------------------------
-C="$T/full"; make_source "$C/src"; make_plugin "$C/mkt"
-SRC_SKILL_SHA="$(sha256sum < "$C/src/.claude/skills/mvp-mode/SKILL.md")"
-publish "$C"
-S="$C/mkt/plugins/mvp-plugin/skills"; K="$C/src/.claude/skills"
-echo "-- real run (stopped at: $(grep -m1 'publish FAIL' "$C/out" || echo 'no stop line'))"
-check "publisher reached the copy step and stopped at the expect count" has "$C/out" "publish FAIL: expect skills"
-check "A: tracked file ships (demo/scripts/run.py)" present "$S/demo/scripts/run.py"
-check "A: ignored __pycache__/ does not ship" absent "$S/demo/scripts/__pycache__/run.cpython-312.pyc"
-check "A: ignored stray.pyc does not ship" absent "$S/demo/stray.pyc"
-check "A: ignored build/ does not ship" absent "$S/demo/build"
-check "A: stale old.pyc in the plugin copy is deleted" absent "$S/demo/scripts/__pycache__/old.pyc"
-check "A: stale stale.pyc in the plugin copy is deleted" absent "$S/demo/stale.pyc"
-check "A: force-added (tracked) forced.pyc ships" present "$S/demo/forced.pyc"
-check "A: negated !keep.pyc ships" present "$S/demo/keep.pyc"
-check "A: untracked, unignored notes.md ships" present "$S/demo/notes.md"
-check "A: '*' case: ignored literal run*.py does not ship" absent "$S/wild/scripts/run*.py"
-check "A: '*' case: tracked run.py beside it ships" present "$S/wild/scripts/run.py"
-check "A: '?' case: ignored literal q?.sh does not ship" absent "$S/wild/scripts/q?.sh"
-check "A: '?' case: tracked qa.sh beside it ships" present "$S/wild/scripts/qa.sh"
-check "A: '[' case: ignored literal b[a].sh does not ship" absent "$S/wild/scripts/b[a].sh"
-check "A: '[' case: tracked ba.sh beside it ships" present "$S/wild/scripts/ba.sh"
-check "A: '\\' case: ignored literal back\\sl*.txt does not ship" absent "$S/wild/scripts/back\\sl*.txt"
-check "A: '\\' case: tracked backsl1.txt beside it ships" present "$S/wild/scripts/backsl1.txt"
-check "A: '\\' case: ignored bs\\x.log (no wildcard) does not ship" absent "$S/wild/scripts/bs\\x.log"
-check "A: plugin-owned skill adopt/ survives" present "$S/adopt/SKILL.md"
-check "A: excluded top-level harness-scan/ does not ship" absent "$S/harness-scan"
-check "B: playbook skill-curation.md is absent from the copy" absent "$S/mvp-mode/playbooks/skill-curation.md"
-check "B: folder skill-curation/ is absent (stale copy deleted)" absent "$S/mvp-mode/playbooks/skill-curation"
-check "B: router line is absent from the shipped SKILL.md" lacks "$S/mvp-mode/SKILL.md" '`playbooks/skill-curation.md`'
-check "B: other router lines and playbooks ship" has "$S/mvp-mode/SKILL.md" '`playbooks/trace.md`'
-check "B: sibling playbook plan.md ships" present "$S/mvp-mode/playbooks/plan.md"
-check "B: source keeps the playbook" present "$K/mvp-mode/playbooks/skill-curation.md"
-check "B: source keeps the folder" present "$K/mvp-mode/playbooks/skill-curation/placing.md"
-check "B: source SKILL.md is byte-identical (router line kept)" \
-  test "$(sha256sum < "$K/mvp-mode/SKILL.md")" = "$SRC_SKILL_SHA"
-check "R5: no temp file left in TMPDIR" test -z "$(ls -A "$C/tmp")"
-check "R5: no strip temp left in the plugin" test -z "$(find "$C/mkt" -name '.strip.*')"
-
-# --- Case 2: --check on a fresh fixture reports the same, writes nothing. -------
-C="$T/check"; make_source "$C/src"; make_plugin "$C/mkt"
-BEFORE="$(cd "$C/mkt" && find . -print0 | sort -z | xargs -0 ls -ld --time-style=+%s | sha256sum)"
-publish "$C" --check
-AFTER="$(cd "$C/mkt" && find . -print0 | sort -z | xargs -0 ls -ld --time-style=+%s | sha256sum)"
-echo "-- --check"
-check "--check completes" has "$C/out" "publish-plugin --check done"
-check "--check writes nothing to the plugin" test "$BEFORE" = "$AFTER"
-check "--check lists no ignored .pyc / __pycache__ / build to copy" \
-  sh -c '! grep -E "^ +>f.*(\.pyc|__pycache__|build/)" "$1" | grep -v forced.pyc | grep -v keep.pyc | grep -q .' _ "$C/out"
-check "--check deletes the stale .pyc files" has "$C/out" "*deleting   demo/stale.pyc"
-check "--check lists no skill-curation path to copy" \
-  sh -c '! grep -E "^ +>f.*skill-curation" "$1" | grep -q .' _ "$C/out"
-check "--check deletes the stale skill-curation folder" has "$C/out" "*deleting   mvp-mode/playbooks/skill-curation/"
-check "--check reports the router-line strip" has "$C/out" "strip: 1 line(s) starting"
-check "--check lists the tracked run.py beside run*.py" has "$C/out" "wild/scripts/run.py"
-check "R3: an ignored file holding an audit trigger does not fail --check" lacks "$C/out" "NOT NEUTRAL"
-
-# --- Case 3: a non-Git source stops the publish. --------------------------------
-C="$T/nogit"; make_source "$C/src"; make_plugin "$C/mkt"
-mv "$C/src/.git" "$C/src.git-moved"
-publish "$C"
-echo "-- non-Git source"
-check "A: non-Git source stops with the error" has "$C/out" "is not a Git checkout"
-check "A: non-Git source copies nothing" present "$C/mkt/plugins/mvp-plugin/skills/demo/stale.pyc"
-
-# --- Case 4: an ignored name holding a newline stops the publish. ---------------
-C="$T/newline"; make_source "$C/src"; make_plugin "$C/mkt"
-printf 'x' > "$C/src/.claude/skills/demo/bad"$'\n'"name.pyc"
-publish "$C"
-echo "-- newline in an ignored name"
-check "A: an unrepresentable name stops with the error" has "$C/out" "newline or carriage return"
-
-# --- Case 5: a reworded router line stops the publish. --------------------------
-C="$T/reworded"; make_source "$C/src"; make_plugin "$C/mkt"
-sed -i 's/^- `playbooks\/skill-curation.md`:/- `playbooks\/skill-curation.md` covers/' "$C/src/.claude/skills/mvp-mode/SKILL.md"
-git -C "$C/src" commit -qam reword
-publish "$C"
-echo "-- reworded router line"
-check "B: reworded router line stops the publish with the error" has "$C/out" "strip line not found"
-check "B: reworded router line: nothing copied" absent "$C/mkt/plugins/mvp-plugin/skills/mvp-mode/SKILL.md"
-publish "$C" --check
-check "B: reworded router line stops --check too" has "$C/out" "strip line not found"
-
-# --- Case 6 (R1): a strip never writes through a symlink into the source. -------
-C="$T/symfile"; make_source "$C/src"; make_plugin "$C/mkt"
-M="$C/src/.claude/skills/mvp-mode"
-mv "$M/SKILL.md" "$M/router.md"; ln -s "$M/router.md" "$M/SKILL.md"
-git -C "$C/src" add -A .claude/skills/mvp-mode; git -C "$C/src" commit -qm symlink
-SHA="$(sha256sum < "$M/router.md")"
-publish "$C"
-echo "-- symlinked strip file"
-check "R1: a symlinked strip file stops the publish" has "$C/out" "is, or sits under, a symlink in the source"
-check "R1: the symlink's target in the source is unchanged" test "$(sha256sum < "$M/router.md")" = "$SHA"
-# The link sits inside a real skill (a skill-level link is the U1 layout guard's case).
-C="$T/symdir"; make_source "$C/src"; make_plugin "$C/mkt"
-mkdir -p "$C/outside-deep"; printf '# deep\n- `x`: root-only.\n' > "$C/outside-deep/router.md"
-ln -s "$C/outside-deep" "$C/src/.claude/skills/mvp-mode/deep"
-git -C "$C/src" add -A .claude/skills/mvp-mode; git -C "$C/src" commit -qm symlink-dir
-printf 'strip    skills/mvp-mode/deep/router.md - `x`:\n' >> "$C/mkt/plugins/mvp-plugin/publish-manifest.txt"
-SHA="$(sha256sum < "$C/outside-deep/router.md")"; B="$(snap "$C/mkt")"
-publish "$C"
-echo "-- strip file under a symlinked directory"
-check "R1: a symlinked ancestor of the strip file stops the publish" has "$C/out" "is, or sits under, a symlink in the source"
-check "R1: the file behind the symlinked directory is unchanged" \
-  test "$(sha256sum < "$C/outside-deep/router.md")" = "$SHA"
-check "R1: the plugin is unchanged" test "$(snap "$C/mkt")" = "$B"
-
-# --- Case 7 (R2): a wholly ignored source directory stops the publish. ----------
-C="$T/ignskills"; make_source "$C/src"; make_plugin "$C/mkt"
-printf '.claude/skills/\n' >> "$C/src/.gitignore"
-git -C "$C/src" rm -r -q --cached .claude/skills; git -C "$C/src" commit -qam ignore-skills
-publish "$C"
-echo "-- whole skills/ ignored"
-check "R2: an ignored skills/ source stops the publish" has "$C/out" "ignores the whole source directory .claude/skills"
-check "R2: an ignored skills/ source ships no bytecode" absent "$C/mkt/plugins/mvp-plugin/skills/demo/stray.pyc"
-check "R2: an ignored skills/ source stops before copying" present "$C/mkt/plugins/mvp-plugin/skills/demo/stale.pyc"
-C="$T/ignagents"; make_source "$C/src"; make_plugin "$C/mkt"
-printf 'x' > "$C/src/.claude/agents/stray.pyc"
-printf '.claude/agents/\n' >> "$C/src/.gitignore"
-git -C "$C/src" rm -r -q --cached .claude/agents; git -C "$C/src" commit -qam ignore-agents
-publish "$C"
-echo "-- whole agents/ ignored"
-check "R2: an ignored agents/ source stops the publish" has "$C/out" "ignores the whole source directory .claude/agents"
-check "R2: an ignored agents/ source ships no bytecode" absent "$C/mkt/plugins/mvp-plugin/agents/stray.pyc"
-check "R2: an ignored agents/ source stops before copying any source" \
-  present "$C/mkt/plugins/mvp-plugin/skills/demo/stale.pyc"
-
-# --- Case 8 (R4): two strips on one file are refused. ---------------------------
-C="$T/twostrips"; make_source "$C/src"; make_plugin "$C/mkt"
-printf 'strip    skills/mvp-mode/SKILL.md - `playbooks/trace.md`:\n' >> "$C/mkt/plugins/mvp-plugin/publish-manifest.txt"
-publish "$C"
-echo "-- two strips on one file"
-check "R4: a second strip for the same file stops the publish" has "$C/out" "more than one strip for skills/mvp-mode/SKILL.md"
-publish "$C" --check
-check "R4: a second strip for the same file stops --check too" has "$C/out" "more than one strip for skills/mvp-mode/SKILL.md"
-
-# --- Case 9 (R5): a read-only source file strips cleanly, no temp left. ---------
-C="$T/readonly"; make_source "$C/src"; make_plugin "$C/mkt"
-chmod 444 "$C/src/.claude/skills/mvp-mode/SKILL.md"
-publish "$C"
-S="$C/mkt/plugins/mvp-plugin/skills"
-echo "-- read-only source strip file"
-check "R5: a read-only strip file still reaches the count step" has "$C/out" "publish FAIL: expect skills"
-check "R5: its shipped copy lacks the router line" lacks "$S/mvp-mode/SKILL.md" '`playbooks/skill-curation.md`'
-check "R5: its shipped copy stays read-only" test "$(stat -c %a "$S/mvp-mode/SKILL.md")" = 444
-check "R5: no temp file left in TMPDIR" test -z "$(ls -A "$C/tmp")"
-check "R5: no strip temp left in the plugin" test -z "$(find "$C/mkt" -name '.strip.*')"
-
-# --- Case 10 (N1): --check audits names rsync prints escaped. -----------------
-C="$T/escaped"; make_source "$C/src"; make_plugin "$C/mkt"
-D="$C/src/.claude/skills/demo"
-printf 'Use the Agent tool.\n' > "$D/bad\\#123.md"
-printf 'Use the Agent tool.\n' > "$D/tab"$'\t'"bad.md"
-printf 'Use the Agent tool.\n' > "$D/nl"$'\n'"bad.md"
-git -C "$C/src" add -A .claude/skills/demo; git -C "$C/src" commit -qm escaped-triggers
-publish "$C" --check
-echo "-- escaped names holding an audit trigger"
-check "N1: --check fails the audit on them" has "$C/out" "provider-neutrality audit failed (source)"
-check "N1: a literal \\#123 name is audited" has "$C/out" 'NOT NEUTRAL .claude/skills/demo/bad\#123.md:'
-check "N1: a name with a tab is audited" has "$C/out" "NOT NEUTRAL .claude/skills/demo/tab"$'\t'"bad.md:"
-check "N1: a name with a newline is audited" has "$C/out" "NOT NEUTRAL .claude/skills/demo/nl"
-check "N1: exactly the three planted files fail" test "$(grep -c 'NOT NEUTRAL' "$C/out")" = 3
-
-# --- Case 11 (N2): a strip inside a copied read-only directory. ---------------
-C="$T/rodir"; make_source "$C/src"; make_plugin "$C/mkt"
-M="$C/src/.claude/skills/mvp-mode"
-SHA="$(sha256sum < "$M/SKILL.md")"
-chmod 555 "$M"
-publish "$C"
-S="$C/mkt/plugins/mvp-plugin/skills"
-echo "-- strip file (644) in a read-only (555) directory"
-check "N2: the publish reaches the count step" has "$C/out" "publish FAIL: expect skills"
-check "N2: the shipped copy lacks the router line" lacks "$S/mvp-mode/SKILL.md" '`playbooks/skill-curation.md`'
-check "N2: the source SKILL.md is unchanged" test "$(sha256sum < "$M/SKILL.md")" = "$SHA"
-check "N2: the source directory keeps mode 555" test "$(stat -c %a "$M")" = 555
-check "N2: the shipped directory's mode 555 is restored" test "$(stat -c %a "$S/mvp-mode")" = 555
-check "N2: the shipped copy keeps mode 644" test "$(stat -c %a "$S/mvp-mode/SKILL.md")" = 644
-check "N2: no temp file left in TMPDIR" test -z "$(ls -A "$C/tmp")"
-check "N2: no strip temp left in the plugin" test -z "$(find "$C/mkt" -name '.strip.*')"
-
-# --- Case 12 (U1): the old publisher refuses the .agents/skills layout.
-# migrate <src> <kind>: give a fixture source one mark of the migrated layout.
-migrate() {
-  local s="$1"
-  mkdir -p "$s/.codex" "$s/elsewhere"
-  case "$2" in
-    dirlink)  mv "$s/.claude/skills" "$s/elsewhere/skills"; ln -s ../elsewhere/skills "$s/.claude/skills" ;;
-    perskill) mv "$s/.claude/skills/demo" "$s/elsewhere/demo"; ln -s ../../elsewhere/demo "$s/.claude/skills/demo" ;;
-    agents)   mkdir -p "$s/.agents/skills/demo"; printf '# demo\n' > "$s/.agents/skills/demo/SKILL.md" ;;
-  esac
-}
-# to_workshop <src> dir|per: the U3 layout: real .agents/skills, the Claude view a
-# directory link or one link per skill, no .claude/rules.
-to_workshop() {
-  local s="$1" n
-  mkdir -p "$s/.agents" "$s/.codex"; rmdir "$s/.claude/rules"
-  mv "$s/.claude/skills" "$s/.agents/skills"
-  if [ "$2" = dir ]; then ln -s ../.agents/skills "$s/.claude/skills"
-  else
-    mkdir "$s/.claude/skills"
-    for n in "$s/.agents/skills"/*/; do n="${n%/}"; n="${n##*/}"; ln -s "../../.agents/skills/$n" "$s/.claude/skills/$n"; done
-  fi
-}
-# found <case-dir> <plugin-dir> [args...]: run the publisher with HARNESS_SRC unset.
-found() {
-  local c="$1" p="$2"; shift 2
   mkdir -p "$c/tmp"
-  TMPDIR="$c/tmp" env -u HARNESS_SRC bash "$p/scripts/publish-plugin.sh" --allow-dirty "$@" > "$c/out" 2>&1
+  OUT="$c/out"
+  TMPDIR="$c/tmp" env -u HARNESS_SRC bash "$c/ws/mvp-harness/plugins/mvp-plugin/scripts/publish-plugin.sh" "$@" > "$OUT" 2>&1
   RC=$?
 }
-# refused <case-dir> <snapshot-before> <dir>: the last run failed, named U10, and left <dir> unchanged.
-refused() {
-  local named=no same=no
-  has "$1/out" "$U1_MSG" && named=yes
-  [ "$(snap "$3")" = "$2" ] && same=yes
-  [ "$RC" -ne 0 ] && [ $named = yes ] && [ $same = yes ] && return 0
-  printf '        exit %s, names U10: %s, plugin unchanged: %s, last line: %s\n' "$RC" $named $same "$(tail -n1 "$1/out")"
-  return 1
+commit_ws() { git -C "$1/ws" add -A .agents .repo-context; git -C "$1/ws" commit -qm "$2"; }
+
+echo "#### test-publish-plugin: $SCRIPTS"
+
+# --- Case 1: the documented commands on a clean workshop. -----------------------
+C="$T/full"; make_ws "$C/ws"
+P="$C/ws/mvp-harness/plugins/mvp-plugin"; K="$C/ws/.agents/skills"; PL="$P/template/agents/skills"
+echo "-- documented commands, plugin found under the workshop"
+check "fixture has no .claude/rules" absent "$C/ws/.claude/rules"
+B="$(snap "$P")"; run "$C" --check
+check "--check exits 0" rc_is 0
+check "--check writes nothing to the plugin" test "$(snap "$P")" = "$B"
+check "--check names the payload destination" has "$OUT" "template/agents/skills"
+check "--check reports the old skill dir it would remove" has "$OUT" "would remove skills/old-skill"
+check "--check reports the old agents/ it would remove" has "$OUT" "would remove agents"
+run "$C"
+check "publish exits 0" rc_is 0
+check "payload: tracked file ships" present "$PL/demo/scripts/run.py"
+check "payload: ignored __pycache__/y.pyc stays out" absent "$PL/demo/scripts/__pycache__"
+check "payload: negated keep.pyc ships" present "$PL/demo/keep.pyc"
+check "repo-owned: whole skill harness-scan stays out" absent "$PL/harness-scan"
+check "repo-owned: in-progress stays out" absent "$PL/in-progress"
+check "repo-owned: mvp-mode/routes.md stays out" absent "$PL/mvp-mode/routes.md"
+check "repo-owned: playbook skill-curation.md stays out" absent "$PL/mvp-mode/playbooks/skill-curation.md"
+check "repo-owned: folder skill-curation/ stays out" absent "$PL/mvp-mode/playbooks/skill-curation"
+check "the source keeps its repo-owned units" present "$K/mvp-mode/playbooks/skill-curation/placing.md"
+check "payload catalog regenerated over the payload (lists demo)" has "$PL/mvp-mode/references/catalog.md" '`demo`'
+check "payload catalog drops the repo-owned skill" lacks "$PL/mvp-mode/references/catalog.md" 'harness-scan'
+check "the source catalog still lists harness-scan" has "$K/mvp-mode/references/catalog.md" 'harness-scan'
+check "every payload skill has its sidecar" present "$PL/demo/agents/openai.yaml"
+check "plugin skills/ holds only adopt doctor update" test "$(ls "$P/skills" | tr '\n' ' ')" = "adopt doctor update "
+check "the old agents/ left the plugin" absent "$P/agents"
+check "template manifest lists the payload" has "$P/template/harness-manifest.txt" "agents/skills/demo/SKILL.md"
+check "template manifest has no skill-curation or /harness- entry" \
+  test "$(grep -cE 'skill-curation|/harness-' "$P/template/harness-manifest.txt")" = 0
+check "template residue built (AGENTS.md without workshop blocks)" lacks "$P/template/AGENTS.md" "workshop note"
+check "publish-info: payload-skills 3" has "$P/publish-info.txt" "payload-skills	3"
+check "publish-info: skills 3" has "$P/publish-info.txt" "skills	3"
+check "publish-info: upstream from the workshop settings" has "$P/publish-info.txt" "upstream	https://example.invalid/up"
+check "skill-catalog.py copied into the plugin scripts" cmp -s "$P/scripts/skill-catalog.py" "$C/ws/.claude/scripts/skill-catalog.py"
+check "migrate skill passes the audit under its template/ key" lacks "$OUT" "NOT NEUTRAL"
+check "no temp file left in TMPDIR" empty_dir "$C/tmp"
+B="$(snap "$P/template")$(snap "$P/skills")"; run "$C" --allow-dirty   # the first publish is uncommitted
+check "a second publish exits 0" rc_is 0
+check "a second publish leaves template/ and skills/ byte-identical" \
+  test "$(snap "$P/template")$(snap "$P/skills")" = "$B"
+
+# --- Case 2: pointers a shipped file plants into repo-owned units. -------------
+for plant in '/harness-scan' '.agents/skills/harness-scan/SKILL.md'; do
+  C="$T/plant-${plant//[^a-z]/}"; make_ws "$C/ws"
+  printf 'Then run `%s`.\n' "$plant" >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" plant
+  run "$C"
+  echo "-- a shipped file names $plant"
+  check "publish fails" rc_fail
+  check "the staged catalog check names it" has "$OUT" "harness-scan"
+  check "the failure is the staged pointer check" has "$OUT" "skill-catalog --check failed on the staged payload"
+done
+
+# --- Case 3: the audit: migrate exempt by its new key, a planted line fails. ----
+C="$T/codexline"; make_ws "$C/ws"
+printf 'Copy links into `.codex/skills/` here.\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" plant
+run "$C" --check
+echo "-- a planted .codex/skills/ line outside the migrate skill"
+check "--check fails the audit" rc_fail
+check "--check names the planted file" has "$OUT" "NOT NEUTRAL template/agents/skills/demo/SKILL.md"
+check "--check does not flag the migrate skill" lacks "$OUT" "migrate-claude-to-codex"
+run "$C"
+check "publish fails the audit too" has "$OUT" "provider-neutrality audit failed"
+
+# --- Case 4: a missing repo-owned path stops the publish before any write. -----
+C="$T/missing"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+printf 'repo-owned\tharness-gone\n' >> "$C/ws/.repo-context/harness-settings.txt"; commit_ws "$C" missing
+B="$(snap "$P")"; run "$C"
+echo "-- a repo-owned path missing from the source"
+check "publish fails naming the path" has "$OUT" "repo-owned path 'harness-gone' not found"
+check "the plugin is unchanged" test "$(snap "$P")" = "$B"
+run "$C" --check
+check "--check fails too" has "$OUT" "repo-owned path 'harness-gone' not found"
+
+# --- Case 5 (R4): no canonical path resolves against the workshop. -------------
+C="$T/r4"; make_ws "$C/ws"
+printf 'Read `.repo-context/unit-kinds.md` first.\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" r4
+run "$C"
+echo "-- a shipped file names .repo-context/unit-kinds.md (present in the workshop)"
+check "the workshop has the file" present "$C/ws/.repo-context/unit-kinds.md"
+check "publish fails" rc_fail
+check "the staged check names the path" has "$OUT" ".repo-context/unit-kinds.md"
+C="$T/r4ok"; make_ws "$C/ws"
+printf 'Read `.repo-context/repo-map.md` and `.agents/skills/mvp-mode/routes.md` (if present).\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" r4ok
+run "$C"
+check "an overlay stub path (install-harness.sh --list-stubs) resolves" rc_is 0
+
+# --- Case 6: the repo-owned boundary assertion (lib/repo-owned.sh). ------------
+echo "-- the staging boundary asserts every repo-owned path is absent"
+# shellcheck source=lib/repo-owned.sh
+. "$SCRIPTS/lib/repo-owned.sh"
+C="$T/leak"; mkdir -p "$C/stage/mvp-mode/playbooks/skill-curation" "$C/stage/harness-scan" "$C/stage/demo"
+printf 'repo-owned\tharness-scan\nrepo-owned\tmvp-mode/playbooks/skill-curation/\nrepo-owned\tmvp-mode/routes.md\n' > "$C/settings"
+hp_read_repo_owned "$C/settings"
+check "the settings yield three repo-owned paths" test "${#HP_REPO_OWNED[@]}" = 3
+printf '# placing\n' > "$C/stage/mvp-mode/playbooks/skill-curation/placing.md"
+printf '# scan\n' > "$C/stage/harness-scan/SKILL.md"
+hp_repo_owned_leaks "$C/stage" > "$C/leaks"; RC=$?
+check "a leaked nested companion and a leaked skill dir fail" test "$RC" -ne 0
+check "it names the nested companion" has "$C/leaks" "mvp-mode/playbooks/skill-curation/"
+check "it names the whole skill dir" has "$C/leaks" "harness-scan"
+check "it does not name an absent path" lacks "$C/leaks" "routes.md"
+rm -rf "${C:?}/stage/harness-scan" "${C:?}/stage/mvp-mode/playbooks/skill-curation"
+hp_repo_owned_leaks "$C/stage" > "$C/leaks"; RC=$?
+check "a clean stage passes" test "$RC" -eq 0
+printf 'repo-owned\t../escape\n' > "$C/bad"
+check "a path leaving .agents/skills is refused" bash -c '. "$1"; ! hp_read_repo_owned "$2" 2>/dev/null' _ "$SCRIPTS/lib/repo-owned.sh" "$C/bad"
+
+# --- Case 7: discovery: .claude/rules is not needed; the Claude view is. --------
+C="$T/view"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+rm "$C/ws/.claude/skills"; mkdir "$C/ws/.claude/skills"
+B="$(snap "$P")"; run "$C" --check
+echo "-- the Claude view does not match skill-layout.txt"
+check "the publisher refuses" rc_fail
+check "it names the Claude view" has "$OUT" "Claude view"
+check "it writes nothing" test "$(snap "$P")" = "$B"
+C="$T/legacy"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+rm "$C/ws/.claude/skills"; mv "$C/ws/.agents/skills" "$C/ws/.claude/skills"; mkdir -p "$C/ws/.claude/rules"
+run "$C" --check
+echo "-- a legacy harness (real .claude/skills and .claude/rules) is no source"
+check "the publisher refuses" has "$OUT" "source harness not found"
+
+# --- Case 8: gates: .codex is gated; --allow-dirty reaches the builder. --------
+C="$T/dirty"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+printf 'model = "y"\n' > "$C/ws/.codex/config.toml"
+B="$(snap "$P")"; run "$C"
+echo "-- a modified tracked .codex file"
+check "publish refuses without --allow-dirty" has "$OUT" "uncommitted changes"
+check "it names .codex/config.toml" has "$OUT" ".codex/config.toml"
+check "it writes nothing" test "$(snap "$P")" = "$B"
+run "$C" --allow-dirty
+check "with --allow-dirty the publish (builder included) exits 0" rc_is 0
+
+# --- Case 9: Git: ignored newline names, a wholly ignored tree, no Git. --------
+C="$T/newline"; make_ws "$C/ws"
+printf 'x' > "$C/ws/.agents/skills/demo/bad"$'\n'"name.pyc"
+run "$C"
+echo "-- Git-ignored edge cases"
+check "an ignored name with a newline stops the publish" has "$OUT" "newline or carriage return"
+C="$T/ignall"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+printf '.agents/skills/\n' >> "$C/ws/.gitignore"
+git -C "$C/ws" rm -r -q --cached .agents/skills; git -C "$C/ws" commit -qam ignore-all
+B="$(snap "$P")"; run "$C"
+check "a wholly ignored .agents/skills stops the publish" has "$OUT" "ignores the whole source directory .agents/skills"
+check "and writes nothing" test "$(snap "$P")" = "$B"
+C="$T/nogit"; make_ws "$C/ws"
+mv "$C/ws/.git" "$C/ws.git-moved"
+run "$C"
+check "a non-Git workshop stops the publish" rc_fail
+
+# --- Case 10 (P3): --check skips the generated catalog, not skill-router. -------
+C="$T/p3"; make_ws "$C/ws"
+printf -- '- `stale`: Use the Agent tool.\n' >> "$C/ws/.agents/skills/mvp-mode/references/catalog.md"; commit_ws "$C" p3
+run "$C" --check
+echo "-- an audit trigger in the source's generated catalog"
+check "--check passes (the catalog is regenerated at publish)" rc_is 0
+
+# --- Case 11: smoke-codex.sh parse step and failure controls (R1, Q2). ---------
+SMOKE="$SCRIPTS/smoke-codex.sh"
+C="$T/smoke"; mkdir -p "$C"
+M="$T/full/ws/mvp-harness"   # published by case 1: adopt/doctor/update, all slash-only
+pi() {  # pi <file> <entries>: a canned prompt-input with one skills block
+  python3 - "$@" <<'PY'
+import json, sys
+out, entries = sys.argv[1], sys.argv[2].split()
+rows = "".join("- %s: Skill %s. (file: %s)\n" % (e.split("=")[0], e.split("=")[0], e.split("=")[1]) for e in entries)
+block = ("<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `/h/.codex/skills`\n"
+         "### Available skills\n%s</skills_instructions>" % rows)
+json.dump([{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": block}]},
+           {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "list skills"}]}],
+          open(out, "w"))
+PY
 }
-echo "-- U1: migrated-layout sources"
-for kind in dirlink perskill agents; do
-  C="$T/u1-$kind"; make_source "$C/src"; make_plugin "$C/mkt"; migrate "$C/src" "$kind"
-  B="$(snap "$C/mkt")"; publish "$C"
-  check "U1: $kind source, HARNESS_SRC: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
-  if [ "$kind" = dirlink ]; then
-    B="$(snap "$C/mkt")"; publish "$C" --check
-    check "U1: $kind source, HARNESS_SRC: --check refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
-  fi
-done
-# A real .claude/skills that cannot be listed is refused, not taken as link-free.
-C="$T/u1-locked"; make_source "$C/src"; make_plugin "$C/mkt"; migrate "$C/src" perskill
-chmod 0100 "$C/src/.claude/skills"   # restored below and by the trap
-if ls "$C/src/.claude/skills" >/dev/null 2>&1; then
-  echo "  skip  U1: unlistable skills dir (this runner can list a mode-0100 directory)"
-else
-  B="$(snap "$C/mkt")"; publish "$C"
-  check "U1: unlistable skills dir, HARNESS_SRC: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
-  check "U1: unlistable skills dir: the publisher names the listing error" has "$C/out" "cannot list"
-fi
-chmod 755 "$C/src/.claude/skills"
-# Found by the upward search: the U3 workshop (no .claude/rules), alone or inside a legacy harness.
-for layout in dir per; do
-  for anc in alone legacy; do
-    C="$T/u1-found-$layout-$anc"; W="$C/ws"
-    if [ "$anc" = legacy ]; then make_source "$C/legacy"; mkdir -p "$C/legacy/.codex"; W="$C/legacy/ws"; fi
-    make_source "$W"; to_workshop "$W" "$layout"
-    make_plugin "$W/mkt"   # inside the workshop
-    P="$W/mkt/plugins/mvp-plugin"; d="U1: $layout-link workshop, $anc, found"
-    B="$(snap "$W/mkt")"; found "$C" "$P"
-    check "$d: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$W/mkt"
-    B="$(snap "$W/mkt")"; found "$C" "$P" --check
-    check "$d: --check refuses, names U10, writes nothing" refused "$C" "$B" "$W/mkt"
-  done
-done
+echo "-- smoke-codex.sh"
+pi "$C/none.json" "imagegen=r0/imagegen/SKILL.md"
+bash "$SMOKE" --parse-only "$C/none.json" "$M" > "$C/out" 2>&1; RC=$?; OUT="$C/out"
+check "--parse-only: a successful prompt listing no plugin skill passes (all slash-only)" rc_is 0
+pi "$C/adopt.json" "imagegen=r0/imagegen/SKILL.md adopt=/h/.codex/plugins/cache/mvp-harness/mvp-plugin/0.3.0/skills/adopt/SKILL.md"
+bash "$SMOKE" --parse-only "$C/adopt.json" "$M" > "$C/out" 2>&1; RC=$?
+check "--parse-only: listing .../skills/adopt/SKILL.md fails" rc_fail
+check "--parse-only: it names the slash-only skill" has "$OUT" "adopt"
+printf 'not json\n' > "$C/junk.json"
+bash "$SMOKE" --parse-only "$C/junk.json" "$M" > "$C/out" 2>&1; RC=$?
+check "--parse-only: an unrecognizable prompt result fails" rc_fail
+# The full smoke, with a stub codex on PATH and a stub prompt command that fails.
+mkdir -p "$C/bin" "$C/home"
+cat > "$C/bin/codex" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "plugin marketplace add"*|"plugin add"*) exit 0 ;;
+  "plugin list --json") printf '{"installed": [{"name": "mvp-plugin"}]}\n' ;;
+  *) echo "stub codex: unexpected: $*" >&2; exit 9 ;;
+esac
+SH
+printf '#!/bin/sh\nexit 7\n' > "$C/bin/prompt-fail"
+chmod +x "$C/bin/codex" "$C/bin/prompt-fail"
+HOME="$C/home" PATH="$C/bin:$PATH" SMOKE_PROMPT_CMD="$C/bin/prompt-fail" bash "$SMOKE" "$M" > "$C/out" 2>&1; RC=$?
+check "smoke: a prompt command that exits nonzero fails the smoke" rc_fail
+check "smoke: it fails on the exit status, before parsing" has "$OUT" "prompt-input exited 7"
+check "smoke: the parse step never ran" lacks "$OUT" "implicit"
+pi "$C/home/ok.json" "imagegen=r0/imagegen/SKILL.md"
+printf '#!/bin/sh\ncat "%s"\n' "$C/home/ok.json" > "$C/bin/prompt-ok"; chmod +x "$C/bin/prompt-ok"
+HOME="$C/home" PATH="$C/bin:$PATH" SMOKE_PROMPT_CMD="$C/bin/prompt-ok" bash "$SMOKE" "$M" > "$C/out" 2>&1; RC=$?
+check "smoke: install, listing and a clean prompt pass" rc_is 0
 
 echo "#### $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
