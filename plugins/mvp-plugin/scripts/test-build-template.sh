@@ -70,7 +70,7 @@ G ls-files -z -- .claude .codex | tr '\0' '\n' | grep -vE '^\.(claude|codex)/(sk
   | sed 's|^\.||' | { cat; printf 'AGENTS.md\nCLAUDE.md\n'; } | sort > "$TMP/want"
 chk "template file set is exactly the tracked residue ($(wc -l < "$TMP/want" | tr -d ' ') files)" 'cmp -s "$TMP/want" "$TMP/tset"'
 cmp -s "$TMP/want" "$TMP/tset" || diff "$TMP/want" "$TMP/tset" | sed 's/^/      /' | head -10
-chk "claude/agents/*.md ships as residue" '[ "$(find "$TPL/claude/agents" -name "*.md" 2>/dev/null | wc -l)" -gt 0 ]'
+chk "tracked claude/hooks ship as residue" '[ "$(find "$TPL/claude/hooks" -type f 2>/dev/null | wc -l)" -gt 0 ]'
 chk "no .agents/settings.json, beads/, claude/rules/, claude/skills in template" \
   '[ ! -e "$TPL/agents/settings.json" ] && [ ! -e "$TPL/beads" ] && [ ! -e "$TPL/claude/rules" ] && [ ! -e "$TPL/claude/skills" ]'
 chk "AGENTS.md workshop-only blocks stripped, generic text kept, no marker left" \
