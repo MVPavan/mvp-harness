@@ -1,6 +1,6 @@
 {
   "name": "mvp-plugin",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Reusable agent-coding harness: one curated skill set shared with Claude Code (same skills/ directory, same SKILL.md files), plus adopt/update/doctor to lay the per-repo residue into any repository.",
   "author": {
     "name": "PavanMV",
