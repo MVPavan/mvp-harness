@@ -123,6 +123,13 @@ chk "file not in the payload list refused" '[ "$rc" -ne 0 ] && grep -q "probe.py
 rm -r -- "$SK/local-only"
 run_build --payload-list "$PL"; rc=$?
 chk "listed payload accepted and in the manifest" '[ "$rc" -eq 0 ] && grep -q "^agents/skills/demo/SKILL.md	" "$M"'
+chk "the manifest keeps the listed payload digest" '[ "$(grep "^agents/skills/demo/SKILL.md	" "$M" | cut -f2)" = "$(cut -f2 "$PL")" ]'
+printf 'see /data/codes/coding-ritual/x\n' > "$SK/demo/SKILL.md"
+printf 'agents/skills/demo/SKILL.md\t%s\n' "$(sha "$SK/demo/SKILL.md")" > "$PL"; before_demo="$(sha "$SK/demo/SKILL.md")"
+run_build --payload-list "$PL"; rc=$?
+chk "a listed payload is never rewritten; a leak in it fails the build" '[ "$rc" -ne 0 ] && [ "$(sha "$SK/demo/SKILL.md")" = "$before_demo" ]'
+printf 'demo\n' > "$SK/demo/SKILL.md"
+printf 'agents/skills/demo/SKILL.md\t%s\n' "$(sha "$SK/demo/SKILL.md")" > "$PL"
 printf 'changed\n' > "$SK/demo/SKILL.md"
 run_build --payload-list "$PL"; rc=$?
 chk "payload file whose hash differs from the list refused" '[ "$rc" -ne 0 ]'
@@ -144,6 +151,11 @@ chk "backslash names listed raw with their content digests" \
   'grep -qxF "claude/hooks/ok\file.md	$(sha "$FX/.claude/hooks/ok\file.md")" "$M" && grep -qxF "claude/hooks/ok\#123.md	$(sha "$FX/.claude/hooks/ok\#123.md")" "$M"'
 chk "every digest still 64 lowercase hex" '[ -z "$(grep -v "^#" "$M" 2>/dev/null | cut -f2 | grep -vE "^[0-9a-f]{64}$")" ]'
 G rm -q -- '.claude/hooks/ok\file.md' '.claude/hooks/ok\#123.md' && G commit -qm unbackslash
+NL=$'.claude/docs/a\nS decoy.md'; mkdir -p "$FX/.claude/docs"; printf 'n\n' > "$FX/$NL"
+G add -- "$NL" && G commit -qm newline-name
+run_build; rc=$?
+chk "a newline in a tracked name is not read as an index flag" '[ "$rc" -eq 0 ] || ! grep -q "index flag" "$TMP/out"'
+G rm -q -- "$NL" && G commit -qm unnewline
 
 # --- F5. Workshop-only blocks: stripped by marker, whatever they say; markers counted.
 cp "$FX/AGENTS.md" "$TMP/AGENTS.orig"
