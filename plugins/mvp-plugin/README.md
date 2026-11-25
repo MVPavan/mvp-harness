@@ -105,9 +105,12 @@ The same script has three more modes (the update skill shows how to run them):
   digest as baseline to `routes.md`.
 - `install-harness.sh --remove` ([`lib/remove-harness.py`](scripts/lib/remove-harness.py))
   deletes the unedited stamped files and the settings entries whose fingerprint still
-  matches their wiring row; keeps and reports edited files and entries and every hook a
-  remaining entry calls; keeps the Claude view while skills remain; drops the stamp and
-  wiring record last.
+  matches their wiring row; keeps and reports edited files and entries, every hook a
+  remaining entry names (by file name, however it reaches it) and every declared
+  `repo-owned` unit; keeps the Claude view while skills remain; drops the stamp and
+  wiring record last. It refuses, before any write, a recorded path that is not
+  repository-relative or lies behind a link. Fork and remove use the installer's own
+  workshop detector and `repo-owned` reader (`lib/common.sh`, `lib/repo-owned.sh`).
 
 ### What the repo owns
 

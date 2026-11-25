@@ -3,10 +3,14 @@
 
     remove-harness.py <target-repo>
 
-Preflight, before anything is written, refuses: the workshop; a repo with no
+Preflight, before anything is written, refuses: the workshop (the installer's
+own detector, hp_is_workshop in common.sh); a repo with no
 .harness-manifest.txt; a linked .agents, .claude or .codex, a linked settings
-file, or a link at or above a stamped path; and a settings file that is not a
-JSON object (the merge's own reader decides).
+file, or a link at or above a stamped path; a wiring destination that is not
+repository-relative, holds `..` or sits below a linked folder (a view link may
+itself be the link: it is unlinked, never followed); an invalid `repo-owned`
+line (the installer's rules, hp_read_repo_owned in repo-owned.sh); and a
+settings file that is not a JSON object (the merge's own reader decides).
 
 Then, in order:
 1. Settings: from .claude/settings.json and an edited .codex/hooks.json (one the
@@ -17,12 +21,16 @@ Then, in order:
    value). An entry whose fingerprint differs is kept and reported; the repo's
    own entries are never touched. A .claude/settings.json left as {} is deleted.
 2. Hooks still called: every stamped .claude/hooks/ or .codex/hooks/ file a
-   remaining command of a retained config names is kept, with every stamped
-   hook file a kept one names in turn (both bead-mirror-session.sh launchers
-   name .claude/hooks/bead-mirror.py), and each is reported.
+   remaining command of a retained config names by file name is kept, however
+   the command reaches it: `.claude/hooks/<name>` keeps that file; another
+   spelling (`cd .claude && bash hooks/<name>`, a bare name) keeps every
+   managed file of that name, since it cannot be resolved statically. Every
+   stamped hook file a kept one names is kept in turn (both
+   bead-mirror-session.sh launchers name bead-mirror.py); each is reported.
 3. Files: every stamped file whose bytes still match the stamp is deleted
-   (folders it empties go too), except user-owned paths, tombstoned units and
-   the kept hooks; an edited one is kept and reported.
+   (folders it empties go too), except user-owned paths, tombstoned units,
+   declared `repo-owned` units and what lies beneath them, and the kept hooks;
+   an edited one is kept and reported.
 4. Wiring: the created file whose hash matches, the .gitignore block whose lines
    still fingerprint to the row; the Claude view links whose target is the
    recorded one, but a view link stays while the skills it shows remain
@@ -40,6 +48,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -49,7 +58,6 @@ _spec = importlib.util.spec_from_file_location("merge_settings", HERE / "merge-s
 ms = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ms)
 
-HOOK_MENTION = re.compile(r"\.(?:claude|codex)/hooks/[A-Za-z0-9._-]+")
 LABELS = (".claude/settings.json", ".codex/hooks.json")
 
 
@@ -75,27 +83,59 @@ def read_lines(p: Path) -> list[str]:
     return p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []
 
 
+def shell(script: str, *args) -> subprocess.CompletedProcess:
+    """Run <script> with bash, $1 = this lib folder, $2... = args."""
+    return subprocess.run(["bash", "-c", script, "_", str(HERE), *map(str, args)],
+                          capture_output=True, text=True)
+
+
 def is_workshop(t: Path) -> bool:
-    if (t / "mvp-harness/plugins/mvp-plugin/publish-manifest.txt").is_file():
-        return True
-    if (t / "plugins/mvp-plugin/publish-manifest.txt").is_file():
-        return True
-    if os.path.lexists(t / "mvp-harness/.git"):
-        return True
-    for line in read_lines(t / ".gitmodules"):
-        k, _, v = line.strip().partition("=")
-        if k.strip() == "path" and v.strip() == "mvp-harness":
-            return True
-    return False
+    """The installer's own detector (hp_is_workshop, common.sh)."""
+    return shell('. "$1/common.sh"; hp_is_workshop "$2"', t).returncode == 0
 
 
-def linked_ancestor(t: Path, drel: str) -> str | None:
+def repo_owned(settings: Path) -> list[str]:
+    """The `repo-owned` paths of harness-settings.txt under the installer's own
+    rules (hp_read_repo_owned, repo-owned.sh), without a trailing `/`; none
+    when the file is absent. Raises Refuse on an invalid line."""
+    if not os.path.lexists(settings):
+        return []
+    r = shell('. "$1/common.sh"; . "$1/repo-owned.sh"; hp_read_repo_owned "$2" || exit 1; '
+              'for p in "${HP_REPO_OWNED[@]}"; do printf "%s\\0" "$p"; done', settings)
+    if r.returncode != 0:
+        raise Refuse(f"{settings.name}: {r.stderr.strip() or 'cannot read the repo-owned lines'}")
+    return [p.rstrip("/") for p in r.stdout.split("\0") if p]
+
+
+def mentions(text: str, managed: set[str]) -> set[str]:
+    """Managed hook files <text> names by file name. A mention spelled
+    `.claude/hooks/<name>` or `.codex/hooks/<name>` keeps that file; any other
+    spelling (`hooks/<name>` after a cd, a bare `<name>`) cannot be resolved
+    statically, so it keeps every managed file of that name."""
+    out = set()
+    for base in {m.rsplit("/", 1)[-1] for m in managed}:
+        same = {m for m in managed if m.rsplit("/", 1)[-1] == base}
+        for hit in re.finditer(r"[A-Za-z0-9._/-]*(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])", text):
+            tok = hit.group(0)
+            exact = {m for m in same if tok == m or tok.endswith("/" + m)}
+            out |= exact or same
+    return out
+
+
+def linked_ancestor(t: Path, drel: str, leaf: bool = True) -> str | None:
+    """The first linked component of <drel> below <t>; the last one only when
+    <leaf>."""
     p = t
-    for part in drel.split("/"):
+    parts = drel.split("/")
+    for i, part in enumerate(parts):
         p = p / part
-        if p.is_symlink():
+        if (leaf or i < len(parts) - 1) and p.is_symlink():
             return str(p.relative_to(t))
     return None
+
+
+def unsafe_rel(rel: str) -> bool:
+    return not rel or rel.startswith("/") or any(x in ("", ".", "..") for x in rel.split("/"))
 
 
 def strip_settings(doc: dict, label: str, rows: list[tuple[str, str, str]]):
@@ -197,6 +237,19 @@ def main(target: str) -> int:
                 tombs.append(t)
         wiring = [line.split("\t") for line in read_lines(WIRING)]
         wiring = [r for r in wiring if len(r) >= 3]
+        # Every destination a wiring row lets --remove touch stays in the repo:
+        # repository-relative, no `..`, no linked folder on the way; a view link
+        # may itself be the link (it is unlinked, never followed).
+        for r in wiring:
+            if r[0] not in ("created", "link", "gitignore-block"):
+                continue
+            dest = ".gitignore" if r[0] == "gitignore-block" else r[1]
+            if unsafe_rel(dest):
+                raise Refuse(f"wiring row {r[0]} {r[1]!r} is not a repository-relative path")
+            bad = linked_ancestor(T, dest, leaf=r[0] != "link")
+            if bad:
+                raise Refuse(f"{bad} is a link (on the way to the recorded {dest}); --remove follows no link")
+        owned = repo_owned(T / ".repo-context" / "harness-settings.txt")
         # Settings plan.
         docs = {}
         for label in LABELS:
@@ -246,15 +299,15 @@ def main(target: str) -> int:
     # Hooks a retained config still calls, and what those name in turn.
     managed = {dotted(r) for r in stamp if r.startswith(("claude/hooks/", "codex/hooks/"))}
     keep = set()
-    todo = [m for c in retained_cmds for m in HOOK_MENTION.findall(c)]
+    todo = [m for c in retained_cmds for m in mentions(c, managed)]
     while todo:
         m = todo.pop()
-        if m in keep or m not in managed:
+        if m in keep:
             continue
         keep.add(m)
         f = T / m
         if f.is_file():
-            todo += HOOK_MENTION.findall(f.read_text(encoding="utf-8", errors="replace"))
+            todo += mentions(f.read_text(encoding="utf-8", errors="replace"), managed)
     for m in sorted(keep):
         if (T / m).is_file():
             print(f"  KEPT {m} (a remaining hook entry calls it)")
@@ -267,7 +320,7 @@ def main(target: str) -> int:
             continue
         if rel.startswith("agents/skills/"):
             sub = rel[len("agents/skills/"):]
-            if any(sub == t or sub.startswith(t + "/") for t in tombs):
+            if any(sub == t or sub.startswith(t + "/") for t in tombs + owned):
                 continue
         p = T / drel
         if not p.is_file():

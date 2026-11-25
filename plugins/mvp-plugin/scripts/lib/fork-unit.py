@@ -8,7 +8,8 @@
 kebab-case name of the same kind. <layout> is the Claude view of
 skill-layout.txt (dir or per-skill).
 
-Preflight, before anything is written, refuses: the workshop; a linked .agents,
+Preflight, before anything is written, refuses: the workshop (the installer's
+own detector, hp_is_workshop in common.sh); an invalid `repo-owned` line; a linked .agents,
 .agents/skills, .claude or written record; a unit that is not stamped, is
 tombstoned or already replaced; a link inside the unit; and a <new> already used
 anywhere in its namespace (case-insensitively): .agents/skills entries (the
@@ -26,7 +27,9 @@ local edit survives and nothing else changes); file sets, types and modes must
 match. Only then is it renamed into place and the old entry point withdrawn:
 tombstoned in .harness-retired.txt, its files deleted, the Claude view updated;
 then `repo-owned` <new> goes to .repo-context/harness-settings.txt and
-`- Replaces `<old>` with `<new>` (baseline <sha256>)` to mvp-mode/routes.md.
+`- Replaces `<old>` with `<new>` (baseline <sha256>)` to mvp-mode/routes.md (a
+skill operand is written `<name>/SKILL.md` when its bare name would read as a
+principle, `principle-*`; operand_id reads both forms as the skill).
 
 The baseline is unit_digest(): the sha256 of the unit's stamp lines
 (`<path>\\t<sha256>\\n`, byte-sorted) as .harness-manifest.txt holds them at fork
@@ -40,10 +43,12 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 KINDS = ("playbooks", "principles")
 ROUTER = "mvp-mode"
@@ -100,13 +105,27 @@ def tombstones(retired: Path) -> list[str]:
     return out
 
 
+def shell(script: str, *args) -> subprocess.CompletedProcess:
+    """Run <script> with bash, $1 = this lib folder, $2... = args."""
+    return subprocess.run(["bash", "-c", script, "_", str(HERE), *map(str, args)],
+                          capture_output=True, text=True)
+
+
 def repo_owned(settings: Path) -> list[str]:
-    out = []
-    for line in read_lines(settings):
-        key, _, val = line.partition("\t")
-        if key == "repo-owned" and val:
-            out.append(val.rstrip("\r").rstrip("/"))
-    return out
+    """The `repo-owned` paths under the installer's own rules
+    (hp_read_repo_owned, repo-owned.sh), without a trailing `/`. Raises Refuse
+    on an invalid line."""
+    r = shell('. "$1/common.sh"; . "$1/repo-owned.sh"; hp_read_repo_owned "$2" || exit 1; '
+              'for p in "${HP_REPO_OWNED[@]}"; do printf "%s\\0" "$p"; done', settings)
+    if r.returncode != 0:
+        raise Refuse(f"{settings.name}: {r.stderr.strip() or 'cannot read the repo-owned lines'}")
+    return [p.rstrip("/") for p in r.stdout.split("\0") if p]
+
+
+def skill_operand(name: str) -> str:
+    """A skill as a `Replaces` operand the catalog reads as that skill: the bare
+    name, or `<name>/SKILL.md` when the bare form would read as a principle."""
+    return f"{name}/SKILL.md" if name.startswith("principle-") else name
 
 
 REPLACES = re.compile(r"^- Replaces `([^`]+)` with `([^`]+)`")
@@ -287,19 +306,8 @@ def text_files(root: Path):
 
 # --- main --------------------------------------------------------------------
 def is_workshop(t: Path) -> bool:
-    if (t / "mvp-harness/plugins/mvp-plugin/publish-manifest.txt").is_file():
-        return True
-    if (t / "plugins/mvp-plugin/publish-manifest.txt").is_file():
-        return True
-    if os.path.lexists(t / "mvp-harness/.git"):
-        return True
-    gm = t / ".gitmodules"
-    if gm.is_file():
-        for line in read_lines(gm):
-            k, _, v = line.strip().partition("=")
-            if k.strip() == "path" and v.strip() == "mvp-harness":
-                return True
-    return False
+    """The installer's own detector (hp_is_workshop, common.sh)."""
+    return shell('. "$1/common.sh"; hp_is_workshop "$2"', t).returncode == 0
 
 
 def resolve_unit(AS: Path, unit: str) -> tuple[str, str]:
@@ -519,7 +527,7 @@ def main(argv: list[str]) -> int:
     append_lines(SETTINGS, "", [f"repo-owned\t{o}" for o in owned_lines])
     digest = unit_digest(stamp, kind, old)
     if kind == "skill":
-        line = f"- Replaces `{old}` with `{new}` (baseline {digest})"
+        line = f"- Replaces `{skill_operand(old)}` with `{skill_operand(new)}` (baseline {digest})"
     else:
         line = f"- Replaces `{kind}/{old}.md` with `{kind}/{new}.md` (baseline {digest})"
     append_lines(ROUTES, "# Routes\n\n", [line])

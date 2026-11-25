@@ -133,15 +133,7 @@ view_link() { printf '../../.agents/skills/%s' "$1"; }   # the per-skill layout'
 
 # --- 0. Preflight: refuse before anything is written. --------------------------
 # The workshop publishes the plugin; adopt/update there would overwrite the source.
-is_workshop() {
-  [ -f "$TARGET/mvp-harness/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
-  [ -f "$TARGET/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
-  [ -e "$TARGET/mvp-harness/.git" ] && return 0
-  [ -f "$TARGET/.gitmodules" ] && git config -f "$TARGET/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
-    | awk '{print $2}' | grep -qx 'mvp-harness' && return 0
-  return 1
-}
-if is_workshop; then
+if hp_is_workshop "$TARGET"; then
   hp_die "$TARGET is the workshop (it holds mvp-harness or the plugin's publish-manifest.txt): adopt and update refuse to run here; publish with scripts/publish-plugin.sh instead"
 fi
 

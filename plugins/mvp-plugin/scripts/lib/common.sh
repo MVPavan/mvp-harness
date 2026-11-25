@@ -42,6 +42,19 @@ hp_is_user_owned() {
   esac
 }
 
+# hp_is_workshop <repo>: true when <repo> is the workshop that publishes the
+# plugin (adopt, update, fork and --remove all refuse there): it holds the
+# plugin's publish-manifest.txt, an mvp-harness/.git, or a .gitmodules submodule
+# whose path, as Git's own config parser reads it, is mvp-harness.
+hp_is_workshop() {
+  [ -f "$1/mvp-harness/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
+  [ -f "$1/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
+  [ -e "$1/mvp-harness/.git" ] && return 0
+  [ -f "$1/.gitmodules" ] && git config -f "$1/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
+    | awk '{print $2}' | grep -qx 'mvp-harness' && return 0
+  return 1
+}
+
 # The payload is stored dot-less (agents/… claude/… codex/…) so the source
 # harness's own Claude Code does not scan template/.claude as project skills.
 # Map a stored payload path back to the dotted path the adopted repo needs

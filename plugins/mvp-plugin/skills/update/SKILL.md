@@ -69,6 +69,9 @@ Deletes the stamped files you never edited, removes from `.claude/settings.json`
 (and the Codex hooks file, when you edited it) only the entries the installer
 recorded and you left unchanged, and deletes `.harness-manifest.txt` and
 `.harness-wiring.txt` last. It keeps and reports edited files and entries, every
-harness hook a remaining settings entry still calls (with `bead-mirror.py` for
-the mirror launchers), the Claude view while skills remain in `.agents/skills`,
-and never touches `.repo-context/`, `routes.md`, `.harness-retired.txt` or beads.
+harness hook a remaining settings entry still names, however it reaches it
+(with `bead-mirror.py` for the mirror launchers), every unit declared
+`repo-owned`, the Claude view while skills remain in `.agents/skills`, and never
+touches `.repo-context/`, `routes.md`, `.harness-retired.txt` or beads. It
+refuses, changing nothing, in the workshop or when a recorded path lies behind a
+link.

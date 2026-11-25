@@ -241,7 +241,7 @@ echo "UPSTREAM-FORKED" >> "$TS/grilling/SKILL.md"; regen; hs "$K1" --update; rc=
 
 printf '\n== fork a playbook the shipped router still names ==\n'
 PB="$K1/.agents/skills/mvp-mode/playbooks"
-hs "$K1" fork bug-fix as my-fix; rc=$?
+hs "$K1" fork bug-fix as my-fix; rc=$?; fk_rc=$rc
 [ "$rc" -eq 0 ] && grep -q 'my-fix/timing-flakes.md' "$PB/my-fix.md" && ! grep -q 'bug-fix/' "$PB/my-fix.md" \
   && [ -f "$PB/my-fix/hardening.md" ] && [ -f "$PB/my-fix/timing-flakes.md" ] \
   && ok "fork bug-fix: companions copied, its own references read my-fix/" || no "fork bug-fix: companions or references wrong (rc=$rc)"
@@ -249,8 +249,8 @@ gone "$PB/bug-fix.md" && gone "$PB/bug-fix" && grep -q 'playbooks/bug-fix.md' "$
   && ok "fork bug-fix: old playbook gone while the shipped router still names it" || no "fork bug-fix: old playbook left or router changed"
 PY="${PYTHON:-python3}"
 if "$PY" -c 'import yaml' 2>/dev/null; then
-  cat_chk(){ PYTHONDONTWRITEBYTECODE=1 "$PY" "$PC/scripts/skill-catalog.py" --root "$K1" --skills-dir "$K1/.agents/skills" --pointers-only >"$WORK/cat.log" 2>&1; }
-  cat_chk && ok "--pointers-only resolves the router's playbooks/bug-fix.md through Replaces" || no "--pointers-only fails after the fork: $(grep -m3 FAIL "$WORK/cat.log")"
+  cat_chk(){ local r="${1:-$K1}"; PYTHONDONTWRITEBYTECODE=1 "$PY" "$PC/scripts/skill-catalog.py" --root "$r" --skills-dir "$r/.agents/skills" --pointers-only >"$WORK/cat.log" 2>&1; }
+  [ "$fk_rc" -eq 0 ] && gone "$PB/bug-fix.md" && cat_chk && ok "--pointers-only resolves the router's playbooks/bug-fix.md through Replaces" || no "--pointers-only fails after the fork: $(grep -m3 FAIL "$WORK/cat.log")"
   RT="$K1/.agents/skills/mvp-mode/routes.md"; cp -p "$RT" "$WORK/routes.keep"; grep -v 'bug-fix' "$WORK/routes.keep" > "$RT"
   cat_chk && no "control: --pointers-only passes without the Replaces line" || ok "control: without the Replaces line --pointers-only fails"
   cp -p "$WORK/routes.keep" "$RT"
@@ -277,6 +277,40 @@ hs "$K2" fork own-x as own-z; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'not a shipped unit' "$WORK/log" && [ "$(snapf "$K2")" = "$before" ] \
   && ok "fork refuses a unit that is already the repo's own" || no "fork of a repo unit not refused (rc=$rc)"
 
+printf '\n== fork a skill under a principle-* name: the record resolves as the skill ==\n'
+K7="$WORK/fork-principle"; mkfix "$K7"; hs "$K7"
+hs "$K7" fork grilling as principle-team-grill; rc=$?
+[ "$rc" -eq 0 ] && grep -qF -- '- Replaces `grilling` with `principle-team-grill/SKILL.md` (baseline' "$K7/.agents/skills/mvp-mode/routes.md" \
+  && ok "fork as principle-team-grill: the Replaces operand names the skill's entry point" || no "fork as principle-team-grill: bare or missing operand (rc=$rc)"
+if "$PY" -c 'import yaml' 2>/dev/null; then
+  [ "$rc" -eq 0 ] && cat_chk "$K7" && ok "fork as principle-team-grill: --pointers-only passes" || no "fork as principle-team-grill: --pointers-only fails: $(grep -m3 FAIL "$WORK/cat.log")"
+  hs "$K7" --update; urc=$?
+  [ "$urc" -eq 0 ] && gone "$K7/.agents/skills/grilling" && cat_chk "$K7" \
+    && ok "fork as principle-team-grill: after update grilling stays absent and --pointers-only passes" || no "fork as principle-team-grill: update or catalog failed (rc=$urc): $(grep -m3 FAIL "$WORK/cat.log")"
+else
+  printf '  SKIP  no PyYAML for %s (principle-* fork catalog)\n' "$PY"
+fi
+
+# deadcmds <repo>: each hook command token naming a .sh/.py file of which no
+# trailing part resolves from the repo root or .claude/.codex (where
+# `cd .claude && ...` runs).
+deadcmds(){ python3 - "$1" <<'PY2'
+import json, os, re, sys
+t = sys.argv[1]
+for rel in (".claude/settings.json", ".codex/hooks.json"):
+    p = os.path.join(t, rel)
+    if not os.path.exists(p):
+        continue
+    for gs in json.load(open(p)).get("hooks", {}).values():
+        for g in gs:
+            for h in g["hooks"]:
+                for f in re.findall(r"[A-Za-z0-9._/-]+\.(?:sh|py)\b", h.get("command", "")):
+                    parts = [x for x in f.split("/") if x]   # `$top/.codex/hooks/x.sh`: some suffix resolves
+                    if not any(os.path.isfile(os.path.join(t, b, *parts[i:])) for i in range(len(parts)) for b in ("", ".claude", ".codex")):
+                        print(rel, f)
+PY2
+}
+
 printf '\n== --remove keeps the repo'"'"'s own settings, hooks they call and skills ==\n'
 K3="$WORK/remove"; mkfix "$K3"; mkdir -p "$K3/.claude"
 USER_MIRROR='bash .claude/hooks/bead-mirror-session.sh'
@@ -296,39 +330,60 @@ json.dump(d, open(p, "w"), indent=2)
 PY
 add_hook "$K3/.codex/hooks.json" PreToolUse ./my-own-check.sh   # an edited codex config is retained
 mkdir -p "$K3/.agents/skills/own-y"; printf -- '---\nname: own-y\ndescription: mine\n---\n' > "$K3/.agents/skills/own-y/SKILL.md"
-hs "$K3" --remove; rc=$?
+hs "$K3" --remove; rc=$?; rm_rc=$rc
+# removed: the remove run happened (exit 0, the stamp and an unedited hook gone).
+removed(){ [ "$rm_rc" -eq 0 ] && gone "$K3/.harness-manifest.txt" && gone "$K3/.claude/hooks/bd-prime.sh"; }
 [ "$rc" -eq 0 ] && [ "$(cmd_count "$SK" ./my-own-check.sh)" = 1 ] && grep -q '"mvp-plugin@mvp-harness": true' "$SK" \
   && [ "$(cmd_count "$SK" "$USER_MIRROR")" = 1 ] \
   && ok "remove: user hook, enabledPlugins and the user's mirror entry survive" || no "remove: user settings lost (rc=$rc)"
-[ -f "$K3/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$K3/.claude/hooks/bead-mirror.py" ] && [ -f "$K3/.codex/hooks/bead-mirror-session.sh" ] \
+removed && [ -f "$K3/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$K3/.claude/hooks/bead-mirror.py" ] && [ -f "$K3/.codex/hooks/bead-mirror-session.sh" ] \
   && ok "remove: both launchers and bead-mirror.py kept" || no "remove: a launcher or bead-mirror.py deleted"
 [ "$(cmd_count "$SK" "$C_GUARD")" = 0 ] && [ "$(cmd_count "$SK" "$C_PRIME")" = 0 ] && ! grep -q extraKnownMarketplaces "$SK" \
   && gone "$K3/.claude/hooks/bd-prime.sh" && gone "$K3/.agents/skills/grilling" \
   && ok "remove: installer entries, key and unedited files gone" || no "remove: installer entries or files left"
 [ "$(cmd_count "$SK" "$C_DANGER")" = 1 ] && grep -qF "KEPT PreToolUse $C_DANGER in .claude/settings.json" "$WORK/log" \
   && ok "remove: an installer entry the user edited is kept and reported" || no "remove: edited installer entry dropped or unreported"
-dead="$(python3 - "$K3" <<'PY'
-import json, os, re, sys
-t = sys.argv[1]
-for rel in (".claude/settings.json", ".codex/hooks.json"):
-    p = os.path.join(t, rel)
-    if not os.path.exists(p):
-        continue
-    for gs in json.load(open(p)).get("hooks", {}).values():
-        for g in gs:
-            for h in g["hooks"]:
-                c = h.get("command", "")
-                for f in re.findall(r"\.(?:claude|codex)/hooks/[A-Za-z0-9._-]+", c) + re.findall(r"\./[A-Za-z0-9._-]+\.sh", c):
-                    if not os.path.isfile(os.path.join(t, f)):
-                        print(rel, f)
-PY
-)"
-[ -f "$K3/.codex/hooks.json" ] && [ -z "$dead" ] && ok "remove: every remaining hook command in both configs names an existing file" \
+dead="$(deadcmds "$K3")"
+removed && [ -f "$K3/.codex/hooks.json" ] && [ -z "$dead" ] && ok "remove: every remaining hook command in both configs names an existing file" \
   || no "remove: dead hook commands: ${dead:-codex hooks.json missing}"
-[ -f "$K3/.agents/skills/own-y/SKILL.md" ] && [ -f "$K3/.claude/skills/own-y/SKILL.md" ] \
+removed && [ -f "$K3/.agents/skills/own-y/SKILL.md" ] && [ -f "$K3/.claude/skills/own-y/SKILL.md" ] \
   && ok "remove: the repo skill resolves in .agents/skills and the Claude view" || no "remove: repo skill or its view lost"
 gone "$K3/.harness-manifest.txt" && gone "$K3/.harness-wiring.txt" && [ -f "$K3/.repo-context/harness-settings.txt" ] \
   && ok "remove: stamp and wiring record dropped, overlay kept" || no "remove: records left or overlay lost"
+
+printf '\n== --remove: a hook reached by a cd, and a stamped skill declared repo-owned, both kept ==\n'
+K4="$WORK/remove2"; mkfix "$K4"; mkdir -p "$K4/.claude"
+ALT_MIRROR='cd .claude && bash hooks/bead-mirror-session.sh'
+printf '{}\n' > "$K4/.claude/settings.json"; add_hook "$K4/.claude/settings.json" SessionStart "$ALT_MIRROR"
+git -C "$K4" add -A; git -C "$K4" commit -qm settings
+hs "$K4"; printf 'repo-owned\tgrilling/\n' >> "$K4/.repo-context/harness-settings.txt"
+hs "$K4" --remove; rc=$?
+[ "$rc" -eq 0 ] && gone "$K4/.harness-manifest.txt" && [ "$(cmd_count "$K4/.claude/settings.json" "$ALT_MIRROR")" = 1 ] \
+  && [ -f "$K4/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$K4/.claude/hooks/bead-mirror.py" ] && [ -z "$(deadcmds "$K4")" ] \
+  && ok "remove: a retained 'cd .claude && bash hooks/...' entry keeps its launcher and bead-mirror.py" || no "remove: the alternate hook form lost its launcher or payload (rc=$rc): $(deadcmds "$K4")"
+[ "$rc" -eq 0 ] && gone "$K4/.harness-manifest.txt" && gone "$K4/.agents/skills/mvp-mode/SKILL.md" \
+  && [ -f "$K4/.agents/skills/grilling/SKILL.md" ] && [ -f "$K4/.claude/skills/grilling/SKILL.md" ] \
+  && ok "remove: a stamped, unedited skill declared repo-owned stays, in both views" || no "remove: the repo-owned grilling or its Claude view deleted (rc=$rc)"
+
+printf '\n== --remove refuses a wiring destination behind a directory link ==\n'
+K5="$WORK/remove3"; mkfix "$K5"; hs "$K5"
+mv "$K5/.agents/plugins" "$K5/ext-plugins"; ln -s ../ext-plugins "$K5/.agents/plugins"
+[ -f "$K5/ext-plugins/marketplace.json" ] || no "setup: no marketplace file to relocate"
+before="$(snapf "$K5")"; hs "$K5" --remove; rc=$?
+[ "$rc" -ne 0 ] && grep -q '.agents/plugins is a link' "$WORK/log" && [ -f "$K5/ext-plugins/marketplace.json" ] && [ "$(snapf "$K5")" = "$before" ] \
+  && ok "remove: refused, the linked-to marketplace file survives, tree unchanged" || no "remove followed the linked plugins folder (rc=$rc)"
+
+printf '\n== a quoted .gitmodules path is the workshop for update, fork and --remove ==\n'
+K6="$WORK/quoted"; mkfix "$K6"; hs "$K6"
+printf '[submodule "h"]\n\tpath = "mvp-harness" # a quoted value\n\turl = https://example.invalid/h.git\n' > "$K6/.gitmodules"
+[ "$(git config -f "$K6/.gitmodules" --get submodule.h.path)" = mvp-harness ] || no "setup: git does not read the quoted path"
+before="$(snapf "$K6")"
+for mode in "--update" "fork grilling as quoted-grill" "--remove"; do
+  # shellcheck disable=SC2086
+  hs "$K6" $mode; rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'workshop' "$WORK/log" && [ "$(snapf "$K6")" = "$before" ] \
+    && ok "quoted .gitmodules: $mode refused, nothing written" || no "quoted .gitmodules: $mode not refused (rc=$rc)"
+done
 
 printf '\n== update --all over three repos, one broken ==\n'
 A1="$WORK/all1"; A2="$WORK/all2"; A3="$WORK/all3"
