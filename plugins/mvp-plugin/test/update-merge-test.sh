@@ -382,6 +382,23 @@ hs "$K8" --remove; rc=$?
   && [ -f "$K8/aliases/.claude/hooks/bead-mirror-session.sh" ] && [ -z "$(deadcmds "$K8")" ] \
   && ok "remove: the aliased command still names an existing launcher" || no "remove: the aliased hook command now names a missing file (rc=$rc): $(deadcmds "$K8")"
 
+printf '\n== --remove: hooks reached through a variable, a cd or a quoted alias still run (checked by the shell) ==\n'
+K12="$WORK/remove-dyn"; mkfix "$K12"; mkdir -p "$K12/.claude" "$K12/aliases" "$K12/aliases (local)"
+ln -s ../.codex "$K12/aliases/.claude"; ln -s ../.codex "$K12/aliases (local)/.claude"
+L=.claude/hooks/bead-mirror-session.sh
+DYN=('hook_root=aliases; bash "$hook_root"/'"$L" "cd aliases && bash $L" "bash \"aliases (local)/$L\"")
+printf '{}\n' > "$K12/.claude/settings.json"
+for c in "${DYN[@]}"; do add_hook "$K12/.claude/settings.json" SessionStart "$c"; done
+git -C "$K12" add -A; git -C "$K12" commit -qm settings; hs "$K12"
+# reach <cmd>: run <cmd> in the repo with `bash` replaced by `test -f`: exit 0 when the file it runs exists.
+reach(){ (cd "$K12" && bash -c "${1//bash /test -f }"); }
+for c in "${DYN[@]}"; do reach "$c" || no "setup: '$c' does not reach a launcher after adopt"; done
+hs "$K12" --remove; rc=$?
+for c in "${DYN[@]}"; do
+  [ "$rc" -eq 0 ] && gone "$K12/.harness-manifest.txt" && [ "$(cmd_count "$K12/.claude/settings.json" "$c")" = 1 ] && reach "$c" \
+    && ok "remove: '$c' kept and still reaches its launcher" || no "remove: '$c' now runs a missing file (rc=$rc)"
+done
+
 printf '\n== --remove refuses a wiring destination behind a directory link ==\n'
 K5="$WORK/remove3"; mkfix "$K5"; hs "$K5"
 mv "$K5/.agents/plugins" "$K5/ext-plugins"; ln -s ../ext-plugins "$K5/.agents/plugins"

@@ -108,26 +108,28 @@ def repo_owned(settings: Path) -> list[str]:
 
 
 def mentions(text: str, managed: set[str]) -> set[str]:
-    """Managed hook files <text> names by file name. A mention tied to one
-    managed path from the repo root keeps only that file: `<path>`, `./<path>`,
-    or `<root>/<path>` where the root is a variable or command substitution
-    (`"$CLAUDE_PROJECT_DIR"/`, `$top/`, `$(git rev-parse ...)/`). Any other
-    spelling (`hooks/<name>` after a cd, `alias/.claude/...`, a bare `<name>`)
-    cannot be resolved statically, so it keeps every managed file of that name."""
+    """Managed hook files <text> names. A mention is tied to one managed path
+    only in a spelling whose root is known to be the repo: the template's own
+    `"$CLAUDE_PROJECT_DIR"/<path>`, `$(git rev-parse --show-toplevel)/<path>`,
+    `$top/<path>` after `top=$(... git rev-parse --show-toplevel ...)`, or a
+    plain `<path>`/`./<path>` with no `cd`/`pushd` before it (hooks run from the
+    project root). Any other spelling (a variable, a cd, an alias folder,
+    quoting) keeps every managed file of that name: keeping an extra file is
+    safe, deleting the one a retained command runs is not."""
     out = set()
     for base in {m.rsplit("/", 1)[-1] for m in managed}:
         same = {m for m in managed if m.rsplit("/", 1)[-1] == base}
         for hit in re.finditer(r"[A-Za-z0-9._/-]*(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])", text):
-            tok = hit.group(0).removeprefix("./")
-            before = text[:hit.start()]
-            exact = set()
-            for m in same:
-                if tok == m or (tok == "/" + m and re.search(
-                        r'(?:\$[A-Za-z_][A-Za-z0-9_]*"|\$\{[A-Za-z_][A-Za-z0-9_]*\}"?|\))$', before)):
-                    exact.add(m)
-                elif tok.endswith("/" + m) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tok[:-len(m) - 1]) \
-                        and before.endswith("$"):
-                    exact.add(m)
+            tok, before = hit.group(0), text[:hit.start()]
+            moved = re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", before)
+            exact = {m for m in same if (
+                (tok in (m, "./" + m) and not moved)
+                or (tok == "/" + m and re.search(
+                    r'(?:"\$CLAUDE_PROJECT_DIR"|\$\{CLAUDE_PROJECT_DIR\}"?|\$\(git rev-parse --show-toplevel\))$', before))
+                or (tok in ("CLAUDE_PROJECT_DIR/" + m) and before.endswith("$"))
+                or (tok == "top/" + m and before.endswith("$")
+                    and re.match(r"top=\$\((?:env(?: -u \w+)* )?git rev-parse --show-toplevel\b", text.lstrip())
+                    and len(re.findall(r"(?<![\w])top=", text)) == 1))}
             out |= exact or same
     return out
 
