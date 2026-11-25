@@ -108,29 +108,34 @@ def repo_owned(settings: Path) -> list[str]:
 
 
 def mentions(text: str, managed: set[str]) -> set[str]:
-    """Managed hook files <text> names. A mention is tied to one managed path
-    only in a spelling whose root is known to be the repo: the template's own
-    `"$CLAUDE_PROJECT_DIR"/<path>`, `$(git rev-parse --show-toplevel)/<path>`,
-    `$top/<path>` after `top=$(... git rev-parse --show-toplevel ...)`, or a
-    plain `<path>`/`./<path>` with no `cd`/`pushd` before it (hooks run from the
-    project root). Any other spelling (a variable, a cd, an alias folder,
-    quoting) keeps every managed file of that name: keeping an extra file is
-    safe, deleting the one a retained command runs is not."""
+    """Managed hook files <text> names, by file name: every managed file whose
+    name appears as a whole word. Which copy a shell command reaches (through a
+    cd, a variable, a wrapper, an alias folder or quoting) is not decided here;
+    keeping an extra file is safe, deleting the one a retained command runs is
+    not. The one exception is `template_owner`."""
     out = set()
     for base in {m.rsplit("/", 1)[-1] for m in managed}:
-        same = {m for m in managed if m.rsplit("/", 1)[-1] == base}
-        for hit in re.finditer(r"[A-Za-z0-9._/-]*(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])", text):
-            tok, before = hit.group(0), text[:hit.start()]
-            moved = re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", before)
-            exact = {m for m in same if (
-                (tok in (m, "./" + m) and not moved)
-                or (tok == "/" + m and re.search(
-                    r'(?:"\$CLAUDE_PROJECT_DIR"|\$\{CLAUDE_PROJECT_DIR\}"?|\$\(git rev-parse --show-toplevel\))$', before))
-                or (tok in ("CLAUDE_PROJECT_DIR/" + m) and before.endswith("$"))
-                or (tok == "top/" + m and before.endswith("$")
-                    and re.match(r"top=\$\((?:env(?: -u \w+)* )?git rev-parse --show-toplevel\b", text.lstrip())
-                    and len(re.findall(r"(?<![\w])top=", text)) == 1))}
-            out |= exact or same
+        if re.search(r"(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])", text):
+            out |= {m for m in managed if m.rsplit("/", 1)[-1] == base}
+    return out
+
+
+def template_owners(managed: set[str]) -> dict[str, str]:
+    """Each command of the plugin's own template configs, character for
+    character, mapped to the one managed hook file of its own side it names:
+    such a command is known to run that file. Empty when the template is not
+    beside this script (every retained command then keeps by file name)."""
+    out = {}
+    tpl = HERE.parent.parent / "template"
+    for rel, side in (("claude/settings.json", ".claude/hooks/"), ("codex/hooks.json", ".codex/hooks/")):
+        try:
+            doc = json.loads((tpl / rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for c in commands(doc):
+            own = {m for m in mentions(c, managed) if m.startswith(side)}
+            if len(own) == 1:
+                out[c] = own.pop()
     return out
 
 
@@ -311,7 +316,8 @@ def main(target: str) -> int:
     # Hooks a retained config still calls, and what those name in turn.
     managed = {dotted(r) for r in stamp if r.startswith(("claude/hooks/", "codex/hooks/"))}
     keep = set()
-    todo = [m for c in retained_cmds for m in mentions(c, managed)]
+    owners = template_owners(managed)
+    todo = [m for c in retained_cmds for m in ({owners[c]} if c in owners else mentions(c, managed))]
     while todo:
         m = todo.pop()
         if m in keep:
