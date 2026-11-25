@@ -249,17 +249,25 @@ hp_base_hash() {
 }
 
 # wiring_set <kind> <path-or-> <value>: record one row in .harness-wiring.txt,
-# replacing a row with the same kind and path. Writes go through a fresh temp
-# file beside it (never a fixed <file>.tmp a repo might own); the record is the
-# installer's own file, so it gets the ordinary 0644.
-wiring_write() {   # wiring_write: stdin -> .harness-wiring.txt, atomically
-  local tmp; tmp="$(mktemp "$WIRING.XXXXXX")" || return 1
-  if cat > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$WIRING"; then return 0; fi
-  rm -f "$tmp"; return 1
+# replacing a row with the same kind and path.
+# file_mode <file>: its permission bits, or for a new file 0666 less the umask.
+file_mode() {
+  if [ -e "$1" ]; then stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
+  else printf '%o' $(( 0666 & ~$(umask) )); fi
+}
+# publish_tmp <tmp> <dest>: give <tmp> the mode <dest> has (or a new file's), then
+# rename it over <dest> atomically; on failure remove <tmp>. Rewrites stage into a
+# fresh mktemp sibling (never a fixed <file>.tmp a repo might own) and publish
+# only after the producer succeeded, so a failed read never empties <dest>.
+publish_tmp() {
+  if chmod "$(file_mode "$2")" "$1" && mv -f "$1" "$2"; then return 0; fi
+  rm -f "$1"; return 1
 }
 wiring_set() {
-  { [ -f "$WIRING" ] && awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING"
-    printf '%s\t%s\t%s\n' "$1" "$2" "$3"; } | wiring_write
+  local tmp; tmp="$(mktemp "$WIRING.XXXXXX")" || return 1
+  if ( if [ -f "$WIRING" ]; then awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING" || exit 1; fi
+       printf '%s\t%s\t%s\n' "$1" "$2" "$3" ) > "$tmp"; then publish_tmp "$tmp" "$WIRING"; return; fi
+  rm -f "$tmp"; return 1
 }
 # wiring_has_settings <label>: the record has a settings-hook or settings-key row for it.
 wiring_has_settings() {
@@ -267,7 +275,9 @@ wiring_has_settings() {
 }
 wiring_drop() {
   [ -f "$WIRING" ] || return 0
-  awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING" | wiring_write
+  local tmp; tmp="$(mktemp "$WIRING.XXXXXX")" || return 1
+  if awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING" > "$tmp"; then publish_tmp "$tmp" "$WIRING"; return; fi
+  rm -f "$tmp"; return 1
 }
 
 # --- 1. Beads: init the store and point sync at this remote. -------------------
@@ -278,7 +288,9 @@ wiring_drop() {
 # and commit. (Verified bd 1.1.0 and 1.2.2; there is no flag to suppress the commit.)
 ensure_yaml_key() {
   local file="$1" key="$2" val="$3"
-  [ -f "$file" ] || return 0
+  [ -f "$file" ] || return 1
+  # A linked config belongs to whatever it points at: leave it to its owner.
+  if [ -L "$file" ]; then hp_warn "$file is a link; left as-is (set $key there yourself)"; return 1; fi
   # Escape backslash then double-quote so the YAML string stays valid, and pass the
   # value via the environment: awk's -v mangles backslashes and re-interprets @host,
   # ENVIRON does neither.
@@ -290,8 +302,7 @@ ensure_yaml_key() {
     { print }
     END { if (!found) print k": \"" v "\"" }
   ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
-  # Rewrite in place (cat >) so the file keeps its own mode; no fixed <file>.tmp.
-  cat "$tmp" > "$file"; rm -f "$tmp"
+  publish_tmp "$tmp" "$file"
 }
 if [ "$UPDATE" -eq 1 ] && [ ! -f "$TARGET/.beads/metadata.json" ]; then
   hp_warn "beads not initialised; update never runs bd init (it commits): review and commit this update's changes, then run /mvp-plugin:adopt to initialise beads"
@@ -342,7 +353,7 @@ elif command -v bd >/dev/null 2>&1; then
     ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
     url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
     if [ -n "$url" ] && [ -f "$TARGET/.beads/config.yaml" ]; then
-      ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; hp_ok "beads sync.remote -> git+$url"
+      if ensure_yaml_key "$TARGET/.beads/config.yaml" "sync.remote" "git+$url"; then hp_ok "beads sync.remote -> git+$url"; fi
     fi
   fi
 else

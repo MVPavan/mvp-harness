@@ -250,5 +250,21 @@ printf '{"limit": NaN}\n' > "$N/.claude/settings.json"; cb="$(sha256sum < "$N/.c
 chk "NaN: bytes kept, manual-merge warning" \
   '[ "$(sha256sum < "$N/.claude/settings.json")" = "$cb" ] && grep -q "\.claude/settings\.json: not a JSON object" "$WORK/log"'
 
+hdr "record and config writes: no empty record on a failed read, umask and links respected"
+# sol-U12-2: a wiring rewrite whose read fails must not publish an empty record.
+R="$WORK/wiring-ro"; mkfix "$R"; adopt "$R"; rb="$(cat "$R/.harness-wiring.txt")"
+rm "$R/.agents/plugins/marketplace.json"; chmod 000 "$R/.harness-wiring.txt"; adopt "$R"; chmod 644 "$R/.harness-wiring.txt"
+chk "an unreadable record is not replaced by an empty one" '[ -n "$rb" ] && [ "$(cat "$R/.harness-wiring.txt")" = "$rb" ]'
+U="$WORK/umask"; mkfix "$U"; ( umask 077; adopt "$U" )
+chk "a new record follows the umask (077 -> 600)" '[ "$(stat -c %a "$U/.harness-wiring.txt")" = 600 ]'
+# A linked .beads/config.yaml is left to whatever it points at (bd stubbed out).
+Y="$WORK/linked-yaml"; mkfix "$Y"; mkdir -p "$Y/.beads" "$WORK/bdstub"; : > "$Y/.beads/metadata.json"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bdstub/bd"; chmod +x "$WORK/bdstub/bd"
+printf 'shared: true\n' > "$WORK/shared-config.yaml"; ln -s ../../shared-config.yaml "$Y/.beads/config.yaml"
+git -C "$Y" add -A; git -C "$Y" commit -qm beads
+( PATH="$WORK/bdstub:$PATH"; adopt "$Y" ); rc=$?
+chk "a linked beads config is left as-is, with a warning and no sync.remote claim" \
+  '[ "$rc" -eq 0 ] && [ "$(cat "$WORK/shared-config.yaml")" = "shared: true" ] && [ -L "$Y/.beads/config.yaml" ] && grep -q "config.yaml is a link" "$WORK/log" && ! grep -q "beads sync.remote ->" "$WORK/log"'
+
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
