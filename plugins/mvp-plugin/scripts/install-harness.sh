@@ -10,16 +10,20 @@
 # repo-discoverable Codex marketplace file. The plugin itself carries only adopt,
 # update and doctor.
 #
-#   install-harness.sh [--list-stubs]
+#   install-harness.sh [--list-stubs | --update]
 #   --list-stubs   print the repo paths of the stubs the installer lays when they
 #                  are absent (one per line) and exit; writes nothing. The
 #                  publisher builds its install inventory from it.
+#   --update       the update skill's mode: never runs `bd init` (which commits),
+#                  so an update makes no commit. Adopt runs without it.
 #
 # Preflight runs before anything is written (no move, stub, link or bd init) and
 # refuses: the workshop (a repo holding the plugin's publish-manifest.txt or an
-# mvp-harness submodule); a skill name found in both a real .claude/skills and
-# .agents/skills, or in either and the incoming payload (move or rename one copy
-# first). Otherwise each legacy .claude/skills/<n> moves into .agents/skills and
+# mvp-harness submodule); a linked .claude or .agents, or a link at an incoming
+# or stamped skill path (.agents/skills/<n> or inside it; only the exact Claude
+# view links are allowed); a skill name, compared case-insensitively, found in
+# both a real .claude/skills and .agents/skills, or in either and the incoming
+# payload (move or rename one copy first). Otherwise each legacy .claude/skills/<n> moves into .agents/skills and
 # is listed `repo-owned` in .repo-context/harness-settings.txt.
 #
 # Repo files the installer never overwrites: .repo-context/* (with
@@ -33,10 +37,11 @@
 # section 1). The judgement half (filling the overlay) is adopt's
 # references/fill-overlay.md.
 set -euo pipefail
-LIST_STUBS=0
+LIST_STUBS=0; UPDATE=0
 for arg in "$@"; do
   case "$arg" in
     --list-stubs) LIST_STUBS=1 ;;
+    --update) UPDATE=1 ;;
     *) printf 'install-harness: unknown option %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -127,13 +132,20 @@ hp_retired() {
 stamped_skill() {
   [ -f "$STAMP" ] && awk -F'\t' -v p="agents/skills/$1/" 'index($1, p) == 1 {f=1; exit} END {exit !f}' "$STAMP"
 }
-# Payload skill names (tombstoned ones excluded: they will not be laid).
-PAYLOAD_NAMES=()
+# Payload skill names (tombstoned ones excluded: they will not be laid), keyed by
+# their lower-case form so a case-only difference still counts as a clash.
+declare -A PAYLOAD_LC=()
 for d in "$TPL/agents/skills"/*/; do
   n="${d%/}"; n="${n##*/}"
-  hp_retired "$n" || PAYLOAD_NAMES+=("$n")
+  hp_retired "$n" || PAYLOAD_LC["${n,,}"]="$n"
 done
-in_payload() { case " ${PAYLOAD_NAMES[*]} " in *" $1 "*) return 0 ;; esac; return 1; }
+# in_payload <name>: true (and prints the payload spelling) when <name> matches a
+# payload skill ignoring case.
+in_payload() { [ -n "${PAYLOAD_LC[${1,,}]+x}" ] && printf '%s' "${PAYLOAD_LC[${1,,}]}"; }
+# Skill names the stamp lists (files under agents/skills/<n>/), exact spelling.
+STAMP_NAMES=()
+[ -f "$STAMP" ] && mapfile -t STAMP_NAMES < <(awk -F'\t' 'index($1, "agents/skills/") == 1 {
+  n = substr($1, 15); i = index(n, "/"); if (i > 1) print substr(n, 1, i - 1) }' "$STAMP" | LC_ALL=C sort -u)
 
 CS="$TARGET/.claude/skills"; AS="$TARGET/$SKILLS_REL"
 LEGACY=()       # real entries of a real .claude/skills (not view links) to move
@@ -153,31 +165,64 @@ elif [ -d "$CS" ]; then
 elif [ -e "$CS" ]; then
   problems+=(".claude/skills exists and is not a directory")
 fi
+# A linked .claude or .codex would send every write under it (settings, hooks,
+# the view) into another tree.
+for d in .claude .codex; do
+  [ -L "$TARGET/$d" ] && problems+=("$d is a link to $(readlink "$TARGET/$d"); it must be a real directory")
+done
 if [ -L "$TARGET/.agents" ] || [ -L "$AS" ] || { [ -e "$AS" ] && [ ! -d "$AS" ]; }; then
   problems+=(".agents/skills must be a real directory (found a link or a file)")
 fi
-AGENTS_OWN=()   # pre-existing .agents/skills entries that are not the installer's
+AGENTS_ALL=()   # every pre-existing .agents/skills entry
+AGENTS_OWN=()   # those that are not the installer's
 if [ -d "$AS" ] && [ ! -L "$AS" ]; then
   for e in "$AS"/* "$AS"/.[!.]*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
-    n="${e##*/}"
+    n="${e##*/}"; AGENTS_ALL+=("$n")
     stamped_skill "$n" || AGENTS_OWN+=("$n")
   done
+  # Update writes into incoming skills and retires files of stamped ones: a link
+  # there, or anywhere inside, would redirect those writes and deletions.
+  declare -A seen_link=()
+  for n in "${!PAYLOAD_LC[@]}" ${STAMP_NAMES[@]+"${STAMP_NAMES[@]}"}; do
+    n="${PAYLOAD_LC[$n]:-$n}"
+    [ -n "${seen_link[$n]+x}" ] && continue; seen_link["$n"]=1
+    if [ -L "$AS/$n" ]; then
+      problems+=(".agents/skills/$n is a link to $(readlink "$AS/$n"); a harness skill path must be a real directory")
+    elif [ -d "$AS/$n" ]; then
+      l="$(find "$AS/$n" -type l -print -quit)"
+      [ -n "$l" ] && problems+=(".agents/skills/${l#"$AS"/} is a link; a harness skill must hold no links")
+    fi
+  done
 fi
+# Case-insensitive clashes; diagnostics keep the original spellings.
+declare -A AGENTS_LC=() LEGACY_LC=()
+for n in ${AGENTS_ALL[@]+"${AGENTS_ALL[@]}"}; do AGENTS_LC["${n,,}"]="$n"; done
 for n in ${LEGACY[@]+"${LEGACY[@]}"}; do
-  if [ -e "$AS/$n" ] || [ -L "$AS/$n" ]; then problems+=("$n is in both .claude/skills and .agents/skills")
-  elif in_payload "$n"; then problems+=("$n is in .claude/skills and in the incoming payload"); fi
+  if [ -n "${LEGACY_LC[${n,,}]+x}" ]; then
+    problems+=(".claude/skills holds $n and ${LEGACY_LC[${n,,}]}, which differ only in case")
+  fi
+  LEGACY_LC["${n,,}"]="$n"
+  if [ -n "${AGENTS_LC[${n,,}]+x}" ]; then
+    a="${AGENTS_LC[${n,,}]}"
+    if [ "$n" = "$a" ]; then problems+=("$n is in both .claude/skills and .agents/skills")
+    else problems+=(".claude/skills/$n and .agents/skills/$a name the same skill (they differ only in case)"); fi
+  elif p="$(in_payload "$n")"; then
+    problems+=(".claude/skills/$n clashes with $p in the incoming payload")
+  fi
 done
 for n in ${AGENTS_OWN[@]+"${AGENTS_OWN[@]}"}; do
-  in_payload "$n" && problems+=("$n is in .agents/skills (not installed by the harness) and in the incoming payload")
+  if p="$(in_payload "$n")"; then
+    problems+=(".agents/skills/$n (not installed by the harness) clashes with $p in the incoming payload")
+  fi
 done
 if [ "${#problems[@]}" -gt 0 ]; then
   {
-    printf 'harness FAIL: skill name clash; nothing was changed.\n'
+    printf 'harness FAIL: preflight refused (skill name clash or linked path); nothing was changed.\n'
     [ -d "$CS" ] && [ ! -L "$CS" ] && printf '  real .claude/skills: %s\n' "${LEGACY[*]:-(no real entries)}"
     [ -d "$AS" ] && [ ! -L "$AS" ] && printf '  real .agents/skills (not installed by the harness): %s\n' "${AGENTS_OWN[*]:-(none)}"
     printf '  - %s\n' "${problems[@]}"
-    printf 'Keep one copy of each clashing skill (rename your own, or delete a stale copy), then re-run.\n'
+    printf 'Keep one copy of each clashing skill (rename your own, or delete a stale copy), replace each named link with a real directory, then re-run.\n'
   } >&2
   exit 1
 fi
@@ -234,7 +279,9 @@ ensure_yaml_key() {
     END { if (!found) print k": \"" v "\"" }
   ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
-if command -v bd >/dev/null 2>&1; then
+if [ "$UPDATE" -eq 1 ] && [ ! -f "$TARGET/.beads/metadata.json" ]; then
+  hp_warn "beads not initialised; update never runs bd init (it commits): run /mvp-plugin:adopt to initialise beads"
+elif command -v bd >/dev/null 2>&1; then
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     hp_skip "beads already initialised (left as-is)"
   elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
@@ -291,6 +338,8 @@ fi
 if [ "${#LEGACY[@]}" -gt 0 ]; then
   hp_read_repo_owned "$SETTINGS" || hp_die "cannot read $SETTINGS_REL"
   mkdir -p "$AS"
+  # The reader accepts an unterminated last line; terminate it before appending.
+  [ -s "$SETTINGS" ] && [ -n "$(tail -c1 "$SETTINGS")" ] && printf '\n' >> "$SETTINGS"
   for n in "${LEGACY[@]}"; do
     mv "$CS/$n" "$AS/$n"; moved=$((moved+1)); hp_ok ".claude/skills/$n -> .agents/skills/$n (repo-owned)"
     if ! hp_is_repo_owned "$n"; then
@@ -380,10 +429,7 @@ GI_LINES=("$MARKER" "scratchpad/" "**/scratchpad/*" ".serena/" ".codebase-memory
 json_fp() { python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(sys.argv[1:],sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$@"; }
 GI_FP="$(json_fp "${GI_LINES[@]}")"
 if grep -qxF "$MARKER" "$GI" 2>/dev/null; then
-  hp_skip ".gitignore already has harness block"
-  # A block the installer wrote earlier (unchanged) is recorded too.
-  mapfile -t have < <(awk -v m="$MARKER" '$0==m{on=1} on&&$0==""{exit} on{print}' "$GI")
-  [ "${#have[@]}" -gt 0 ] && [ "$(json_fp "${have[@]}")" = "$GI_FP" ] && wiring_set gitignore-block - "$GI_FP"
+  hp_skip ".gitignore already has harness block"   # its wiring row, if any, was written when it was added
 else
   { printf '\n'; printf '%s\n' "${GI_LINES[@]}"; } >> "$GI"
   wiring_set gitignore-block - "$GI_FP"
@@ -408,9 +454,7 @@ mk_body() {
 JSON
 }
 if [ -e "$MK" ] || [ -L "$MK" ]; then
-  hp_skip "$MARKET exists (left as-is)"
-  # Recorded when it is still exactly what the installer writes.
-  [ "$(hp_hash "$MK")" = "$(mk_body | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)" ] && wiring_set created "$MARKET" "$(hp_hash "$MK")"
+  hp_skip "$MARKET exists (left as-is)"   # recorded only when the installer wrote it
 else
   mkdir -p "$(dirname "$MK")"
   mk_body > "$MK"
@@ -497,8 +541,8 @@ if [ "$LAYOUT" = dir ]; then
   fi
   if [ ! -L "$CS" ]; then
     mkdir -p "$TARGET/.claude"; ln -s "$DIR_LINK" "$CS"; hp_ok ".claude/skills -> $DIR_LINK"
+    wiring_set link .claude/skills "$DIR_LINK"
   fi
-  wiring_set link .claude/skills "$DIR_LINK"
 else
   if [ -L "$CS" ]; then rm -f "$CS"; wiring_drop link .claude/skills; fi
   mkdir -p "$CS"
@@ -509,8 +553,8 @@ else
   for e in "$AS"/*/; do
     [ -d "$e" ] || continue
     n="${e%/}"; n="${n##*/}"
-    [ -L "$CS/$n" ] || ln -s "$(view_link "$n")" "$CS/$n"
-    wiring_set link ".claude/skills/$n" "$(view_link "$n")"
+    [ -L "$CS/$n" ] && continue
+    ln -s "$(view_link "$n")" "$CS/$n"; wiring_set link ".claude/skills/$n" "$(view_link "$n")"
   done
 fi
 

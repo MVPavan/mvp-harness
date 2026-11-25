@@ -67,7 +67,7 @@ hdr "non-destructive update (three-way merge)"
 chk "payload manifest stamped in repo" '[ -f "$FIX/.harness-manifest.txt" ]'
 UPDCORE="$FIX/.agents/skills/grilling/SKILL.md"
 echo "LOCAL-EDIT-KEPT" >> "$UPDCORE"
-CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/update.log 2>&1
+CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/install-harness.sh" --update >$LOGS/update.log 2>&1
 chk "local edit to a core file survives re-adopt (update)" 'grep -q "LOCAL-EDIT-KEPT" "$UPDCORE"'
 chk "update kept the local edit (0 core updated)" 'grep -q "0 core updated" $LOGS/update.log'
 

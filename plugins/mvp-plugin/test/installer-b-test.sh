@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Adopt-path coverage for the model-B installer: the skills land in .agents/skills
 # with the Claude view of scripts/skill-layout.txt, the stubs of --list-stubs, the
-# wiring record, the legacy-layout moves, and the preflight refusals (workshop,
-# skill name clash). The update path is update-merge-test.sh. Standalone; no
+# wiring record (only what the installer created), the legacy-layout moves, the
+# settings append, and the preflight refusals (workshop, skill name clash ignoring
+# case, linked .claude). The update path is update-merge-test.sh. Standalone; no
 # Claude account; every fixture lives in one mktemp directory.
 #
 #   PLUGIN_DIR=mvp-harness/plugins/mvp-plugin bash <that>/test/installer-b-test.sh
@@ -23,7 +24,9 @@ mkfix(){  # mkfix <dir>: a git repo with one commit and an origin
   printf '# demo\n' > "$1/README.md"; git -C "$1" add README.md; git -C "$1" commit -qm init
 }
 adopt(){ CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$1" bash "$PC/scripts/install-harness.sh" >"$WORK/log" 2>&1; }
-snap(){ (cd "$1" && find . -path ./.git -prune -o -print | LC_ALL=C sort; git status --porcelain --ignored); }
+# snap <dir>: the tree, link targets and file bytes (outside .git), and git status.
+snap(){ (cd "$1" && find . -path ./.git -prune -o -printf '%p %y %l\n' | LC_ALL=C sort
+  find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; git status --porcelain --ignored); }
 # view_ok <fix> <skill>: the skill is visible through the Claude view the layout names.
 view_ok(){
   if [ "$LAYOUT" = per-skill ]; then [ "$(readlink "$1/.claude/skills/$2")" = "../../.agents/skills/$2" ]
@@ -109,6 +112,44 @@ chk "no move, no stub, no .beads, tree unchanged" '[ -f "$D/.claude/skills/grill
 C="$WORK/clash"; mkfix "$C"; mkdir -p "$C/.claude/skills/grilling"; printf 'x\n' > "$C/.claude/skills/grilling/SKILL.md"
 before="$(snap "$C")"; adopt "$C"; rc=$?
 chk "a legacy skill named like a payload skill is refused, tree unchanged" '[ "$rc" -ne 0 ] && [ "$(snap "$C")" = "$before" ]'
+
+hdr "case-only clashes are refused before any write"
+K="$WORK/case1"; mkfix "$K"; mkdir -p "$K/.claude/skills/Grilling"; printf -- '---\nname: grilling\n---\n' > "$K/.claude/skills/Grilling/SKILL.md"
+before="$(snap "$K")"; adopt "$K"; rc=$?
+chk "legacy Grilling vs payload grilling refused, both spellings named, tree unchanged" '[ "$rc" -ne 0 ] && grep -q "Grilling clashes with grilling" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+K="$WORK/case2"; mkfix "$K"; mkdir -p "$K/.claude/skills/OWN-X" "$K/.agents/skills/own-x"
+printf 'x\n' > "$K/.claude/skills/OWN-X/SKILL.md"; printf 'y\n' > "$K/.agents/skills/own-x/SKILL.md"
+before="$(snap "$K")"; adopt "$K"; rc=$?
+chk "legacy OWN-X vs .agents/skills/own-x refused, tree unchanged" '[ "$rc" -ne 0 ] && grep -q "OWN-X and .agents/skills/own-x" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+
+hdr "a linked .claude is refused before any write"
+K="$WORK/linked-claude"; mkfix "$K"; mkdir -p "$K/config/claude/skills/own-y"; printf 'y\n' > "$K/config/claude/skills/own-y/SKILL.md"
+ln -s config/claude "$K/.claude"
+before="$(snap "$K")"; adopt "$K"; rc=$?
+chk ".claude -> config/claude refused, tree and bytes unchanged" '[ "$rc" -ne 0 ] && grep -q "^  - .claude is a link" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+K="$WORK/linked-codex"; mkfix "$K"; mkdir -p "$K/config/codex"; ln -s config/codex "$K/.codex"
+before="$(snap "$K")"; adopt "$K"; rc=$?
+chk ".codex -> config/codex refused, tree and bytes unchanged" '[ "$rc" -ne 0 ] && grep -q "^  - .codex is a link" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+
+hdr "repo-owned is appended on its own line to a settings file without a final newline"
+K="$WORK/settings-nl"; mkfix "$K"; mkdir -p "$K/.repo-context" "$K/.claude/skills/own-x"; printf 'x\n' > "$K/.claude/skills/own-x/SKILL.md"
+printf 'upstream\thttps://example.invalid/upstream' > "$K/.repo-context/harness-settings.txt"
+adopt "$K"; rc=$?
+chk "exit 0" '[ "$rc" -eq 0 ]'
+chk "upstream line intact" '[ "$(awk -F"\t" "\$1==\"upstream\"{print \$2}" "$K/.repo-context/harness-settings.txt")" = https://example.invalid/upstream ]'
+chk "repo-owned own-x/ parses" '( . "$PC/scripts/lib/repo-owned.sh"; hp_read_repo_owned "$K/.repo-context/harness-settings.txt" && [ "${HP_REPO_OWNED[*]}" = own-x/ ] )'
+
+hdr "wiring that was already there is left unclaimed"
+K="$WORK/preexisting"; mkfix "$K"
+if [ "$LAYOUT" = per-skill ]; then mkdir -p "$K/.claude/skills"; ln -s ../../.agents/skills/grilling "$K/.claude/skills/grilling"; vrow=".claude/skills/grilling"
+else mkdir -p "$K/.claude"; ln -s ../.agents/skills "$K/.claude/skills"; vrow=".claude/skills"; fi
+mkdir -p "$K/.agents/plugins"; cp "$F/.agents/plugins/marketplace.json" "$K/.agents/plugins/marketplace.json"
+printf '\n# --- mvp-plugin (added by /mvp-plugin:adopt) ---\nscratchpad/\n**/scratchpad/*\n.serena/\n.codebase-memory/\n' > "$K/.gitignore"
+adopt "$K"; rc=$?
+chk "exit 0" '[ "$rc" -eq 0 ]'
+chk "pre-existing view link, marketplace file and gitignore block not recorded" '! grep -q -e "^link	$vrow	" -e "^created	.agents/plugins/marketplace.json	" -e "^gitignore-block	" "$K/.harness-wiring.txt" 2>/dev/null'
+adopt "$K"
+chk "still unclaimed after a re-run" '! grep -q -e "^link	$vrow	" -e "^created	" -e "^gitignore-block	" "$K/.harness-wiring.txt" 2>/dev/null'
 
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

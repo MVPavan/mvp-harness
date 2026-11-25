@@ -9,16 +9,17 @@ disable-model-invocation: true
 Refresh the repository from the plugin's current `template/`:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/install-harness.sh"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/install-harness.sh" --update
 ```
 
-(Codex: `<plugin-root>/scripts/install-harness.sh`.)
+(Codex: `<plugin-root>/scripts/install-harness.sh --update`.)
 
 This is the same deterministic installer `adopt` uses: identical files are
 skipped, shipped files you have not edited are updated in place (review with
 `git status` / `git diff`), locally edited files are kept (a changed upstream
 version lands beside them as `<file>.template-new`), the project overlay is
-never touched, and nothing is `git add`ed.
+never touched, and nothing is `git add`ed. `--update` never runs `bd init`, so
+update makes no commit; if beads is not initialised yet, run `adopt` instead.
 
 The shipped skills come with the template, so this updates them too. Get a newer
 template first by updating the plugin itself: Claude Code, the plugin manager's

@@ -2,8 +2,9 @@
 # Update-path coverage for /mvp-plugin:update (the three-way merge). Copies the
 # plugin to a scratch dir so the template can be mutated between adopt and update,
 # then exercises every merge branch, beads/SSH handling, the router bump beside a
-# repo's routes.md, tombstones, orphan retirement, path containment, and that
-# update commits nothing. Standalone; no Claude account.
+# repo's routes.md, tombstones, orphan retirement, path containment, the refusal
+# of a stamped skill relocated behind a link, and that update commits nothing (also
+# on a repo adopted without beads). Standalone; no Claude account.
 #
 #   PLUGIN_DIR=mvp-harness/plugins/mvp-plugin bash <that>/test/update-merge-test.sh
 set -u
@@ -21,7 +22,8 @@ ok(){ printf '  PASS  %s\n' "$1"; pass=$((pass+1)); }
 no(){ printf '  FAIL  %s\n' "$1"; fail=$((fail+1)); }
 regen(){ local T="$PC/template"; { printf '# m\n'; find "$T" -type f ! -name harness-manifest.txt | sort \
   | while IFS= read -r f; do printf '%s\t%s\n' "${f#"$T"/}" "$(sha256sum "$f"|cut -d' ' -f1)"; done; } > "$T/harness-manifest.txt"; }
-adopt(){ CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$FIX" bash "$PC/scripts/install-harness.sh" >"$WORK/log" 2>&1; }
+adopt(){ CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="${TGT:-$FIX}" bash "$PC/scripts/install-harness.sh" "$@" >"$WORK/log" 2>&1; }
+update(){ adopt --update; }   # what the update skill runs
 TS="$PC/template/agents/skills"; AS="$FIX/.agents/skills"
 
 printf '\n== adopt ==\n'; adopt
@@ -32,18 +34,33 @@ else
   printf '  SKIP  bd not present (H3)\n'
 fi
 commits="$(git -C "$FIX" rev-list --count HEAD)"
+snapf(){ (cd "$1" && find . -path ./.git -prune -o -printf '%p %y %l\n' | LC_ALL=C sort
+  find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
+
+printf '\n== a stamped skill relocated behind a link: update refuses, writes and deletes nothing ==\n'
+mkdir -p "$FIX/local-skills"; mv "$AS/grilling" "$FIX/local-skills/grilling"; ln -s ../../local-skills/grilling "$AS/grilling"
+echo "UPSTREAM-0" >> "$TS/grilling/SKILL.md"; regen
+before="$(snapf "$FIX")"; update; rc=$?
+[ "$rc" -ne 0 ] && grep -q '.agents/skills/grilling is a link' "$WORK/log" && [ "$(snapf "$FIX")" = "$before" ] \
+  && ok "upstream edit not written through the link (refused, tree unchanged)" || no "update wrote through the relocated skill link"
+mv "$TS/grilling" "$WORK/grilling.tpl"; regen
+before="$(snapf "$FIX")"; update; rc=$?
+[ "$rc" -ne 0 ] && [ -f "$FIX/local-skills/grilling/SKILL.md" ] && [ "$(snapf "$FIX")" = "$before" ] \
+  && ok "dropped skill not retired through the link (refused, tree unchanged)" || no "update retired files through the relocated skill link"
+mv "$WORK/grilling.tpl" "$TS/grilling"; regen
+rm "$AS/grilling"; mv "$FIX/local-skills/grilling" "$AS/grilling"; rmdir "$FIX/local-skills"
 
 R="$AS/grilling/SKILL.md"; TR="$TS/grilling/SKILL.md"
 printf '\n== three-way: untouched local + upstream change -> UPDATE ==\n'
-echo "UPSTREAM-1" >> "$TR"; regen; adopt
+echo "UPSTREAM-1" >> "$TR"; regen; update
 grep -q 'UPSTREAM-1' "$R" && ok "untouched shipped file updated" || no "untouched shipped file NOT updated"
 
 printf '\n== three-way: local edit + no upstream change -> KEEP ==\n'
-echo "LOCAL-1" >> "$R"; adopt
+echo "LOCAL-1" >> "$R"; update
 grep -q 'LOCAL-1' "$R" && ok "local edit kept" || no "local edit clobbered"
 
 printf '\n== three-way: local edit + upstream change -> CONFLICT (.template-new + report line) ==\n'
-echo "UPSTREAM-2" >> "$TR"; regen; adopt
+echo "UPSTREAM-2" >> "$TR"; regen; update
 grep -q 'LOCAL-1' "$R" && [ -f "$R.template-new" ] && grep -q 'UPSTREAM-2' "$R.template-new" \
   && ok "conflict: local kept + .template-new has upstream" || no "conflict handling wrong"
 grep -q 'agents/skills/grilling/SKILL.md (local edit kept; new version at' "$WORK/log" && grep -q '1 conflicts' "$WORK/log" \
@@ -51,52 +68,78 @@ grep -q 'agents/skills/grilling/SKILL.md (local edit kept; new version at' "$WOR
 rm -f "$R.template-new"
 
 printf '\n== S1: CLAUDE.md (was always-preserved) now three-way merges ==\n'
-echo "UPSTREAM-CLAUDE" >> "$PC/template/CLAUDE.md"; regen; adopt
+echo "UPSTREAM-CLAUDE" >> "$PC/template/CLAUDE.md"; regen; update
 grep -q 'UPSTREAM-CLAUDE' "$FIX/CLAUDE.md" && ok "untouched CLAUDE.md received upstream update" || no "CLAUDE.md still not updated (S1)"
-echo "LOCAL-CLAUDE" >> "$FIX/CLAUDE.md"; echo "UPSTREAM-CLAUDE2" >> "$PC/template/CLAUDE.md"; regen; adopt
+echo "LOCAL-CLAUDE" >> "$FIX/CLAUDE.md"; echo "UPSTREAM-CLAUDE2" >> "$PC/template/CLAUDE.md"; regen; update
 grep -q 'LOCAL-CLAUDE' "$FIX/CLAUDE.md" && [ -f "$FIX/CLAUDE.md.template-new" ] \
   && ok "edited CLAUDE.md kept + .template-new offered" || no "edited CLAUDE.md mishandled"
 rm -f "$FIX/CLAUDE.md.template-new"
 
 printf '\n== overlay stays user-owned (never touched) ==\n'
-echo "MY-BRIEF" >> "$FIX/.repo-context/brief.md"; adopt
+echo "MY-BRIEF" >> "$FIX/.repo-context/brief.md"; update
 grep -q 'MY-BRIEF' "$FIX/.repo-context/brief.md" && ok "overlay preserved" || no "overlay clobbered"
 
 printf '\n== router bump beside a routes.md line ==\n'
 RT="$AS/mvp-mode/routes.md"
 printf -- '- Replaces `grilling` with `my-grill` (baseline %s)\n' "$(printf x | sha256sum | cut -d' ' -f1)" >> "$RT"
 rt_before="$(sha256sum < "$RT")"
-echo "ROUTER-BUMP" >> "$TS/mvp-mode/SKILL.md"; regen; adopt
+echo "ROUTER-BUMP" >> "$TS/mvp-mode/SKILL.md"; regen; update
 grep -q 'ROUTER-BUMP' "$AS/mvp-mode/SKILL.md" && ok "router updated" || no "router not updated"
 [ "$(sha256sum < "$RT")" = "$rt_before" ] && ok "routes.md unchanged" || no "routes.md changed"
 [ -z "$(find "$FIX" -name '*.template-new' -not -path '*/.git/*')" ] && ok "zero .template-new" || no ".template-new left by the router bump"
 
 printf '\n== tombstone: a withdrawn skill stays absent after update ==\n'
 rm -rf "$AS/teach"; printf '# withdrawn units\nteach\n' > "$FIX/.harness-retired.txt"
-echo "UPSTREAM-TEACH" >> "$TS/teach/SKILL.md"; regen; adopt
+echo "UPSTREAM-TEACH" >> "$TS/teach/SKILL.md"; regen; update
 [ ! -e "$AS/teach" ] && ok "tombstoned skill not laid again" || no "tombstoned skill resurrected"
 [ ! -e "$FIX/.claude/skills/teach" ] && ok "tombstoned skill absent from the Claude view" || no "tombstoned skill in the Claude view"
 grep -qx teach "$FIX/.harness-retired.txt" && ok ".harness-retired.txt untouched" || no ".harness-retired.txt changed"
+printf 'prototype\n' >> "$FIX/.harness-retired.txt"; rm -rf "$TS/prototype"; regen; update
+[ -f "$AS/prototype/SKILL.md" ] && ok "a tombstoned skill kept on disk survives its removal from the payload" || no "tombstoned skill retired"
 
 printf '\n== orphan retire (unmodified removed) + safety (modified kept) ==\n'
-rm -rf "$TS/unslop"; regen; adopt
+rm -rf "$TS/unslop"; regen; update
 [ ! -e "$AS/unslop" ] && ok "unmodified removed skill retired (folder gone)" || no "orphan not retired"
 G="$AS/wake/SKILL.md"; echo "LOCAL-G" >> "$G"
-rm -rf "$TS/wake"; regen; adopt
+rm -rf "$TS/wake"; regen; update
 [ -f "$G" ] && grep -q 'LOCAL-G' "$G" && ok "modified removed file kept" || no "modified orphan destroyed"
 grep -q 'agents/skills/wake/SKILL.md (removed from harness but locally modified' "$WORK/log" && ok "kept orphan reported" || no "kept orphan not reported"
 
 printf '\n== N4: path-traversal manifest entry refused ==\n'
 echo SECRET > "$WORK/VICTIM.txt"
 printf '../VICTIM.txt\t%s\n' "$(sha256sum "$WORK/VICTIM.txt"|cut -d' ' -f1)" >> "$FIX/.harness-manifest.txt"
-adopt
+update
 [ -f "$WORK/VICTIM.txt" ] && ok "traversal blocked (VICTIM survives)" || no "traversal deleted VICTIM"
 
-printf '\n== idempotency ==\n'; adopt
+printf '\n== idempotency ==\n'; update
 grep -q '0 new, 0 core updated' "$WORK/log" && ok "idempotent re-run" || no "not idempotent"
 
 printf '\n== update commits nothing ==\n'
 [ "$(git -C "$FIX" rev-list --count HEAD)" -eq "$commits" ] && ok "git rev-list --count HEAD unchanged by update" || no "update made a commit"
+
+printf '\n== update on a repo adopted without beads runs no bd init and makes no commit ==\n'
+if command -v bd >/dev/null 2>&1; then
+  # A PATH without bd: each PATH directory that holds bd is replaced by a shim
+  # directory linking its other entries.
+  nobd=""; i=0; IFS=: read -r -a pdirs <<< "$PATH"
+  for d in "${pdirs[@]}"; do
+    if [ -n "$d" ] && [ -x "$d/bd" ]; then
+      i=$((i+1)); sh="$WORK/shim$i"; mkdir -p "$sh"
+      for e in "$d"/* "$d"/.[!.]*; do [ -e "$e" ] && [ "${e##*/}" != bd ] && ln -s "$e" "$sh/${e##*/}"; done
+      d="$sh"
+    fi
+    nobd="${nobd:+$nobd:}$d"
+  done
+  NB="$WORK/nobeads"; mkdir -p "$NB"; git -C "$NB" init -q; git -C "$NB" config user.email t@t; git -C "$NB" config user.name t
+  printf '# demo\n' > "$NB/README.md"; git -C "$NB" add README.md; git -C "$NB" commit -qm init
+  PATH="$nobd" TGT="$NB" adopt
+  git -C "$NB" add -A >/dev/null 2>&1; git -C "$NB" commit -qm adopted
+  head_before="$(git -C "$NB" rev-parse HEAD)"; TGT="$NB" update; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(git -C "$NB" rev-parse HEAD)" = "$head_before" ] && [ ! -e "$NB/.beads/metadata.json" ] \
+    && ok "update with bd visible: exit 0, HEAD unchanged, no bd init" || no "update ran bd init or made a commit"
+else
+  printf '  SKIP  bd not present (update without beads)\n'
+fi
 
 printf '\n==== update-merge: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
