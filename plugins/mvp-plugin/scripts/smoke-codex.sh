@@ -55,7 +55,9 @@ roots = {}
 for line in sections.get("Skill roots", []):
     if r := root_row.match(line):
         roots[r.group(1)] = r.group(2).rstrip("/")
-entry = re.compile(r"^- ([^:\s]+): .* \(file: ([^()\s]+)\)$")
+# `- <name>: <description> (file: <path>)`; <name> may hold colons
+# (`mvp-plugin:adopt`), so it ends at the first `: `.
+entry = re.compile(r"^- (\S+?): .* \(file: ([^()\s]+)\)$")
 ours = re.compile(r"(^|/)mvp-plugin/(.+/)?skills/([a-z0-9-]+)/SKILL\.md$")
 got = set()
 for line in sections["Available skills"]:

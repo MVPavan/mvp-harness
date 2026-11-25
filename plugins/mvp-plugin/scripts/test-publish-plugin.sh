@@ -298,6 +298,41 @@ check "publish exits 0" rc_is 0
 check "the untracked file stays out of the payload" absent "$PL/mvp-mode/u10-local-only.txt"
 check "the ignored file stays out of the payload" absent "$PL/mvp-mode/__pycache__"
 check "the template manifest does not list the untracked file" lacks "$P/template/harness-manifest.txt" "u10-local-only"
+# sol-U10-2 F1: a tracked skill directory replaced by a link to an untracked copy.
+C="$T/linked-parent"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+mv "$C/ws/.agents/skills/demo" "$C/ws/local-demo"
+printf 'edited outside the skill tree\n' >> "$C/ws/local-demo/SKILL.md"
+ln -s ../../local-demo "$C/ws/.agents/skills/demo"
+B="$(snap "$P")"
+echo "-- a payload skill directory linked to an untracked copy (--allow-dirty)"
+for mode in --check ""; do
+  run "$C" --allow-dirty $mode
+  check "publish ${mode:-(real)} fails" rc_fail
+  check "it names the linked directory ${mode:-(real)}" has "$OUT" "demo is a symlink"
+  check "it writes nothing ${mode:-(real)}" test "$(snap "$P")" = "$B"
+done
+# A tracked link companion and a tracked tab-named file: the builder refuses both,
+# so the dry run does too, before any write.
+for bad in link tab; do
+  C="$T/bad-$bad"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+  case $bad in
+    link) ln -s run.py "$C/ws/.agents/skills/demo/scripts/alias.py"; want="not a regular file" ;;
+    tab)  printf 'x\n' > "$C/ws/.agents/skills/demo/a"$'\t'"b.md"; want="newline or tab" ;;
+  esac
+  commit_ws "$C" "$bad"; B="$(snap "$P")"
+  run "$C" --check
+  echo "-- a tracked payload $bad"
+  check "--check fails ($bad)" rc_fail
+  check "it says why ($bad)" has "$OUT" "$want"
+  check "it writes nothing ($bad)" test "$(snap "$P")" = "$B"
+done
+# A tracked companion deleted from the working tree is still omitted under --allow-dirty.
+C="$T/deleted"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+rm "$C/ws/.agents/skills/demo/scripts/run.py"
+run "$C" --allow-dirty
+echo "-- a tracked payload file deleted from the working tree (--allow-dirty)"
+check "publish exits 0" rc_is 0
+check "the deleted file stays out of the payload" absent "$P/template/agents/skills/demo/scripts/run.py"
 
 # --- Case 8d (sol-U10 F3): every payload skill directory has its SKILL.md. ------
 C="$T/noentry"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
@@ -320,6 +355,22 @@ for plant in '.agents/skills/../inventory' '.codex/README.md'; do
   check "publish fails ($plant)" rc_fail
   check "the staged pointer check names it ($plant)" has "$OUT" "dead path $plant"
 done
+# sol-U10-2 F3: the migrate skill's foreign-repo examples are its own allowance.
+C="$T/inv-scoped"; make_ws "$C/ws"
+printf 'Read `.codex/agents` in this repository before starting.\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" scoped
+run "$C"
+echo "-- an ordinary skill names the migrate skill's foreign-repo path"
+check "publish fails" rc_fail
+check "the pointer check names it in demo" has "$OUT" "dead path .codex/agents at"
+check "the migrate skill's own .codex/skills/ example still resolves" lacks "$OUT" "dead path .codex/skills/"
+# sol-U10-2 F4: a `./`-prefixed pointer is the same path.
+C="$T/inv-dot"; make_ws "$C/ws"
+printf 'See `./.codex/README.md` and `./.codex/config.toml`.\n' >> "$C/ws/.agents/skills/mvp-mode/SKILL.md"; commit_ws "$C" dot
+run "$C"
+echo "-- a shipped file names ./.codex/README.md"
+check "publish fails" rc_fail
+check "the pointer check names it as .codex/README.md" has "$OUT" "dead path .codex/README.md"
+check "the existing ./.codex/config.toml resolves" lacks "$OUT" "dead path .codex/config.toml"
 
 # --- Case 9: Git: ignored newline names, a wholly ignored tree, no Git. --------
 C="$T/newline"; make_ws "$C/ws"
@@ -380,6 +431,16 @@ rm "$C/mkt/plugins/mvp-plugin/skills/adopt/agents/openai.yaml"
 bash "$SMOKE" --parse-only "$C/none.json" "$C/mkt" > "$C/out" 2>&1; RC=$?
 check "--parse-only: zero matches with a missing adopt sidecar fails" rc_fail
 check "--parse-only: it names the skill without a policy" has "$OUT" "adopt"
+# sol-U10-2 F2: a plugin-namespaced row (`mvp-plugin:adopt`) is classified too.
+pi "$C/adopt-ns.json" "imagegen=r0/imagegen/SKILL.md mvp-plugin:adopt=r1/adopt/SKILL.md"
+sed -i 's#- `r0` = `/h/.codex/skills`#&\\n- `r1` = `/h/.codex/plugins/cache/mvp-harness/mvp-plugin/0.3.0/skills`#' "$C/adopt-ns.json"
+bash "$SMOKE" --parse-only "$C/adopt-ns.json" "$M" > "$C/out" 2>&1; RC=$?
+check "--parse-only: a namespaced mvp-plugin:adopt row (slash-only) fails" rc_fail
+check "--parse-only: it names the namespaced slash-only skill" has "$OUT" "slash-only skill(s) implicitly listed: adopt"
+mkdir -p "$C/mkt-true/plugins/mvp-plugin"; cp -r "$M/plugins/mvp-plugin/skills" "$C/mkt-true/plugins/mvp-plugin/"
+sed -i -E 's/^(\s*allow_implicit_invocation:\s*)false\s*$/\1true/' "$C/mkt-true/plugins/mvp-plugin/skills/adopt/agents/openai.yaml"
+bash "$SMOKE" --parse-only "$C/adopt-ns.json" "$C/mkt-true" > "$C/out" 2>&1; RC=$?
+check "--parse-only: the namespaced adopt row passes when adopt is implicit" rc_is 0
 printf 'not json\n' > "$C/junk.json"
 bash "$SMOKE" --parse-only "$C/junk.json" "$M" > "$C/out" 2>&1; RC=$?
 check "--parse-only: an unrecognizable prompt result fails" rc_fail

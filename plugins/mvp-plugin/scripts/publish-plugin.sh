@@ -197,13 +197,23 @@ PAYLOAD="$STAGE/payload"   # the staged payload, mirrored into $DEST
 # Git's NUL-delimited list decides what ships: an untracked or ignored file
 # inside a skill never does. A tracked file ships its working-tree bytes (the
 # gate above refused a change unless --allow-dirty); one deleted in the working
-# tree is left out.
+# tree is left out. What the builder refuses in the payload is refused here,
+# before rsync or the catalog reads it, so --check and the publish agree: a path
+# read through a linked directory below $SRC_REL, a selected entry that is not a
+# regular file, a name with a newline or tab.
 git -C "$REPO" ls-files -z -- "$SRC_REL" > "$STAGE/tracked" || die "cannot list the tracked files under $SRC_REL"
 : > "$STAGE/files"
 while IFS= read -r -d '' p; do
   rel="${p#"$SRC_REL"/}"
   hp_is_repo_owned "$rel" && continue
+  d="${rel%/*}"; c="$rel"
+  while [ "$d" != "$c" ] && [ -n "$d" ]; do
+    [ ! -L "$REPO/$SRC_REL/$d" ] || die "$SRC_REL/$d is a symlink; a selected file ($p) would be read through it"
+    c="$d"; d="${d%/*}"
+  done
   [ -e "$REPO/$p" ] || [ -L "$REPO/$p" ] || continue
+  [ -f "$REPO/$p" ] && [ ! -L "$REPO/$p" ] || die "payload entry $p is not a regular file"
+  case "$rel" in *$'\n'*|*$'\t'*) die "payload name contains a newline or tab: $(printf '%q' "$p")" ;; esac
   printf '%s\0' "$rel" >> "$STAGE/files"
 done < "$STAGE/tracked"
 [ -s "$STAGE/files" ] || die "no tracked file under $SRC_REL to ship: track the skill tree in the source harness, or fix the manifest's 'source' line"
