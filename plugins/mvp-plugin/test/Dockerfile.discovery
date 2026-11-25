@@ -1,0 +1,25 @@
+# Discovery lab image: the Claude Code CLI and the Codex CLI at pinned versions,
+# used by discovery-run.sh to see which Claude view of `.agents/skills` each CLI
+# loads. No credentials, home or config are baked in or mounted: the runner passes
+# CLAUDE_CODE_OAUTH_TOKEN and CODEX_API_KEY with `docker run -e NAME` at run time.
+#   bash plugins/mvp-plugin/test/discovery-run.sh --dry-run   # builds this image
+FROM node:22-bookworm
+
+ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CODEX_VERSION=0.172.0
+
+# node:22-bookworm already carries git and python3; the runner needs both.
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" >/dev/null 2>&1 \
+ && claude --version | grep -qF "${CLAUDE_CODE_VERSION}" \
+ && codex --version | grep -qF "${CODEX_VERSION}"
+
+RUN useradd -m probe
+COPY discovery-run.sh /opt/discovery/discovery-run.sh
+# discovery-run.sh --inside refuses to run without this marker.
+RUN echo mvp-plugin-discovery-container > /opt/discovery/container-marker
+
+USER probe
+ENV HOME=/home/probe \
+    DISABLE_AUTOUPDATER=1
+WORKDIR /home/probe
+ENTRYPOINT ["bash", "/opt/discovery/discovery-run.sh", "--inside"]

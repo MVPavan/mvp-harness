@@ -5,3 +5,6 @@
 
 # Stray local logs (the test suite writes to /tmp, not here)
 *.log
+
+# Discovery lab per-run results (test/discovery-run.sh)
+test/.discovery-results/
