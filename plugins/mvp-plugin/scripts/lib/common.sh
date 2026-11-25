@@ -80,13 +80,21 @@ hp_agents_layout_refusal() {
 
 # Content hash (sha256) of a file, for the three-way update merge. Prints an empty
 # string for a missing file. Portable across the sha256sum / shasum front-ends.
+# The contents go through stdin: in filename mode GNU sha256sum prefixes the digest
+# with a backslash when the name holds one.
 hp_hash() {
   [ -f "$1" ] || return 0
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum < "$1" | cut -d' ' -f1
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 < "$1" | cut -d' ' -f1
   fi
+}
+
+# True when $1 is a sha256 digest as hp_hash prints it: exactly 64 lowercase hex.
+hp_is_digest() {
+  case "$1" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#1}" -eq 64 ]
 }
 
 # --- Skill availability per tool ---------------------------------------------

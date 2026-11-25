@@ -140,11 +140,17 @@ repo and bump the submodule pointer.
 
 `build-template.sh` alone rebuilds the residue. It finds the source harness by a real
 `.agents/skills` directory next to `.codex`, ships only Git-tracked `.claude`/`.codex`
-files (plus `CLAUDE.md` and `AGENTS.md`, with the workshop-only lines genericised),
-refuses uncommitted changes to its tracked inputs unless `--allow-dirty`, and fails
-unless `template/harness-manifest.txt` lists exactly the template's files with matching
-hashes ([`scripts/test-build-template.sh`](scripts/test-build-template.sh) runs it on a
-fixture of the source's tracked files). `check-sync.sh` reports drift between
+files (plus the tracked `CLAUDE.md` and `AGENTS.md`, minus the blocks marked
+`<!-- workshop-only -->` … `<!-- /workshop-only -->`, whose count it checks), and
+refuses a selected file under a symlinked directory. It refuses uncommitted changes to
+its tracked inputs, or an assume-unchanged / skip-worktree index flag on one, unless
+`--allow-dirty`. The skill payload under `template/agents/skills` comes only from the
+publisher's `--payload-list` (one `agents/skills/<path>` TAB `<sha256>` line per file,
+checked file by file); without that option an existing `template/agents/skills` is
+refused, never adopted. It fails unless `template/harness-manifest.txt` is a regular file
+listing exactly the template's files with matching hashes
+([`scripts/test-build-template.sh`](scripts/test-build-template.sh) runs it on a fixture
+of the source's tracked files). `check-sync.sh` reports drift between
 the two residue trees (intentional divergences in
 [`scripts/sync-manifest.txt`](scripts/sync-manifest.txt); accepted state in
 `scripts/sync-baseline.txt`).

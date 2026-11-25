@@ -18,7 +18,7 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 no() { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 chk() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
-sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1; else shasum -a 256 < "$1" | cut -d' ' -f1; fi; }
 G() { git -C "$FX" -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }
 
 # --- Fixture: the source's tracked inputs, committed, plus this plugin (tracked and new files).
@@ -59,21 +59,22 @@ while IFS="$(printf '\t')" read -r p h; do
   if [ ! -f "$TPL/$p" ] || [ "$(sha "$TPL/$p")" != "$h" ]; then bad=$((bad+1)); printf '      bad entry: %s\n' "$p"; fi
 done < "${M:-/dev/null}" 2>/dev/null
 chk "every manifest entry ($n) exists with a matching sha256" '[ "$n" -gt 0 ] && [ "$bad" -eq 0 ]'
+chk "every manifest digest is 64 lowercase hex" '[ -z "$(grep -v "^#" "$M" 2>/dev/null | cut -f2 | grep -vE "^[0-9a-f]{64}$")" ]'
 grep -v '^#' "$M" 2>/dev/null | cut -f1 | sort > "$TMP/mset"
 (cd "$TPL" 2>/dev/null && find . -type f ! -path ./harness-manifest.txt | sed 's|^\./||' | sort) > "$TMP/tset"
 chk "manifest path set equals the template's file set" 'cmp -s "$TMP/mset" "$TMP/tset"'
 
 # Expected residue, from the fixture's tracked list: every tracked .claude/.codex file
 # minus the excluded areas, dot-less, plus the two root instruction files.
-G ls-files -- .claude .codex | grep -vE '^\.(claude|codex)/(skills|project|commands|docs|scripts|README\.md|settings\.local\.json|hooks/harness-)' \
+G ls-files -z -- .claude .codex | tr '\0' '\n' | grep -vE '^\.(claude|codex)/(skills|project|commands|docs|scripts|README\.md|settings\.local\.json|hooks/harness-)' \
   | sed 's|^\.||' | { cat; printf 'AGENTS.md\nCLAUDE.md\n'; } | sort > "$TMP/want"
 chk "template file set is exactly the tracked residue ($(wc -l < "$TMP/want" | tr -d ' ') files)" 'cmp -s "$TMP/want" "$TMP/tset"'
 cmp -s "$TMP/want" "$TMP/tset" || diff "$TMP/want" "$TMP/tset" | sed 's/^/      /' | head -10
 chk "claude/agents/*.md ships as residue" '[ "$(find "$TPL/claude/agents" -name "*.md" 2>/dev/null | wc -l)" -gt 0 ]'
 chk "no .agents/settings.json, beads/, claude/rules/, claude/skills in template" \
   '[ ! -e "$TPL/agents/settings.json" ] && [ ! -e "$TPL/beads" ] && [ ! -e "$TPL/claude/rules" ] && [ ! -e "$TPL/claude/skills" ]'
-chk "AGENTS.md workshop-only lines genericized" \
-  '! grep -qE "workflow_interpreter|wf:attention|reference_tools|harness-settings|strict subset" "$TPL/AGENTS.md" 2>/dev/null && grep -q "read-only" "$TPL/AGENTS.md"'
+chk "AGENTS.md workshop-only blocks stripped, generic text kept, no marker left" \
+  '! grep -qE "workflow_interpreter|wf:attention|reference_tools|harness-settings|strict subset|workshop-only" "$TPL/AGENTS.md" 2>/dev/null && grep -q "^  Submodules, if any, are read-only" "$TPL/AGENTS.md"'
 
 # --- 2. Dirty tracked input: refused before anything is written; accepted with --allow-dirty.
 before="$(sha "$M" 2>/dev/null)"
@@ -84,6 +85,83 @@ chk "refusal wrote nothing" '[ "$(sha "$M" 2>/dev/null)" = "$before" ]'
 run_build --allow-dirty; rc=$?
 chk "dirty fixture accepted with --allow-dirty" '[ "$rc" -eq 0 ] && grep -q "^# dirty" "$TPL/codex/config.toml"'
 G checkout -q -- .codex/config.toml
+
+# --- F1. Source integrity: guides tracked, no change-hiding index flags, no symlink ancestors.
+run_build >/dev/null; before="$(sha "$M" 2>/dev/null)"
+G rm -q --cached AGENTS.md && G commit -qm untrack-guide
+run_build; rc=$?
+chk "untracked AGENTS.md refused" '[ "$rc" -ne 0 ] && grep -q "AGENTS.md" "$TMP/out" && [ "$(sha "$M" 2>/dev/null)" = "$before" ]'
+G add AGENTS.md && G commit -qm retrack-guide
+for flag in assume-unchanged skip-worktree; do
+  before="$(sha "$M" 2>/dev/null)"
+  G update-index "--$flag" .codex/config.toml
+  printf '# hidden local edit\n' >> "$FX/.codex/config.toml"
+  run_build; rc=$?
+  chk "$flag tracked input refused" '[ "$rc" -ne 0 ] && grep -q "index flag" "$TMP/out" && [ "$(sha "$M" 2>/dev/null)" = "$before" ]'
+  if [ "$flag" = assume-unchanged ]; then
+    run_build --allow-dirty; rc=$?
+    chk "assume-unchanged input accepted with --allow-dirty" '[ "$rc" -eq 0 ] && grep -q "^# hidden local edit" "$TPL/codex/config.toml"'
+  fi
+  G update-index "--no-$flag" .codex/config.toml; G checkout -q -- .codex/config.toml
+done
+mv "$FX/.claude/hooks" "$TMP/hooks-away" && ln -s "$TMP/hooks-away" "$FX/.claude/hooks"
+run_build --allow-dirty; rc=$?
+chk "symlinked ancestor of a selected file refused, even with --allow-dirty" '[ "$rc" -ne 0 ] && grep -q "symlink" "$TMP/out"'
+rm -f -- "$FX/.claude/hooks" && mv "$TMP/hooks-away" "$FX/.claude/hooks"
+chk "fixture clean again after F1" '[ -z "$(G status --porcelain)" ]'
+
+# --- F2. The skill payload comes from an explicit list, never from the destination.
+run_build >/dev/null; before="$(sha "$M" 2>/dev/null)"
+SK="$TPL/agents/skills"; mkdir -p "$SK/local-only/__pycache__" "$SK/demo"
+printf 'x' > "$SK/local-only/__pycache__/probe.pyc"
+run_build; rc=$?
+chk "stale template/agents/skills refused without --payload-list" '[ "$rc" -ne 0 ] && grep -q "payload-list" "$TMP/out" && [ "$(sha "$M" 2>/dev/null)" = "$before" ]'
+printf 'demo\n' > "$SK/demo/SKILL.md"
+PL="$TMP/payload.list"; printf 'agents/skills/demo/SKILL.md\t%s\n' "$(sha "$SK/demo/SKILL.md")" > "$PL"
+run_build --payload-list "$PL"; rc=$?
+chk "file not in the payload list refused" '[ "$rc" -ne 0 ] && grep -q "probe.pyc" "$TMP/out"'
+rm -r -- "$SK/local-only"
+run_build --payload-list "$PL"; rc=$?
+chk "listed payload accepted and in the manifest" '[ "$rc" -eq 0 ] && grep -q "^agents/skills/demo/SKILL.md	" "$M"'
+printf 'changed\n' > "$SK/demo/SKILL.md"
+run_build --payload-list "$PL"; rc=$?
+chk "payload file whose hash differs from the list refused" '[ "$rc" -ne 0 ]'
+rm -r -- "$TPL/agents"
+
+# --- F3. A directory where the manifest goes fails the build; nothing is moved into it.
+rm -f -- "$M"; mkdir "$M"
+run_build; rc=$?
+chk "directory at harness-manifest.txt fails the build, left empty" '[ "$rc" -ne 0 ] && [ -d "$M" ] && [ -z "$(ls -A "$M")" ]'
+rm -r -- "$M"
+
+# --- F4. Names with backslashes: raw staged names, digests of contents, 64 hex.
+printf 'a\n' > "$FX/.claude/hooks/ok\file.md"; printf 'b\n' > "$FX/.claude/hooks/ok\#123.md"
+G add -- '.claude/hooks/ok\file.md' '.claude/hooks/ok\#123.md' && G commit -qm backslash
+run_build; rc=$?
+chk "build with backslash-named tracked files exits 0" '[ "$rc" -eq 0 ]'
+[ "$rc" -eq 0 ] || sed 's/^/      | /' "$TMP/out" | tail -8
+chk "backslash names listed raw with their content digests" \
+  'grep -qxF "claude/hooks/ok\file.md	$(sha "$FX/.claude/hooks/ok\file.md")" "$M" && grep -qxF "claude/hooks/ok\#123.md	$(sha "$FX/.claude/hooks/ok\#123.md")" "$M"'
+chk "every digest still 64 lowercase hex" '[ -z "$(grep -v "^#" "$M" 2>/dev/null | cut -f2 | grep -vE "^[0-9a-f]{64}$")" ]'
+G rm -q -- '.claude/hooks/ok\file.md' '.claude/hooks/ok\#123.md' && G commit -qm unbackslash
+
+# --- F5. Workshop-only blocks: stripped by marker, whatever they say; markers counted.
+cp "$FX/AGENTS.md" "$TMP/AGENTS.orig"
+perl -0pi -e 's{^- This repo also holds the first-party .*?by hand\.\n}{- The interpreter in this checkout runs its Python gate locally. It owns a tracker\n  label that must stay under its control.\n}ms' "$FX/AGENTS.md"
+G commit -qam reword
+run_build; rc=$?
+chk "reworded workshop-only block stripped" '[ "$rc" -eq 0 ] && ! grep -q "interpreter in this checkout" "$TPL/AGENTS.md"'
+cp "$TMP/AGENTS.orig" "$FX/AGENTS.md"
+perl -0pi -e 's{^<!-- /workshop-only -->\n}{}m' "$FX/AGENTS.md"
+G commit -qam drop-close-marker
+run_build; rc=$?
+chk "missing closing marker fails the build" '[ "$rc" -ne 0 ] && grep -q "marker" "$TMP/out"'
+cp "$TMP/AGENTS.orig" "$FX/AGENTS.md"
+perl -0pi -e 's{^<!-- workshop-only -->\n- The plugin.*?<!-- /workshop-only -->\n}{}ms' "$FX/AGENTS.md"
+G commit -qam drop-block
+run_build; rc=$?
+chk "wrong workshop-only block count fails the build" '[ "$rc" -ne 0 ] && grep -q "marker" "$TMP/out"'
+cp "$TMP/AGENTS.orig" "$FX/AGENTS.md"; G commit -qam restore-guide
 
 # --- 3. The manifest writer refuses a template whose file set differs from the expected list.
 MT="$TMP/mt"; mkdir -p "$MT/tpl/a"; printf 'x' > "$MT/tpl/a/f"; printf 'a/f\n' > "$MT/want"
