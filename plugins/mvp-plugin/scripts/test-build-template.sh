@@ -123,6 +123,10 @@ chk "file not in the payload list refused" '[ "$rc" -ne 0 ] && grep -q "probe.py
 rm -r -- "$SK/local-only"
 run_build --payload-list "$PL"; rc=$?
 chk "listed payload accepted and in the manifest" '[ "$rc" -eq 0 ] && grep -q "^agents/skills/demo/SKILL.md	" "$M"'
+ln -- "$SK/demo/SKILL.md" "$TMP/demo-alias"
+run_build --payload-list "$PL"; rc=$?
+chk "a payload file with another hard link refused" '[ "$rc" -ne 0 ] && grep -q "hard links" "$TMP/out"'
+rm -f -- "$TMP/demo-alias"
 chk "the manifest keeps the listed payload digest" '[ "$(grep "^agents/skills/demo/SKILL.md	" "$M" | cut -f2)" = "$(cut -f2 "$PL")" ]'
 printf 'see /data/codes/coding-ritual/x\n' > "$SK/demo/SKILL.md"
 printf 'agents/skills/demo/SKILL.md\t%s\n' "$(sha "$SK/demo/SKILL.md")" > "$PL"; before_demo="$(sha "$SK/demo/SKILL.md")"
@@ -154,7 +158,7 @@ G rm -q -- '.claude/hooks/ok\file.md' '.claude/hooks/ok\#123.md' && G commit -qm
 NL=$'.claude/docs/a\nS decoy.md'; mkdir -p "$FX/.claude/docs"; printf 'n\n' > "$FX/$NL"
 G add -- "$NL" && G commit -qm newline-name
 run_build; rc=$?
-chk "a newline in a tracked name is not read as an index flag" '[ "$rc" -eq 0 ] || ! grep -q "index flag" "$TMP/out"'
+chk "a newline in a tracked name is not read as an index flag" '[ "$rc" -eq 0 ] && [ ! -e "$TPL/claude/docs" ]'
 G rm -q -- "$NL" && G commit -qm unnewline
 
 # --- F5. Workshop-only blocks: stripped by marker, whatever they say; markers counted.

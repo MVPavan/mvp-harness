@@ -176,7 +176,9 @@ if os.path.lexists(root):
                 if os.path.islink(full):
                     errs.append(f"not a regular file: {rel}")
                 elif n in files:
-                    if os.path.isfile(full):
+                    if os.path.isfile(full) and os.stat(full).st_nlink > 1:
+                        errs.append(f"payload file has other hard links (a write elsewhere would change it): {rel}")
+                    elif os.path.isfile(full):
                         have.add(rel)
                     else:
                         errs.append(f"not a regular file: {rel}")
