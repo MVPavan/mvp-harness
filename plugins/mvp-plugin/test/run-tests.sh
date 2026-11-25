@@ -113,8 +113,14 @@ if command -v bd >/dev/null 2>&1; then
   chk "it says to commit first and re-run adopt" 'grep -q "uncommitted changes it would sweep in" $LOGS/install7.log'
   git -C "$FIX4" add -A >/dev/null 2>&1; git -C "$FIX4" commit -qm harness
   CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install8.log 2>&1
+  chk "update's warning says to commit before adopt" 'grep -q "review and commit this update" $LOGS/install6.log'
   chk "after committing, adopt initialises beads in a .beads-only commit" '[ -f "$FIX4/.beads/metadata.json" ] && ! git -C "$FIX4" show --name-only --format= HEAD | grep -vE "^\.beads/|^\.gitignore$" | grep -q .'
   rm -rf "$FIX4"
+  # sol-U11-3: a non-Git target is not a clean tree; bd init must not create a repo.
+  FIX5="$(mktemp -d)"; printf 'keep\n' > "$FIX5/.gitignore"
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX5" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install9.log 2>&1
+  chk "adopt in a non-Git directory creates no repository and no beads" '[ ! -e "$FIX5/.git" ] && [ ! -e "$FIX5/.beads/metadata.json" ] && grep -q "not a Git work tree" $LOGS/install9.log'
+  rm -rf "$FIX5"
 else
   printf '  SKIP  bd not present\n'
 fi

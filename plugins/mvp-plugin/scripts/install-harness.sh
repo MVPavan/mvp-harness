@@ -280,14 +280,21 @@ ensure_yaml_key() {
   ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
 if [ "$UPDATE" -eq 1 ] && [ ! -f "$TARGET/.beads/metadata.json" ]; then
-  hp_warn "beads not initialised; update never runs bd init (it commits): run /mvp-plugin:adopt to initialise beads"
+  hp_warn "beads not initialised; update never runs bd init (it commits): review and commit this update's changes, then run /mvp-plugin:adopt to initialise beads"
 elif command -v bd >/dev/null 2>&1; then
   # bd init commits, and would sweep any change already in the tree (an earlier
   # install, the repo's own work) into that commit unreviewed: it runs only on a
   # clean tree.
-  pending="$(git -C "$TARGET" status --porcelain --untracked-files=all 2>/dev/null | head -n 1 || true)"
+  # A failed status (not a Git work tree) is not a clean tree.
+  if pending="$(git -C "$TARGET" status --porcelain --untracked-files=all 2>/dev/null)"; then
+    pending="${pending%%$'\n'*}"; in_git=1
+  else
+    pending=""; in_git=0
+  fi
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     hp_skip "beads already initialised (left as-is)"
+  elif [ "$in_git" -eq 0 ]; then
+    hp_warn "beads not initialised: $TARGET is not a Git work tree (bd init would create one and commit): run git init, commit, then re-run /mvp-plugin:adopt"
   elif [ -n "$pending" ]; then
     hp_warn "beads not initialised: bd init commits, and the working tree has uncommitted changes it would sweep in (e.g. ${pending:3}). Review and commit them, then re-run /mvp-plugin:adopt"
   elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
