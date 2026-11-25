@@ -67,8 +67,9 @@ while [ $# -gt 0 ]; do
 done
 
 # --- Locate the source harness (same rule as build-template.sh, plus the view). --
-# A source has a real .agents/skills directory and .codex (build-template.sh's rule).
-is_source() { [ -d "$1/.agents/skills" ] && [ ! -L "$1/.agents/skills" ] && [ -d "$1/.codex" ]; }
+# A source has a real .agents/skills directory (no linked .agents above it) and
+# .codex (build-template.sh's rule).
+is_source() { [ -d "$1/.agents/skills" ] && [ ! -L "$1/.agents" ] && [ ! -L "$1/.agents/skills" ] && [ -d "$1/.codex" ]; }
 [ -f "$LAYOUT_FILE" ] || die "missing $LAYOUT_FILE (the Claude view layout)"
 LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$LAYOUT_FILE" | head -n1 | tr -d '[:space:]')"
 case "$LAYOUT" in dir|per-skill) ;; *) die "$LAYOUT_FILE names no layout (want dir or per-skill, got '$LAYOUT')" ;; esac

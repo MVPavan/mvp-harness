@@ -311,6 +311,18 @@ for mode in --check ""; do
   check "it names the linked directory ${mode:-(real)}" has "$OUT" "demo is a symlink"
   check "it writes nothing ${mode:-(real)}" test "$(snap "$P")" = "$B"
 done
+# sol-U10-3 note: the whole .agents linked to an untracked copy.
+C="$T/linked-agents"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+mv "$C/ws/.agents" "$C/ws/local-agents"
+printf 'edited outside the skill tree\n' >> "$C/ws/local-agents/skills/demo/SKILL.md"
+ln -s local-agents "$C/ws/.agents"
+B="$(snap "$P")"
+echo "-- a linked .agents above the payload (--allow-dirty)"
+for mode in --check ""; do
+  run "$C" --allow-dirty $mode
+  check "publish ${mode:-(real)} fails" rc_fail
+  check "it writes nothing ${mode:-(real)}" test "$(snap "$P")" = "$B"
+done
 # A tracked link companion and a tracked tab-named file: the builder refuses both,
 # so the dry run does too, before any write.
 for bad in link tab; do
