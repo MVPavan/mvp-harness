@@ -361,6 +361,8 @@ def main(argv: list[str]) -> int:
             new = m.group(1) if m else new
         if not NAME.fullmatch(new):
             raise Refuse(f"{new}: a new name is lower-case letters, digits and hyphens")
+        if kind == "skill" and new in ("playbooks", "principles"):
+            raise Refuse(f"{new}: the name of a router folder; a forked skill needs another name")
         if new == old:
             raise Refuse("the new name equals the old one")
         stamp = stamp_entries(STAMP)

@@ -108,16 +108,26 @@ def repo_owned(settings: Path) -> list[str]:
 
 
 def mentions(text: str, managed: set[str]) -> set[str]:
-    """Managed hook files <text> names by file name. A mention spelled
-    `.claude/hooks/<name>` or `.codex/hooks/<name>` keeps that file; any other
-    spelling (`hooks/<name>` after a cd, a bare `<name>`) cannot be resolved
-    statically, so it keeps every managed file of that name."""
+    """Managed hook files <text> names by file name. A mention tied to one
+    managed path from the repo root keeps only that file: `<path>`, `./<path>`,
+    or `<root>/<path>` where the root is a variable or command substitution
+    (`"$CLAUDE_PROJECT_DIR"/`, `$top/`, `$(git rev-parse ...)/`). Any other
+    spelling (`hooks/<name>` after a cd, `alias/.claude/...`, a bare `<name>`)
+    cannot be resolved statically, so it keeps every managed file of that name."""
     out = set()
     for base in {m.rsplit("/", 1)[-1] for m in managed}:
         same = {m for m in managed if m.rsplit("/", 1)[-1] == base}
         for hit in re.finditer(r"[A-Za-z0-9._/-]*(?<![A-Za-z0-9._-])" + re.escape(base) + r"(?![A-Za-z0-9._-])", text):
-            tok = hit.group(0)
-            exact = {m for m in same if tok == m or tok.endswith("/" + m)}
+            tok = hit.group(0).removeprefix("./")
+            before = text[:hit.start()]
+            exact = set()
+            for m in same:
+                if tok == m or (tok == "/" + m and re.search(
+                        r'(?:\$[A-Za-z_][A-Za-z0-9_]*"|\$\{[A-Za-z_][A-Za-z0-9_]*\}"?|\))$', before)):
+                    exact.add(m)
+                elif tok.endswith("/" + m) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tok[:-len(m) - 1]) \
+                        and before.endswith("$"):
+                    exact.add(m)
             out |= exact or same
     return out
 

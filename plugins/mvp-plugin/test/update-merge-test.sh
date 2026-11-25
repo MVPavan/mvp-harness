@@ -291,9 +291,9 @@ else
   printf '  SKIP  no PyYAML for %s (principle-* fork catalog)\n' "$PY"
 fi
 
-# deadcmds <repo>: each hook command token naming a .sh/.py file of which no
-# trailing part resolves from the repo root or .claude/.codex (where
-# `cd .claude && ...` runs).
+# deadcmds <repo>: each hook command token naming a .sh/.py file that does not
+# resolve as written: from the repo root (a `"$VAR"/`, `$top/` or `$(...)/`
+# root prefix dropped), or from .claude/.codex where `cd .claude && ...` runs.
 deadcmds(){ python3 - "$1" <<'PY2'
 import json, os, re, sys
 t = sys.argv[1]
@@ -304,9 +304,15 @@ for rel in (".claude/settings.json", ".codex/hooks.json"):
     for gs in json.load(open(p)).get("hooks", {}).values():
         for g in gs:
             for h in g["hooks"]:
-                for f in re.findall(r"[A-Za-z0-9._/-]+\.(?:sh|py)\b", h.get("command", "")):
-                    parts = [x for x in f.split("/") if x]   # `$top/.codex/hooks/x.sh`: some suffix resolves
-                    if not any(os.path.isfile(os.path.join(t, b, *parts[i:])) for i in range(len(parts)) for b in ("", ".claude", ".codex")):
+                c = h.get("command", "")
+                for hit in re.finditer(r"[A-Za-z0-9._/-]+\.(?:sh|py)\b", c):
+                    f, pre = hit.group(0), c[:hit.start()]
+                    if pre.endswith("$"):           # `$top/.codex/...`: the variable is the root
+                        f = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*/", "", f)
+                    elif f.startswith("/") and re.search(r'(?:\$[A-Za-z_]\w*"|\$\{[A-Za-z_]\w*\}"?|\))$', pre):
+                        f = f[1:]                   # `"$CLAUDE_PROJECT_DIR"/...`, `$(git ...)/...`
+                    f = f.removeprefix("./")
+                    if not any(os.path.isfile(os.path.join(t, b, f)) for b in ("", ".claude", ".codex")):
                         print(rel, f)
 PY2
 }
@@ -365,6 +371,17 @@ hs "$K4" --remove; rc=$?
   && [ -f "$K4/.agents/skills/grilling/SKILL.md" ] && [ -f "$K4/.claude/skills/grilling/SKILL.md" ] \
   && ok "remove: a stamped, unedited skill declared repo-owned stays, in both views" || no "remove: the repo-owned grilling or its Claude view deleted (rc=$rc)"
 
+printf '\n== --remove: a hook named through an in-repo alias keeps every launcher of that name ==\n'
+K8="$WORK/remove-alias"; mkfix "$K8"; mkdir -p "$K8/.claude" "$K8/aliases"; ln -s ../.codex "$K8/aliases/.claude"
+ALIAS_MIRROR='bash aliases/.claude/hooks/bead-mirror-session.sh'
+printf '{}\n' > "$K8/.claude/settings.json"; add_hook "$K8/.claude/settings.json" SessionStart "$ALIAS_MIRROR"
+git -C "$K8" add -A; git -C "$K8" commit -qm settings
+hs "$K8"; [ -f "$K8/aliases/.claude/hooks/bead-mirror-session.sh" ] || no "setup: the alias does not reach the Codex launcher"
+hs "$K8" --remove; rc=$?
+[ "$rc" -eq 0 ] && gone "$K8/.harness-manifest.txt" && [ "$(cmd_count "$K8/.claude/settings.json" "$ALIAS_MIRROR")" = 1 ] \
+  && [ -f "$K8/aliases/.claude/hooks/bead-mirror-session.sh" ] && [ -z "$(deadcmds "$K8")" ] \
+  && ok "remove: the aliased command still names an existing launcher" || no "remove: the aliased hook command now names a missing file (rc=$rc): $(deadcmds "$K8")"
+
 printf '\n== --remove refuses a wiring destination behind a directory link ==\n'
 K5="$WORK/remove3"; mkfix "$K5"; hs "$K5"
 mv "$K5/.agents/plugins" "$K5/ext-plugins"; ln -s ../ext-plugins "$K5/.agents/plugins"
@@ -383,6 +400,33 @@ for mode in "--update" "fork grilling as quoted-grill" "--remove"; do
   hs "$K6" $mode; rc=$?
   [ "$rc" -ne 0 ] && grep -q 'workshop' "$WORK/log" && [ "$(snapf "$K6")" = "$before" ] \
     && ok "quoted .gitmodules: $mode refused, nothing written" || no "quoted .gitmodules: $mode not refused (rc=$rc)"
+done
+
+printf '\n== the workshop check reads every .gitmodules value whole ==\n'
+K9="$WORK/early"; mkfix "$K9"; hs "$K9"
+{ printf '[submodule "h"]\n\tpath = mvp-harness\n'
+  for i in $(seq 1 15000); do printf '[submodule "s%s"]\n\tpath = sub/s%s\n' "$i" "$i"; done; } > "$K9/.gitmodules"
+before="$(snapf "$K9")"
+for mode in "--update" "fork grilling as early-grill" "--remove"; do
+  # shellcheck disable=SC2086
+  hs "$K9" $mode; rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'workshop' "$WORK/log" && [ "$(snapf "$K9")" = "$before" ] \
+    && ok "first of 15000 submodules is mvp-harness: $mode refused, nothing written" || no "early-match .gitmodules: $mode not refused (rc=$rc)"
+done
+K10="$WORK/spaces"; mkfix "$K10"; hs "$K10"
+printf '[submodule "h"]\n\tpath = "mvp-harness backup"\n' > "$K10/.gitmodules"
+hs "$K10" --update; rc=$?
+[ "$rc" -eq 0 ] && ok "a submodule path 'mvp-harness backup' is not the workshop" || no "a path with a space read as the workshop (rc=$rc)"
+printf '[submodule "mvp harness"]\n\tpath = "mvp-harness"\n' > "$K10/.gitmodules"
+hs "$K10" --update; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'workshop' "$WORK/log" && ok "submodule name with a space, path mvp-harness: the workshop" || no "the spaced name hid the workshop path (rc=$rc)"
+
+printf '\n== fork refuses the router folder names playbooks and principles ==\n'
+K11="$WORK/fork-reserved"; mkfix "$K11"; hs "$K11"; before="$(snapf "$K11")"
+for nm in playbooks principles; do
+  hs "$K11" fork grilling as "$nm"; rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'router folder' "$WORK/log" && [ "$(snapf "$K11")" = "$before" ] \
+    && ok "fork grilling as $nm: refused, nothing written" || no "fork grilling as $nm not refused (rc=$rc)"
 done
 
 printf '\n== update --all over three repos, one broken ==\n'

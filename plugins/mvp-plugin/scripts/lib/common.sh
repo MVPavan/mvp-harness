@@ -50,9 +50,14 @@ hp_is_workshop() {
   [ -f "$1/mvp-harness/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
   [ -f "$1/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
   [ -e "$1/mvp-harness/.git" ] && return 0
-  [ -f "$1/.gitmodules" ] && git config -f "$1/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
-    | awk '{print $2}' | grep -qx 'mvp-harness' && return 0
-  return 1
+  [ -f "$1/.gitmodules" ] || return 1
+  # NUL-delimited records ("key\nvalue"), read to the end (no early exit, so no
+  # SIGPIPE under pipefail), each whole value compared (spaces kept).
+  local rec found=1
+  while IFS= read -r -d '' rec; do
+    case "$rec" in *$'\n'*) [ "${rec#*$'\n'}" = mvp-harness ] && found=0 ;; esac
+  done < <(git config -z -f "$1/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null)
+  return "$found"
 }
 
 # The payload is stored dot-less (agents/… claude/… codex/…) so the source
