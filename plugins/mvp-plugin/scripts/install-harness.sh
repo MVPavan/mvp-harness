@@ -349,7 +349,11 @@ elif command -v bd >/dev/null 2>&1; then
   fi
   # Configure only a store that lives at the target, never a parent's or the
   # main checkout's.
-  if [ -z "$linked" ] && [ -f "$TARGET/.beads/metadata.json" ]; then
+  # A linked .beads/config.yaml belongs to whatever it points at: bd config
+  # would write through it, so neither bd nor the installer touches it.
+  if [ -z "$linked" ] && [ -f "$TARGET/.beads/metadata.json" ] && [ -L "$TARGET/.beads/config.yaml" ]; then
+    hp_warn ".beads/config.yaml is a link; beads config left as-is (set export.auto and sync.remote there yourself)"
+  elif [ -z "$linked" ] && [ -f "$TARGET/.beads/metadata.json" ]; then
     ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
     url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
     if [ -n "$url" ] && [ -f "$TARGET/.beads/config.yaml" ]; then

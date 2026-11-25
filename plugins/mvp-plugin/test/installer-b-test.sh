@@ -259,7 +259,8 @@ U="$WORK/umask"; mkfix "$U"; ( umask 077; adopt "$U" )
 chk "a new record follows the umask (077 -> 600)" '[ "$(stat -c %a "$U/.harness-wiring.txt")" = 600 ]'
 # A linked .beads/config.yaml is left to whatever it points at (bd stubbed out).
 Y="$WORK/linked-yaml"; mkfix "$Y"; mkdir -p "$Y/.beads" "$WORK/bdstub"; : > "$Y/.beads/metadata.json"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bdstub/bd"; chmod +x "$WORK/bdstub/bd"
+# The stub writes through the link the way bd config set does, so the test sees it.
+printf '#!/bin/sh\n[ "$1 $2" = "config set" ] && printf "%%s: %%s\\n" "$3" "$4" >> .beads/config.yaml\nexit 0\n' > "$WORK/bdstub/bd"; chmod +x "$WORK/bdstub/bd"
 printf 'shared: true\n' > "$WORK/shared-config.yaml"; ln -s ../../shared-config.yaml "$Y/.beads/config.yaml"
 git -C "$Y" add -A; git -C "$Y" commit -qm beads
 ( PATH="$WORK/bdstub:$PATH"; adopt "$Y" ); rc=$?
