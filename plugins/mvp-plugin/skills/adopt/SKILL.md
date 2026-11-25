@@ -58,7 +58,9 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
      marketplace) and recommends the marketplace in `.claude/settings.json`
      (`extraKnownMarketplaces`) so teammates are prompted to install. The links,
      the marketplace file and the `.gitignore` block it creates are recorded in
-     `.harness-wiring.txt`.
+     `.harness-wiring.txt`, as is each hook entry and key it adds to either
+     tool's settings file (`settings-hook`, `settings-key` rows). A recorded
+     entry the repo later removes stays removed: reruns do not add it back.
 
    It is idempotent and never `git add`s (only `bd init`'s own commit, above).
 

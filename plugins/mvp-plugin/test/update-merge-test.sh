@@ -154,6 +154,22 @@ sb="$(sha256sum "$SJ")"; wb="$(cat "$FIX/.harness-wiring.txt")"; update
 [ "$(sha256sum "$SJ")" = "$sb" ] && [ "$(cat "$FIX/.harness-wiring.txt")" = "$wb" ] \
   && ok "re-run adds nothing" || no "re-run changed settings.json or the wiring record"
 
+printf '\n== settings merge: a recorded harness hook or key the repo removed stays removed ==\n'
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.pop("extraKnownMarketplaces",None); json.dump(d,open(p,"w"),indent=2)' "$SJ"
+update; KROW=".claude/settings.json extraKnownMarketplaces.mvp-harness"
+srows .claude/settings.json | grep -qxF "$KROW" || no "setup: marketplace key not added and recorded"
+drop_hooks "$SJ" autopilot-branch-guard
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.pop("extraKnownMarketplaces",None); json.dump(d,open(p,"w"),indent=2)' "$SJ"
+cp "$CT" "$WORK/settings.json.tpl"; CNEW='bash "$(git rev-parse --show-toplevel)/.claude/hooks/new-claude-hook.sh"'
+add_hook "$CT" SessionStart "$CNEW"; regen; wb="$(srows .claude/settings.json)"; update; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cmd_count "$SJ" "$C_GUARD")" = 0 ] && ! grep -q extraKnownMarketplaces "$SJ" \
+  && ok "removed guard hook and marketplace key not added back" || no "a removed harness hook or key came back (rc=$rc)"
+srows .claude/settings.json | grep -qxF ".claude/settings.json PreToolUse $C_GUARD" && srows .claude/settings.json | grep -qxF "$KROW" \
+  && ok "their wiring rows remain" || no "wiring rows for removed entries dropped"
+[ "$(cmd_count "$SJ" "$CNEW")" = 1 ] && [ "$(srows .claude/settings.json)" = "$(printf '%s\n' "$wb" ".claude/settings.json SessionStart $CNEW" | LC_ALL=C sort)" ] \
+  && ok "a template hook new in this payload is still added and recorded" || no "new template hook not added once / rows wrong"
+cp "$WORK/settings.json.tpl" "$CT"; regen
+
 printf '\n== settings merge: .codex/hooks.json edited by the repo ==\n'
 drop_hooks "$XJ" autopilot-branch-guard; add_hook "$XJ" PreToolUse ./my-codex-check.sh; update
 [ "$(cmd_count "$XJ" "$X_GUARD")" = 0 ] && [ -z "$(srows .codex/hooks.json)" ] \

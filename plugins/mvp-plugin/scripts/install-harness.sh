@@ -506,15 +506,17 @@ fi
 # --- 7. Settings: harness hook entries and keys, merged by command. -----------
 # lib/merge-settings.py adds each template hook an event lacks (matched by its
 # command, or by the hook script it runs) and each absent template key, keeping the
-# repo's own entries, and prints a wiring row per addition. .claude/settings.json is
-# outside the stamp (claude plugin install creates it before adopt runs), so it is
-# always merged and a file the installer creates is recorded entry by entry.
+# repo's own entries, and prints a wiring row per addition. An entry already
+# recorded in .harness-wiring.txt but absent from the file was removed by the
+# repo: it is kept removed and its row stays. .claude/settings.json is outside the
+# stamp (claude plugin install creates it before adopt runs), so it is always
+# merged and a file the installer creates is recorded entry by entry.
 # .codex/hooks.json is three-way merged in section 4; it is merged here only when
 # that kept the repo's file and the template changed since the stamp (or there is
 # no stamp entry), so a hook the repo removed is not added back for nothing new.
 merge_settings() {  # merge_settings <repo-rel> <template-file>
   local rel="$1" tpl="$2" res line kind ident val status="" added=0
-  res="$(python3 "$SCRIPT_DIR/lib/merge-settings.py" "$TARGET/$rel" "$tpl" "$rel")" || res="status	invalid"
+  res="$(python3 "$SCRIPT_DIR/lib/merge-settings.py" "$TARGET/$rel" "$tpl" "$rel" "$WIRING")" || res="status	invalid"
   while IFS= read -r line; do
     case "$line" in
       status$'\t'*) status="${line#status$'\t'}" ;;
@@ -522,6 +524,7 @@ merge_settings() {  # merge_settings <repo-rel> <template-file>
         line="${line#row$'\t'}"; kind="${line%%$'\t'*}"; line="${line#*$'\t'}"
         ident="${line%$'\t'*}"; val="${line##*$'\t'}"
         wiring_set "$kind" "$ident" "$val"; added=$((added+1)) ;;
+      kept$'\t'*) line="${line#kept$'\t'}"; hp_skip "${line#*$'\t'} (removed by the repo; kept removed)" ;;
       note$'\t'*) hp_warn "$rel: ${line#note$'\t'}" ;;
     esac
   done <<< "$res"

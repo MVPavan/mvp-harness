@@ -90,6 +90,8 @@ chk "marketplace recommendation merged" 'grep -q extraKnownMarketplaces "$FIX2/.
 chk "no settings.json.template-new conflict" '[ ! -e "$FIX2/.claude/settings.json.template-new" ]'
 chk "settings.json still valid JSON" 'python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
 printf '{\n  "hooks": {"PreToolUse": []}\n}\n' > "$FIX2/.claude/settings.json"
+# A repo whose hooks block predates the record: recorded-and-absent entries stay removed.
+grep -v '^settings-' "$FIX2/.harness-wiring.txt" > "$FIX2/w.tmp"; mv "$FIX2/w.tmp" "$FIX2/.harness-wiring.txt"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install4.log 2>&1
 chk "a repo's own hooks block is kept and the harness hooks are added to it" 'grep -q bd-prime "$FIX2/.claude/settings.json" && grep -q "added .* harness entr" $LOGS/install4.log && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
 rm -rf "$FIX2"
