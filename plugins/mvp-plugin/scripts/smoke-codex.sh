@@ -1,12 +1,83 @@
 #!/usr/bin/env bash
-# smoke-codex.sh <marketplace-root> — prove the published plugin installs and is
-# discovered by Codex, in a throwaway HOME so the developer's real ~/.codex is
-# never touched. Asserts: marketplace add + plugin add succeed, `codex plugin
-# list --json` shows mvp-plugin, and `codex debug prompt-input` lists exactly
-# the model-invocable skills (slash-only ones — allow_implicit_invocation:false
-# — must be ABSENT from the implicit list).
+# smoke-codex.sh — prove the published plugin installs and is discovered by Codex,
+# in a throwaway HOME so the developer's real ~/.codex is never touched.
+#
+#   smoke-codex.sh <marketplace-root>
+#   smoke-codex.sh --parse-only <prompt-input file> [<marketplace-root>]
+#
+# The full smoke asserts that marketplace add + plugin add succeed and `codex
+# plugin list --json` shows mvp-plugin, then runs `codex debug prompt-input` and
+# fails when it exits nonzero, before any parsing. The parse step (alone with
+# --parse-only; the marketplace defaults to the one holding this script) needs
+# a recognizable successful prompt result: a JSON item list with exactly one
+# developer <skills_instructions> block that has an "Available skills" section.
+# Of its entries, those under an mvp-plugin skills/ directory must be exactly the
+# skills whose agents/openai.yaml says allow_implicit_invocation: true, so zero
+# matched is a pass when every sidecar says false (slash-only skills are never
+# listed implicitly).
+#
+# SMOKE_PROMPT_CMD: an executable run in place of `codex debug prompt-input`
+# (given the same prompt argument), for tests.
 set -euo pipefail
-MKT="${1:?usage: smoke-codex.sh <marketplace-root>}"
+
+# parse <prompt-input file> <plugin-dir>
+parse() {
+  python3 - "$1" "$2" <<'PY'
+import json, os, re, sys
+path, plugin = sys.argv[1:3]
+try:
+    items = json.load(open(path, encoding="utf-8"))
+except (OSError, ValueError) as e:
+    sys.exit(f"FAIL: prompt-input is not JSON ({e})")
+blocks = []
+for it in items if isinstance(items, list) else []:
+    if isinstance(it, dict) and it.get("type") == "message" and it.get("role") == "developer":
+        for c in it.get("content") or []:
+            t = c.get("text", "").strip() if isinstance(c, dict) and isinstance(c.get("text"), str) else ""
+            if t.startswith("<skills_instructions>") and t.endswith("</skills_instructions>"):
+                blocks.append(t)
+if len(blocks) != 1:
+    sys.exit(f"FAIL: prompt-input has {len(blocks)} skills blocks, want exactly one")
+sections, cur = {}, None
+for line in blocks[0].splitlines():
+    if line.startswith("### "):
+        cur = line[4:].strip(); sections[cur] = []
+    elif cur is not None and line != "</skills_instructions>":
+        sections[cur].append(line)
+if "Available skills" not in sections:
+    sys.exit("FAIL: prompt-input skills block has no 'Available skills' section")
+entry = re.compile(r"^- ([^:\s]+): .* \(file: ([^()\s]+)\)$")
+ours = re.compile(r"(^|/)mvp-plugin/(.+/)?skills/([a-z0-9-]+)/SKILL\.md$")
+got = set()
+for line in sections["Available skills"]:
+    m = entry.match(line)
+    if m and (o := ours.search(m.group(2))):
+        got.add(o.group(3))
+want, hidden = set(), set()
+skills = os.path.join(plugin, "skills")
+for n in sorted(os.listdir(skills)) if os.path.isdir(skills) else []:
+    y = os.path.join(skills, n, "agents", "openai.yaml")
+    if os.path.isfile(y):
+        (want if re.search(r"allow_implicit_invocation: *true", open(y).read()) else hidden).add(n)
+if not want | hidden:
+    sys.exit(f"FAIL: no agents/openai.yaml sidecars under {skills}")
+bad = sorted(got & hidden)
+if bad:
+    sys.exit("FAIL: slash-only skill(s) implicitly listed: " + " ".join(bad))
+if got != want:
+    sys.exit(f"FAIL: implicit plugin skills listed {sorted(got)}, want {sorted(want)}")
+print(f"OK   codex lists {len(got)} implicit plugin skill(s); {len(hidden)} slash-only hidden")
+PY
+}
+
+if [ "${1:-}" = --parse-only ]; then
+  [ $# -ge 2 ] || { echo "usage: smoke-codex.sh --parse-only <prompt-input file> [<marketplace-root>]" >&2; exit 2; }
+  MKT="${3:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+  parse "$2" "$MKT/plugins/mvp-plugin"
+  exit
+fi
+
+MKT="$(cd "${1:?usage: smoke-codex.sh <marketplace-root>}" && pwd)"
 PLUGIN="$MKT/plugins/mvp-plugin"
 command -v codex >/dev/null 2>&1 || { echo "codex CLI not on PATH — skipping smoke"; exit 0; }
 
@@ -23,19 +94,11 @@ codex plugin add mvp-plugin@mvp-harness >/dev/null 2>&1 || { echo "FAIL: codex p
 codex plugin list --json 2>/dev/null | grep -q '"name": *"mvp-plugin"' || { echo "FAIL: mvp-plugin not in codex plugin list --json"; exit 1; }
 echo "OK   marketplace add + plugin add + list"
 
-# Expected implicit set = skills whose sidecar says allow_implicit_invocation: true.
-want=0; hidden=()
-for y in "$PLUGIN"/skills/*/agents/openai.yaml; do
-  [ -e "$y" ] || continue
-  n="$(basename "$(dirname "$(dirname "$y")")")"
-  if grep -q 'allow_implicit_invocation: *true' "$y"; then want=$((want+1)); else hidden+=("$n"); fi
-done
-out="$(timeout 180 codex debug prompt-input "list skills" 2>/dev/null || true)"
-got="$(printf '%s' "$out" | grep -oE 'mvp-plugin/[^ ]*/skills/[a-z-]+/SKILL\.md' | sed 's#.*/skills/##; s#/SKILL.md##' | sort -u)"
-n_got="$(printf '%s\n' "$got" | grep -c . || true)"
-[ "$want" -gt 0 ] || { echo "FAIL: no agents/openai.yaml sidecars found under $PLUGIN/skills"; exit 1; }
-[ "$n_got" = "$want" ] || { echo "FAIL: expected $want implicit skills, codex lists $n_got"; printf '%s\n' "$got" | sed 's/^/   /'; exit 1; }
-for h in "${hidden[@]}"; do
-  printf '%s\n' "$got" | grep -qx "$h" && { echo "FAIL: slash-only skill '$h' is implicitly listed"; exit 1; }
-done
-echo "OK   codex discovers $n_got implicit skills; ${#hidden[@]} slash-only skills hidden"
+rc=0
+if [ -n "${SMOKE_PROMPT_CMD:-}" ]; then
+  timeout 180 "$SMOKE_PROMPT_CMD" "list skills" > "$TMP/prompt-input.json" 2>/dev/null || rc=$?
+else
+  timeout 180 codex debug prompt-input "list skills" > "$TMP/prompt-input.json" 2>/dev/null || rc=$?
+fi
+[ "$rc" -eq 0 ] || { echo "FAIL: codex debug prompt-input exited $rc"; exit 1; }
+parse "$TMP/prompt-input.json" "$PLUGIN"
