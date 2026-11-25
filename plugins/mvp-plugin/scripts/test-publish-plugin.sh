@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # test-publish-plugin.sh — behaviour test for publish-plugin.sh's copy step.
 #
-#   test-publish-plugin.sh [PUBLISHER] [MANIFEST] [BUILDER]
+#   test-publish-plugin.sh [PUBLISHER] [MANIFEST]
 #
-# Defaults: the sibling publish-plugin.sh, ../publish-manifest.txt and the sibling
-# build-template.sh (run only by the U1 cases). Builds a
+# Defaults: the sibling publish-plugin.sh and ../publish-manifest.txt. Builds a
 # synthetic Git source harness and a throwaway plugin copy under one mktemp -d
 # directory, runs the publisher until it stops at the `expect` count (after the
 # copy), and inspects the copy. Never touches a real plugin or source; removes
@@ -21,17 +20,17 @@
 # strips on one file are refused; a read-only source copy strips cleanly and no
 # temp file is left behind. Round 3 (critic 95 r2): --check audits names rsync
 # prints escaped (a literal \#123, a tab, a newline); a strip works inside a
-# copied read-only directory and restores its mode. U1: the publisher and the
-# template builder refuse a source in the .agents/skills layout (.claude/skills
+# copied read-only directory and restores its mode. U1: the publisher refuses a
+# source in the .agents/skills layout (.claude/skills
 # or one of its entries a symlink, or .agents/skills present) or an unlistable
 # .claude/skills, given or found (the U3 workshop has no .claude/rules, even under
-# a legacy harness), and write nothing under the plugin.
+# a legacy harness), and writes nothing under the plugin. (The template builder
+# takes that layout since U9; test-build-template.sh covers it.)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUBLISHER="$(realpath "${1:-$HERE/publish-plugin.sh}")"
 MANIFEST="$(realpath "${2:-$HERE/../publish-manifest.txt}")"
-BUILDER="$(realpath "${3:-$HERE/build-template.sh}")"
 GENERICIZE="$HERE/lib/genericize.sh"
 COMMON="$HERE/lib/common.sh"
 U1_MSG='U10, the publisher for the .agents/skills layout'   # the U1 guard's refusal names the fix
@@ -321,11 +320,11 @@ check "N2: the shipped copy keeps mode 644" test "$(stat -c %a "$S/mvp-mode/SKIL
 check "N2: no temp file left in TMPDIR" test -z "$(ls -A "$C/tmp")"
 check "N2: no strip temp left in the plugin" test -z "$(find "$C/mkt" -name '.strip.*')"
 
-# --- Case 12 (U1): the old publisher and builder refuse the .agents/skills layout.
+# --- Case 12 (U1): the old publisher refuses the .agents/skills layout.
 # migrate <src> <kind>: give a fixture source one mark of the migrated layout.
 migrate() {
   local s="$1"
-  mkdir -p "$s/.codex" "$s/elsewhere"   # .codex: the builder's discovery marker
+  mkdir -p "$s/.codex" "$s/elsewhere"
   case "$2" in
     dirlink)  mv "$s/.claude/skills" "$s/elsewhere/skills"; ln -s ../elsewhere/skills "$s/.claude/skills" ;;
     perskill) mv "$s/.claude/skills/demo" "$s/elsewhere/demo"; ln -s ../../elsewhere/demo "$s/.claude/skills/demo" ;;
@@ -343,19 +342,6 @@ to_workshop() {
     mkdir "$s/.claude/skills"
     for n in "$s/.agents/skills"/*/; do n="${n%/}"; n="${n##*/}"; ln -s "../../.agents/skills/$n" "$s/.claude/skills/$n"; done
   fi
-}
-# make_builder <plugin-dir>: a throwaway plugin holding the builder under test.
-make_builder() {
-  mkdir -p "$1/scripts/lib"
-  cp "$BUILDER" "$1/scripts/build-template.sh"
-  cp "$GENERICIZE" "$COMMON" "$1/scripts/lib/"
-  cp "$HERE/template-exclude.txt" "$1/scripts/"
-}
-# build <case-dir> <plugin-dir> [src]: run the builder (HARNESS_SRC=<src>, unset when empty).
-build() {
-  if [ -n "${3:-}" ]; then HARNESS_SRC="$3" bash "$2/scripts/build-template.sh" > "$1/out" 2>&1
-  else env -u HARNESS_SRC bash "$2/scripts/build-template.sh" > "$1/out" 2>&1; fi
-  RC=$?
 }
 # found <case-dir> <plugin-dir> [args...]: run the publisher with HARNESS_SRC unset.
 found() {
@@ -375,18 +361,16 @@ refused() {
 }
 echo "-- U1: migrated-layout sources"
 for kind in dirlink perskill agents; do
-  C="$T/u1-$kind"; make_source "$C/src"; make_plugin "$C/mkt"; make_builder "$C/bld"; migrate "$C/src" "$kind"
+  C="$T/u1-$kind"; make_source "$C/src"; make_plugin "$C/mkt"; migrate "$C/src" "$kind"
   B="$(snap "$C/mkt")"; publish "$C"
   check "U1: $kind source, HARNESS_SRC: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
   if [ "$kind" = dirlink ]; then
     B="$(snap "$C/mkt")"; publish "$C" --check
     check "U1: $kind source, HARNESS_SRC: --check refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
   fi
-  B="$(snap "$C/bld")"; build "$C" "$C/bld" "$C/src"
-  check "U1: $kind source, HARNESS_SRC: the builder refuses, names U10, writes nothing" refused "$C" "$B" "$C/bld"
 done
 # A real .claude/skills that cannot be listed is refused, not taken as link-free.
-C="$T/u1-locked"; make_source "$C/src"; make_plugin "$C/mkt"; make_builder "$C/bld"; migrate "$C/src" perskill
+C="$T/u1-locked"; make_source "$C/src"; make_plugin "$C/mkt"; migrate "$C/src" perskill
 chmod 0100 "$C/src/.claude/skills"   # restored below and by the trap
 if ls "$C/src/.claude/skills" >/dev/null 2>&1; then
   echo "  skip  U1: unlistable skills dir (this runner can list a mode-0100 directory)"
@@ -394,9 +378,6 @@ else
   B="$(snap "$C/mkt")"; publish "$C"
   check "U1: unlistable skills dir, HARNESS_SRC: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$C/mkt"
   check "U1: unlistable skills dir: the publisher names the listing error" has "$C/out" "cannot list"
-  B="$(snap "$C/bld")"; build "$C" "$C/bld" "$C/src"
-  check "U1: unlistable skills dir, HARNESS_SRC: the builder refuses, names U10, writes nothing" refused "$C" "$B" "$C/bld"
-  check "U1: unlistable skills dir: the builder names the listing error" has "$C/out" "cannot list"
 fi
 chmod 755 "$C/src/.claude/skills"
 # Found by the upward search: the U3 workshop (no .claude/rules), alone or inside a legacy harness.
@@ -405,14 +386,12 @@ for layout in dir per; do
     C="$T/u1-found-$layout-$anc"; W="$C/ws"
     if [ "$anc" = legacy ]; then make_source "$C/legacy"; mkdir -p "$C/legacy/.codex"; W="$C/legacy/ws"; fi
     make_source "$W"; to_workshop "$W" "$layout"
-    make_plugin "$W/mkt"; make_builder "$W/bld"   # inside the workshop
+    make_plugin "$W/mkt"   # inside the workshop
     P="$W/mkt/plugins/mvp-plugin"; d="U1: $layout-link workshop, $anc, found"
     B="$(snap "$W/mkt")"; found "$C" "$P"
     check "$d: the publisher refuses, names U10, writes nothing" refused "$C" "$B" "$W/mkt"
     B="$(snap "$W/mkt")"; found "$C" "$P" --check
     check "$d: --check refuses, names U10, writes nothing" refused "$C" "$B" "$W/mkt"
-    B="$(snap "$W/bld")"; build "$C" "$W/bld"
-    check "$d: the builder refuses, names U10, writes nothing" refused "$C" "$B" "$W/bld"
   done
 done
 
