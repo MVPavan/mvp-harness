@@ -249,16 +249,25 @@ hp_base_hash() {
 }
 
 # wiring_set <kind> <path-or-> <value>: record one row in .harness-wiring.txt,
-# replacing a row with the same kind and path.
+# replacing a row with the same kind and path. Writes go through a fresh temp
+# file beside it (never a fixed <file>.tmp a repo might own); the record is the
+# installer's own file, so it gets the ordinary 0644.
+wiring_write() {   # wiring_write: stdin -> .harness-wiring.txt, atomically
+  local tmp; tmp="$(mktemp "$WIRING.XXXXXX")" || return 1
+  if cat > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$WIRING"; then return 0; fi
+  rm -f "$tmp"; return 1
+}
 wiring_set() {
-  local tmp="$WIRING.tmp"
   { [ -f "$WIRING" ] && awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING"
-    printf '%s\t%s\t%s\n' "$1" "$2" "$3"; } > "$tmp"
-  mv "$tmp" "$WIRING"
+    printf '%s\t%s\t%s\n' "$1" "$2" "$3"; } | wiring_write
+}
+# wiring_has_settings <label>: the record has a settings-hook or settings-key row for it.
+wiring_has_settings() {
+  [ -f "$WIRING" ] && awk -F'\t' -v l="$1 " '($1=="settings-hook" || $1=="settings-key") && index($2, l)==1 {f=1; exit} END {exit !f}' "$WIRING"
 }
 wiring_drop() {
   [ -f "$WIRING" ] || return 0
-  awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING" > "$WIRING.tmp" && mv "$WIRING.tmp" "$WIRING"
+  awk -F'\t' -v k="$1" -v p="$2" '!($1==k && $2==p)' "$WIRING" | wiring_write
 }
 
 # --- 1. Beads: init the store and point sync at this remote. -------------------
@@ -274,12 +283,15 @@ ensure_yaml_key() {
   # value via the environment: awk's -v mangles backslashes and re-interprets @host,
   # ENVIRON does neither.
   local esc="${val//\\/\\\\}"; esc="${esc//\"/\\\"}"
+  local tmp; tmp="$(mktemp "$file.XXXXXX")" || return 1
   EYK_VAL="$esc" awk -v k="$key" '
     BEGIN { v = ENVIRON["EYK_VAL"] }
     index($0, k":") == 1 { print k": \"" v "\""; found=1; next }
     { print }
     END { if (!found) print k": \"" v "\"" }
-  ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+  ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
+  # Rewrite in place (cat >) so the file keeps its own mode; no fixed <file>.tmp.
+  cat "$tmp" > "$file"; rm -f "$tmp"
 }
 if [ "$UPDATE" -eq 1 ] && [ ! -f "$TARGET/.beads/metadata.json" ]; then
   hp_warn "beads not initialised; update never runs bd init (it commits): review and commit this update's changes, then run /mvp-plugin:adopt to initialise beads"
@@ -402,6 +414,9 @@ copy_one() {
   local dst="$TARGET/$drel"
   mkdir -p "$(dirname "$dst")"
   if [ ! -e "$dst" ]; then
+    # A removed .codex/hooks.json with recorded harness entries is recreated by
+    # the settings merge (section 7), which keeps the recorded removals out.
+    if [ "$rel" = codex/hooks.json ] && [ ! -L "$dst" ] && wiring_has_settings .codex/hooks.json; then return; fi
     cp -p "$src" "$dst"; copied=$((copied+1)); return
   fi
   if hp_is_user_owned "$drel"; then hp_skip "$drel (exists, preserved)"; preserved=$((preserved+1)); return; fi
@@ -513,7 +528,9 @@ fi
 # merged and a file the installer creates is recorded entry by entry.
 # .codex/hooks.json is three-way merged in section 4; it is merged here only when
 # that kept the repo's file and the template changed since the stamp (or there is
-# no stamp entry), so a hook the repo removed is not added back for nothing new.
+# no stamp entry), so a hook the repo removed is not added back for nothing new,
+# or when it is absent and the record has settings rows for it (section 4 then
+# skips its verbatim copy).
 merge_settings() {  # merge_settings <repo-rel> <template-file>
   local rel="$1" tpl="$2" res line kind ident val status="" added=0
   res="$(python3 "$SCRIPT_DIR/lib/merge-settings.py" "$TARGET/$rel" "$tpl" "$rel" "$WIRING")" || res="status	invalid"
@@ -529,14 +546,18 @@ merge_settings() {  # merge_settings <repo-rel> <template-file>
     esac
   done <<< "$res"
   case "$status" in
-    invalid) hp_warn "$rel: not valid JSON — merge the harness hooks and keys from the plugin template by hand" ;;
+    invalid) hp_warn "$rel: not a JSON object (or has duplicate members or NaN/Infinity), left as is — merge the harness hooks and keys from the plugin template by hand" ;;
     created) hp_ok "$rel (hooks + keys)"; copied=$((copied+1)) ;;
     merged)  hp_ok "$rel: added $added harness entr$([ "$added" -eq 1 ] && echo y || echo ies) (recorded in .harness-wiring.txt)"; overwritten=$((overwritten+1)) ;;
   esac
 }
 merge_settings .claude/settings.json "$TPL/claude/settings.json"
 CH="$TARGET/.codex/hooks.json"
-if [ -f "$TPL/codex/hooks.json" ] && [ -f "$CH" ] && [ ! -L "$CH" ]; then
+if [ -f "$TPL/codex/hooks.json" ] && [ ! -e "$CH" ] && [ ! -L "$CH" ]; then
+  # Absent with recorded entries (section 4 left it): recreate it from an empty
+  # object, every recorded entry the repo removed kept out.
+  merge_settings .codex/hooks.json "$TPL/codex/hooks.json"
+elif [ -f "$TPL/codex/hooks.json" ] && [ -f "$CH" ] && [ ! -L "$CH" ]; then
   ch_new="$(hp_hash "$TPL/codex/hooks.json")"; ch_base="$(hp_base_hash codex/hooks.json)"
   if [ "$(hp_hash "$CH")" != "$ch_new" ] && { [ -z "$ch_base" ] || [ "$ch_new" != "$ch_base" ]; }; then
     merge_settings .codex/hooks.json "$TPL/codex/hooks.json"

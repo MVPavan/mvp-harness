@@ -197,5 +197,58 @@ chk "the guard row carries the fingerprint of the added entry" 'grep -qxF "setti
 sb="$(sha256sum "$SJ" "$XJ")"; wb="$(cat "$S/.harness-wiring.txt")"; adopt "$S"; rc=$?
 chk "re-run: exit 0, both settings files and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$SJ" "$XJ")" = "$sb" ] && [ "$(cat "$S/.harness-wiring.txt")" = "$wb" ]'
 
+hdr "settings merge: a removed .codex/hooks.json keeps its recorded removals"
+# S recorded the five .codex harness hooks it added; the repo then deletes the file.
+xrows(){ grep "^settings-[a-z]*	\.codex/hooks\.json " "$S/.harness-wiring.txt" | LC_ALL=C sort; }
+wb="$(xrows)"; rm "$XJ"; adopt "$S"; rc=$?
+chk "exit 0, no recorded harness hook brought back, rows kept" \
+  '[ "$rc" -eq 0 ] && { [ ! -e "$XJ" ] || [ "$(cmd_count "$XJ" "$X_GUARD")" = 0 ]; } && [ "$(xrows)" = "$wb" ]'
+cp "$XT" "$WORK/hooks.json.tpl"; XNEW='bash "$(git rev-parse --show-toplevel)/.codex/hooks/new-x.sh"'
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["SessionStart"].append({"matcher":"","hooks":[{"type":"command","command":sys.argv[2]}]}); json.dump(d,open(p,"w"),indent=2)' "$XT" "$XNEW"
+adopt "$S"; rc=$?
+chk "a hook new in the template recreates the file with only that hook, recorded" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$XJ" "$XNEW")" = 1 ] && [ "$(python3 -c "import json,sys; print(sum(len(g[\"hooks\"]) for gs in json.load(open(sys.argv[1]))[\"hooks\"].values() for g in gs))" "$XJ")" = 1 ] && grep -qF "settings-hook	.codex/hooks.json SessionStart $XNEW	" "$S/.harness-wiring.txt"'
+cp "$WORK/hooks.json.tpl" "$XT"
+rm "$F/.codex/hooks.json"; adopt "$F"
+chk "without settings rows a removed .codex/hooks.json is copied back verbatim" 'cmp -s "$F/.codex/hooks.json" "$XT"'
+
+hdr "settings merge: a hook script counts only where it is run"
+L="$WORK/launch"; mkfix "$L"; mkdir -p "$L/.claude" "$L/.codex"
+C_BLOCK="$(tcmd "$CT" block-dangerous-commands)"
+python3 -c 'import json,sys; print(json.dumps({"hooks":{"PreToolUse":[
+  {"matcher":"Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"echo .claude/hooks/autopilot-branch-guard.sh"}]},
+  {"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/block-dangerous-commands.sh"}]}]}},indent=2))' > "$L/.claude/settings.json"
+printf '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./mine.sh"}]}]}}\n' > "$L/.codex/hooks.json"
+printf 'user data 1\n' > "$L/.claude/settings.json.tmp"; printf 'user data 2\n' > "$L/.codex/hooks.json.tmp"
+printf 'user data 3\n' > "$L/.harness-wiring.txt.tmp"
+chmod 600 "$L/.claude/settings.json" "$L/.codex/hooks.json"
+git -C "$L" add -A; git -C "$L" commit -qm own
+adopt "$L"; rc=$?
+chk "exit 0" '[ "$rc" -eq 0 ]'
+chk "a mention-only entry does not stand in for the guard (guard added, mention kept)" \
+  '[ "$(cmd_count "$L/.claude/settings.json" "$C_GUARD")" = 1 ] && [ "$(cmd_count "$L/.claude/settings.json" "echo .claude/hooks/autopilot-branch-guard.sh")" = 1 ]'
+chk "a launcher change that runs the same script adds no duplicate" \
+  '[ "$(cmd_count "$L/.claude/settings.json" "$C_BLOCK")" = 0 ] && ! grep -qF "PreToolUse $C_BLOCK" "$L/.harness-wiring.txt"'
+chk "sibling .tmp files with user data survive byte-identical" \
+  '[ "$(cat "$L/.claude/settings.json.tmp")" = "user data 1" ] && [ "$(cat "$L/.codex/hooks.json.tmp")" = "user data 2" ] && [ "$(cat "$L/.harness-wiring.txt.tmp")" = "user data 3" ]'
+chk "the wiring record is written and not left half-named" '[ -s "$L/.harness-wiring.txt" ] && [ -z "$(find "$L" -maxdepth 1 -name ".harness-wiring.txt.??????")" ]'
+chk "0600 settings files stay 0600 after the merge wrote them" \
+  '[ "$(stat -c %a "$L/.claude/settings.json" "$L/.codex/hooks.json" | tr "\n" " ")" = "600 600 " ] && [ "$(cmd_count "$L/.codex/hooks.json" "$X_GUARD")" = 1 ]'
+chk "no temporary file left beside them" '[ -z "$(find "$L/.claude" "$L/.codex" -maxdepth 1 -name ".*.tmp")" ]'
+
+hdr "settings merge: explicit null hooks and ambiguous JSON are left alone"
+N="$WORK/nulls"; mkfix "$N"; mkdir -p "$N/.claude" "$N/.codex"
+printf '{"hooks": null, "enabledPlugins": {}}\n' > "$N/.claude/settings.json"
+printf '{"hooks": {}, "hooks": {"PreToolUse": []}}\n' > "$N/.codex/hooks.json"
+git -C "$N" add -A; git -C "$N" commit -qm own
+xb="$(sha256sum < "$N/.codex/hooks.json")"; adopt "$N"; rc=$?
+chk "explicit \"hooks\": null kept null, with the manual-merge warning, no hook rows" \
+  '[ "$rc" -eq 0 ] && [ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"hooks\"])" "$N/.claude/settings.json")" = None ] && grep -q "\"hooks\" is not an object" "$WORK/log" && ! grep -q "^settings-hook	\.claude/" "$N/.harness-wiring.txt"'
+chk "duplicate members: bytes kept, manual-merge warning" \
+  '[ "$(sha256sum < "$N/.codex/hooks.json")" = "$xb" ] && grep -q "\.codex/hooks\.json: not a JSON object" "$WORK/log"'
+printf '{"limit": NaN}\n' > "$N/.claude/settings.json"; cb="$(sha256sum < "$N/.claude/settings.json")"; adopt "$N"
+chk "NaN: bytes kept, manual-merge warning" \
+  '[ "$(sha256sum < "$N/.claude/settings.json")" = "$cb" ] && grep -q "\.claude/settings\.json: not a JSON object" "$WORK/log"'
+
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
