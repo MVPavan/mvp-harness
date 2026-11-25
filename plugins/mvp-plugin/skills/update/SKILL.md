@@ -19,7 +19,8 @@ skipped, shipped files you have not edited are updated in place (review with
 `git status` / `git diff`), locally edited files are kept (a changed upstream
 version lands beside them as `<file>.template-new`), the project overlay is
 never touched, and nothing is `git add`ed. `--update` never runs `bd init`, so
-update makes no commit; if beads is not initialised yet, run `adopt` instead.
+update makes no commit; if beads is not initialised yet, review and commit the
+update's changes, then run `adopt`.
 
 The shipped skills come with the template, so this updates them too. Get a newer
 template first by updating the plugin itself: Claude Code, the plugin manager's

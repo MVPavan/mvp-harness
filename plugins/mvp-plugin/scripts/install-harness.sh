@@ -282,10 +282,16 @@ ensure_yaml_key() {
 if [ "$UPDATE" -eq 1 ] && [ ! -f "$TARGET/.beads/metadata.json" ]; then
   hp_warn "beads not initialised; update never runs bd init (it commits): run /mvp-plugin:adopt to initialise beads"
 elif command -v bd >/dev/null 2>&1; then
+  # bd init commits, and would sweep any change already in the tree (an earlier
+  # install, the repo's own work) into that commit unreviewed: it runs only on a
+  # clean tree.
+  pending="$(git -C "$TARGET" status --porcelain --untracked-files=all 2>/dev/null | head -n 1 || true)"
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     hp_skip "beads already initialised (left as-is)"
+  elif [ -n "$pending" ]; then
+    hp_warn "beads not initialised: bd init commits, and the working tree has uncommitted changes it would sweep in (e.g. ${pending:3}). Review and commit them, then re-run /mvp-plugin:adopt"
   elif ( cd "$TARGET" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 ); then
-    hp_ok "bd init (note: bd made one commit of .beads/ + .gitignore — plus any CLAUDE.md/AGENTS.md/.claude/settings.json/.codex files that were already present but untracked; the harness laid below is left for you to review and commit)"
+    hp_ok "bd init (note: bd made one commit of .beads/ + .gitignore; the harness laid below is left for you to review and commit)"
   else
     hp_warn "bd init failed — run 'bd init' in the repo manually"
   fi

@@ -104,6 +104,17 @@ if command -v bd >/dev/null 2>&1; then
   chk "CLAUDE.md untouched by bd (no BEADS INTEGRATION block)" '! grep -q "BEGIN BEADS INTEGRATION" "$FIX3/CLAUDE.md" && ! grep -q "BEGIN BEADS INTEGRATION" "$FIX3/AGENTS.md"'
   chk "bd created no skill of its own (the beads skill is the payload copy)" 'cmp -s "$FIX3/.agents/skills/beads/SKILL.md" "$TPL/agents/skills/beads/SKILL.md"'
   rm -rf "$FIX3"
+  # sol-U11-2: update on a repo without beads, then adopt at once: bd init must
+  # not commit the uncommitted harness.
+  FIX4="$(mktemp -d)"; git -C "$FIX4" init -q; git -C "$FIX4" config user.email t@example.com; git -C "$FIX4" config user.name t; git -C "$FIX4" commit --allow-empty -qm init
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/install-harness.sh" --update >$LOGS/install6.log 2>&1
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install7.log 2>&1
+  chk "adopt after an uncommitted update makes no commit" '[ "$(git -C "$FIX4" rev-list --count HEAD)" -eq 1 ] && [ -z "$(git -C "$FIX4" diff --cached --name-only)" ]'
+  chk "it says to commit first and re-run adopt" 'grep -q "uncommitted changes it would sweep in" $LOGS/install7.log'
+  git -C "$FIX4" add -A >/dev/null 2>&1; git -C "$FIX4" commit -qm harness
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install8.log 2>&1
+  chk "after committing, adopt initialises beads in a .beads-only commit" '[ -f "$FIX4/.beads/metadata.json" ] && ! git -C "$FIX4" show --name-only --format= HEAD | grep -vE "^\.beads/|^\.gitignore$" | grep -q .'
+  rm -rf "$FIX4"
 else
   printf '  SKIP  bd not present\n'
 fi

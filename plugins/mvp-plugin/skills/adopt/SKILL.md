@@ -49,9 +49,9 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
      folder.
    - Initialises beads (`bd`) if absent and points its sync at the repo's git
      origin; appends the harness block to `.gitignore`. Know that `bd init`
-     itself makes one git commit (`.beads/` + `.gitignore`, plus any
-     `CLAUDE.md`/`AGENTS.md`/`.claude/settings.json`/`.codex/*` that were
-     already present but untracked — there is no flag to stop it). It sets the
+     itself makes one git commit (`.beads/` + `.gitignore`), so it runs only on
+     a clean working tree: with uncommitted changes the installer skips it and
+     says to commit them and re-run adopt. It sets the
      repo's `core.hooksPath` to `.beads/hooks` (local git config), chaining any
      hooks the repo already had.
    - Writes `.agents/plugins/marketplace.json` (repo-discoverable Codex

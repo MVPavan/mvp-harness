@@ -63,7 +63,8 @@ Two halves — deterministic transforms are code, judgement is the model:
    publishes the plugin (it holds `mvp-harness` or this plugin's
    `publish-manifest.txt`); a skill name in both a real `.claude/skills` and
    `.agents/skills`, or in either and the incoming payload (keep one copy, then
-   re-run). Then it initialises beads and points its sync at the repo's origin;
+   re-run). Then, on a clean working tree only (`bd init` commits), it
+   initialises beads and points its sync at the repo's origin;
    moves each other `.claude/skills/<name>` into `.agents/skills` and lists it
    `repo-owned` in `.repo-context/harness-settings.txt`; moves an old
    `.claude/project/` overlay file to `.repo-context/` where that name is free, and
