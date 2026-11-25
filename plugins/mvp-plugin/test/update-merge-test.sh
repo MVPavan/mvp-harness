@@ -208,5 +208,137 @@ else
   printf '  SKIP  bd not present (update without beads)\n'
 fi
 
+# --- U13: fork, --remove, update --all --------------------------------------------
+# mkfix <dir>: a git repo with one commit and an origin.
+mkfix(){ mkdir -p "$1"; git -C "$1" init -q; git -C "$1" config user.email t@t; git -C "$1" config user.name t
+  printf '# demo\n' > "$1/README.md"; git -C "$1" add README.md; git -C "$1" commit -qm init; }
+hs(){ CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$1" bash "$PC/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
+gone(){ [ ! -e "$1" ] && [ ! -L "$1" ]; }
+# udigest <fix> <stamp-path-regex>: the baseline fork records (sorted stamp lines of the unit).
+udigest(){ grep -E "^$2" "$1/.harness-manifest.txt" | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
+
+printf '\n== fork an edited skill ==\n'
+K1="$WORK/fork1"; mkfix "$K1"; hs "$K1"
+echo "LOCAL-FORK" >> "$K1/.agents/skills/grilling/SKILL.md"
+base="$(udigest "$K1" 'agents/skills/grilling/')"
+hs "$K1" fork grilling as my-grill; rc=$?; N="$K1/.agents/skills/my-grill/SKILL.md"
+[ "$rc" -eq 0 ] && grep -q LOCAL-FORK "$N" && ok "fork: the local edit is in the copy" || no "fork: edit missing in the copy (rc=$rc)"
+fm="$(sed -n '2,/^---$/p' "$N" 2>/dev/null)"
+grep -qx 'name: my-grill' <<< "$fm" && grep -q '^description: Use instead of `grilling` in this repository\. Use when' <<< "$fm" \
+  && ok "fork: name and description prefix rewritten in the frontmatter" || no "fork: frontmatter not rewritten"
+gone "$K1/.agents/skills/grilling" && gone "$K1/.claude/skills/grilling" && [ -f "$K1/.claude/skills/my-grill/SKILL.md" ] \
+  && ok "fork: old name absent from both views, new one visible" || no "fork: old name still visible or new one not"
+grep -qx grilling "$K1/.harness-retired.txt" 2>/dev/null && grep -qxF "repo-owned	my-grill/" "$K1/.repo-context/harness-settings.txt" \
+  && grep -qxF -- "- Replaces \`grilling\` with \`my-grill\` (baseline $base)" "$K1/.agents/skills/mvp-mode/routes.md" 2>/dev/null \
+  && ok "fork: tombstone, repo-owned and Replaces with the stamp baseline" || no "fork: records missing or wrong baseline"
+
+printf '\n== update to a release that changes the replaced unit: the old one stays absent ==\n'
+rt="$(sha256sum < "$K1/.agents/skills/mvp-mode/routes.md")"
+echo "UPSTREAM-FORKED" >> "$TS/grilling/SKILL.md"; regen; hs "$K1" --update; rc=$?
+[ "$rc" -eq 0 ] && gone "$K1/.agents/skills/grilling" && gone "$K1/.claude/skills/grilling" && grep -q LOCAL-FORK "$N" \
+  && [ "$(sha256sum < "$K1/.agents/skills/mvp-mode/routes.md")" = "$rt" ] \
+  && ok "update after fork: grilling not laid again, the fork and routes.md untouched" || no "update after fork resurrected grilling or changed the fork (rc=$rc)"
+
+printf '\n== fork a playbook the shipped router still names ==\n'
+PB="$K1/.agents/skills/mvp-mode/playbooks"
+hs "$K1" fork bug-fix as my-fix; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'my-fix/timing-flakes.md' "$PB/my-fix.md" && ! grep -q 'bug-fix/' "$PB/my-fix.md" \
+  && [ -f "$PB/my-fix/hardening.md" ] && [ -f "$PB/my-fix/timing-flakes.md" ] \
+  && ok "fork bug-fix: companions copied, its own references read my-fix/" || no "fork bug-fix: companions or references wrong (rc=$rc)"
+gone "$PB/bug-fix.md" && gone "$PB/bug-fix" && grep -q 'playbooks/bug-fix.md' "$K1/.agents/skills/mvp-mode/SKILL.md" \
+  && ok "fork bug-fix: old playbook gone while the shipped router still names it" || no "fork bug-fix: old playbook left or router changed"
+PY="${PYTHON:-python3}"
+if "$PY" -c 'import yaml' 2>/dev/null; then
+  cat_chk(){ PYTHONDONTWRITEBYTECODE=1 "$PY" "$PC/scripts/skill-catalog.py" --root "$K1" --skills-dir "$K1/.agents/skills" --pointers-only >"$WORK/cat.log" 2>&1; }
+  cat_chk && ok "--pointers-only resolves the router's playbooks/bug-fix.md through Replaces" || no "--pointers-only fails after the fork: $(grep -m3 FAIL "$WORK/cat.log")"
+  RT="$K1/.agents/skills/mvp-mode/routes.md"; cp -p "$RT" "$WORK/routes.keep"; grep -v 'bug-fix' "$WORK/routes.keep" > "$RT"
+  cat_chk && no "control: --pointers-only passes without the Replaces line" || ok "control: without the Replaces line --pointers-only fails"
+  cp -p "$WORK/routes.keep" "$RT"
+else
+  printf '  SKIP  no PyYAML for %s (--pointers-only)\n' "$PY"
+fi
+
+printf '\n== fork refuses a name already in the namespace, tree unchanged ==\n'
+K2="$WORK/fork2"; mkfix "$K2"; hs "$K2"
+mkdir -p "$K2/.agents/skills/own-x" "$K2/.agents/skills/Team-Tool" "$WORK/home/.claude/skills/home-skill"
+printf -- '---\nname: own-x\ndescription: mine\n---\n' > "$K2/.agents/skills/own-x/SKILL.md"
+printf -- '---\nname: Team-Tool\ndescription: mine\n---\n' > "$K2/.agents/skills/Team-Tool/SKILL.md"
+before="$(snapf "$K2")"
+hs "$K2" fork grilling as own-x; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'own-x is taken' "$WORK/log" && [ "$(snapf "$K2")" = "$before" ] \
+  && ok "fork grilling as an unstamped repo unit: refused, tree unchanged" || no "fork onto a repo unit not refused (rc=$rc)"
+hs "$K2" fork grilling as team-tool; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'team-tool is taken' "$WORK/log" && [ "$(snapf "$K2")" = "$before" ] \
+  && ok "fork refuses a name that differs only in case" || no "case-only clash not refused (rc=$rc)"
+HOME="$WORK/home" hs "$K2" fork grilling as home-skill; rc=$?
+[ "$rc" -ne 0 ] && grep -q '~/.claude/skills/home-skill' "$WORK/log" && [ "$(snapf "$K2")" = "$before" ] \
+  && ok "fork refuses a name a ~/.claude/skills entry would shadow" || no "user-scope shadow not refused (rc=$rc)"
+hs "$K2" fork own-x as own-z; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'not a shipped unit' "$WORK/log" && [ "$(snapf "$K2")" = "$before" ] \
+  && ok "fork refuses a unit that is already the repo's own" || no "fork of a repo unit not refused (rc=$rc)"
+
+printf '\n== --remove keeps the repo'"'"'s own settings, hooks they call and skills ==\n'
+K3="$WORK/remove"; mkfix "$K3"; mkdir -p "$K3/.claude"
+USER_MIRROR='bash .claude/hooks/bead-mirror-session.sh'
+printf '{"enabledPlugins": {"mvp-plugin@mvp-harness": true}}\n' > "$K3/.claude/settings.json"
+add_hook "$K3/.claude/settings.json" PreToolUse ./my-own-check.sh; add_hook "$K3/.claude/settings.json" SessionStart "$USER_MIRROR"
+printf '#!/bin/sh\n' > "$K3/my-own-check.sh"; git -C "$K3" add -A; git -C "$K3" commit -qm settings
+hs "$K3"; SK="$K3/.claude/settings.json"
+C_DANGER="$(tcmd "$CT" block-dangerous-commands)"; C_PRIME="$(tcmd "$CT" bd-prime)"
+[ "$(cmd_count "$SK" "$C_MIRROR")" = 0 ] && [ "$(cmd_count "$SK" "$C_GUARD")" = 1 ] || no "setup: installer mirror entry added beside the user's, or guard missing"
+python3 - "$SK" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for g in d["hooks"]["PreToolUse"]:
+    if any("block-dangerous-commands" in h.get("command", "") for h in g["hooks"]):
+        g["matcher"] = "Bash|Shell"   # the user edits an installer entry
+json.dump(d, open(p, "w"), indent=2)
+PY
+add_hook "$K3/.codex/hooks.json" PreToolUse ./my-own-check.sh   # an edited codex config is retained
+mkdir -p "$K3/.agents/skills/own-y"; printf -- '---\nname: own-y\ndescription: mine\n---\n' > "$K3/.agents/skills/own-y/SKILL.md"
+hs "$K3" --remove; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cmd_count "$SK" ./my-own-check.sh)" = 1 ] && grep -q '"mvp-plugin@mvp-harness": true' "$SK" \
+  && [ "$(cmd_count "$SK" "$USER_MIRROR")" = 1 ] \
+  && ok "remove: user hook, enabledPlugins and the user's mirror entry survive" || no "remove: user settings lost (rc=$rc)"
+[ -f "$K3/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$K3/.claude/hooks/bead-mirror.py" ] && [ -f "$K3/.codex/hooks/bead-mirror-session.sh" ] \
+  && ok "remove: both launchers and bead-mirror.py kept" || no "remove: a launcher or bead-mirror.py deleted"
+[ "$(cmd_count "$SK" "$C_GUARD")" = 0 ] && [ "$(cmd_count "$SK" "$C_PRIME")" = 0 ] && ! grep -q extraKnownMarketplaces "$SK" \
+  && gone "$K3/.claude/hooks/bd-prime.sh" && gone "$K3/.agents/skills/grilling" \
+  && ok "remove: installer entries, key and unedited files gone" || no "remove: installer entries or files left"
+[ "$(cmd_count "$SK" "$C_DANGER")" = 1 ] && grep -qF "KEPT PreToolUse $C_DANGER in .claude/settings.json" "$WORK/log" \
+  && ok "remove: an installer entry the user edited is kept and reported" || no "remove: edited installer entry dropped or unreported"
+dead="$(python3 - "$K3" <<'PY'
+import json, os, re, sys
+t = sys.argv[1]
+for rel in (".claude/settings.json", ".codex/hooks.json"):
+    p = os.path.join(t, rel)
+    if not os.path.exists(p):
+        continue
+    for gs in json.load(open(p)).get("hooks", {}).values():
+        for g in gs:
+            for h in g["hooks"]:
+                c = h.get("command", "")
+                for f in re.findall(r"\.(?:claude|codex)/hooks/[A-Za-z0-9._-]+", c) + re.findall(r"\./[A-Za-z0-9._-]+\.sh", c):
+                    if not os.path.isfile(os.path.join(t, f)):
+                        print(rel, f)
+PY
+)"
+[ -f "$K3/.codex/hooks.json" ] && [ -z "$dead" ] && ok "remove: every remaining hook command in both configs names an existing file" \
+  || no "remove: dead hook commands: ${dead:-codex hooks.json missing}"
+[ -f "$K3/.agents/skills/own-y/SKILL.md" ] && [ -f "$K3/.claude/skills/own-y/SKILL.md" ] \
+  && ok "remove: the repo skill resolves in .agents/skills and the Claude view" || no "remove: repo skill or its view lost"
+gone "$K3/.harness-manifest.txt" && gone "$K3/.harness-wiring.txt" && [ -f "$K3/.repo-context/harness-settings.txt" ] \
+  && ok "remove: stamp and wiring record dropped, overlay kept" || no "remove: records left or overlay lost"
+
+printf '\n== update --all over three repos, one broken ==\n'
+A1="$WORK/all1"; A2="$WORK/all2"; A3="$WORK/all3"
+for a in "$A1" "$A2" "$A3"; do mkfix "$a"; hs "$a"; done
+mkdir -p "$A2/mvp-harness"; : > "$A2/mvp-harness/.git"   # workshop-shaped: update refuses
+TMPDIR="$WORK" CLAUDE_PLUGIN_ROOT="$PC" bash "$PC/scripts/install-harness.sh" --update --all "$A1" "$A2" "$A3" >"$WORK/log" 2>&1; rc=$?
+rows="$(grep -cE "^($A1|$A2|$A3) " "$WORK/log")"
+[ "$rc" -eq 1 ] && [ "$rows" -eq 3 ] && grep -qE "^repo +new +updated +kept +conflicts +retired +status" "$WORK/log" \
+  && grep -E "^$A2 " "$WORK/log" | grep -q failed && [ "$(grep -E "^($A1|$A3) " "$WORK/log" | grep -c ' ok')" -eq 2 ] \
+  && ok "--all: one table, three rows, the broken one failed, exit 1" || no "--all table or exit wrong (rc=$rc, rows=$rows)"
+
 printf '\n==== update-merge: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

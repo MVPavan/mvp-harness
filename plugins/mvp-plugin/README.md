@@ -93,6 +93,22 @@ changed upstream, yours stays and the new version lands beside it as
 `<file>.template-new`, with a report line. A file the payload dropped is removed only
 if you never edited it. `update` commits nothing.
 
+The same script has three more modes (the update skill shows how to run them):
+
+- `install-harness.sh --update --all <repo>...` updates several repos and prints one
+  table (repo, new, updated, kept, conflicts, retired, status); non-zero if any failed.
+- `install-harness.sh fork <unit> as <new>` ([`lib/fork-unit.py`](scripts/lib/fork-unit.py))
+  turns a shipped skill, playbook or principle into a repo-owned unit under a new name:
+  it refuses a name taken anywhere in the namespace, copies the unit with its edits and
+  companions, checks the copy differs only by the rename rewrites, then tombstones the
+  original and adds `repo-owned <new>` and a `Replaces` line with the original's stamp
+  digest as baseline to `routes.md`.
+- `install-harness.sh --remove` ([`lib/remove-harness.py`](scripts/lib/remove-harness.py))
+  deletes the unedited stamped files and the settings entries whose fingerprint still
+  matches their wiring row; keeps and reports edited files and entries and every hook a
+  remaining entry calls; keeps the Claude view while skills remain; drops the stamp and
+  wiring record last.
+
 ### What the repo owns
 
 - **Never overwritten:** `.repo-context/*` (the overlay, `GLOSSARY.md`,

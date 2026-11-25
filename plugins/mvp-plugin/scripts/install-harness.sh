@@ -38,7 +38,39 @@
 # `git add`ed (bd init itself commits .beads/ + .gitignore on a first adopt — see
 # section 1). The judgement half (filling the overlay) is adopt's
 # references/fill-overlay.md.
+#
+# Other modes, each its own script (preflight first, refusing before any write):
+#   install-harness.sh fork <unit> as <new>    lib/fork-unit.py: a repo-owned copy of
+#                  a shipped skill, playbook or principle under a new name; the old
+#                  one is tombstoned and mapped to it in routes.md (`Replaces`).
+#   install-harness.sh --remove                lib/remove-harness.py: delete what the
+#                  stamp and the wiring record say the installer laid and the repo
+#                  left unedited; keep the rest and report it.
+#   install-harness.sh --update --all <repo>...  update-all.sh: update each repo,
+#                  one table (repo, new, updated, kept, conflicts, retired, status),
+#                  non-zero if any failed.
 set -euo pipefail
+case "${1:-}" in
+  fork)
+    [ "$#" -eq 4 ] && [ "$3" = as ] || { printf 'usage: install-harness.sh fork <unit> as <new>\n' >&2; exit 2; }
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # shellcheck source=lib/common.sh
+    . "$SCRIPT_DIR/lib/common.sh"
+    [ -f "$SCRIPT_DIR/skill-layout.txt" ] || hp_die "missing $SCRIPT_DIR/skill-layout.txt (the Claude view layout)"
+    LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$SCRIPT_DIR/skill-layout.txt" | head -n1 | tr -d '[:space:]')"
+    exec python3 "$SCRIPT_DIR/lib/fork-unit.py" "$(hp_target)" "$HP_PLUGIN_DIR/template" "$LAYOUT" "$2" "$4" ;;
+  --remove)
+    [ "$#" -eq 1 ] || { printf 'usage: install-harness.sh --remove\n' >&2; exit 2; }
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # shellcheck source=lib/common.sh
+    . "$SCRIPT_DIR/lib/common.sh"
+    exec python3 "$SCRIPT_DIR/lib/remove-harness.py" "$(hp_target)" ;;
+  --update|--all)
+    if [ "${2:-}" = --all ] || [ "$1" = --all ]; then
+      [ "$1" = --update ] && [ "${2:-}" = --all ] || { printf 'usage: install-harness.sh --update --all <repo>...\n' >&2; exit 2; }
+      shift 2; exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/update-all.sh" "$@"
+    fi ;;
+esac
 LIST_STUBS=0; UPDATE=0
 for arg in "$@"; do
   case "$arg" in

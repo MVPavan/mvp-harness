@@ -29,3 +29,46 @@ the session.
 
 It does **not** re-run the overlay adaptation; run `adopt` (its
 `references/fill-overlay.md` step) if repo facts also need refreshing.
+
+## Several repositories at once
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/install-harness.sh" --update --all <repo> <repo>...
+```
+
+Updates each repository in turn and prints one table (repo, new, updated, kept,
+conflicts, retired, status), with each repo's log in a temporary file. It exits
+non-zero when any update failed; the others still run.
+
+## Making a shipped unit the repository's own
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/install-harness.sh" fork <unit> as <new>
+```
+
+`<unit>` is a shipped skill, playbook or principle, by its name (`grilling`,
+`bug-fix`) or its router path; `<new>` is a new kebab-case name. It refuses,
+changing nothing, when `<new>` is taken anywhere: an `.agents/skills` entry (the repository's own included, ignoring case), the
+stamp, the plugin's payload, `.harness-retired.txt`, a `repo-owned` entry, a
+`routes.md` mapping, or for a skill `~/.claude/skills` on this machine. Otherwise
+it copies the unit with your edits (and a playbook's `<unit>/` folder, its own
+`<unit>/` references renamed), renames a skill's `name` and prefixes its
+description "Use instead of `<unit>` in this repository.", checks that the copy
+differs from the original only by those rewrites, then tombstones and deletes the
+original and records `repo-owned <new>` and a `Replaces` line (with the
+original's stamp digest as its baseline) in `mvp-mode/routes.md`. Later updates
+never lay the original again. Review and commit the result.
+
+## Removing the harness
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/install-harness.sh" --remove
+```
+
+Deletes the stamped files you never edited, removes from `.claude/settings.json`
+(and the Codex hooks file, when you edited it) only the entries the installer
+recorded and you left unchanged, and deletes `.harness-manifest.txt` and
+`.harness-wiring.txt` last. It keeps and reports edited files and entries, every
+harness hook a remaining settings entry still calls (with `bead-mirror.py` for
+the mirror launchers), the Claude view while skills remain in `.agents/skills`,
+and never touches `.repo-context/`, `routes.md`, `.harness-retired.txt` or beads.
