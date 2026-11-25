@@ -11,10 +11,12 @@
 # --parse-only; the marketplace defaults to the one holding this script) needs
 # a recognizable successful prompt result: a JSON item list with exactly one
 # developer <skills_instructions> block that has an "Available skills" section.
-# Of its entries, those under an mvp-plugin skills/ directory must be exactly the
-# skills whose agents/openai.yaml says allow_implicit_invocation: true, so zero
-# matched is a pass when every sidecar says false (slash-only skills are never
-# listed implicitly).
+# Entry paths written `<alias>/...` are expanded through the block's "Skill
+# roots" section first. Every packaged plugin skill needs an agents/openai.yaml
+# with one explicit allow_implicit_invocation: true|false. Of the entries, those
+# under an mvp-plugin skills/ directory must be exactly the skills whose sidecar
+# says true, so zero matched is a pass when every sidecar says false (slash-only
+# skills are never listed implicitly).
 #
 # SMOKE_PROMPT_CMD: an executable run in place of `codex debug prompt-input`
 # (given the same prompt argument), for tests.
@@ -46,21 +48,43 @@ for line in blocks[0].splitlines():
         sections[cur].append(line)
 if "Available skills" not in sections:
     sys.exit("FAIL: prompt-input skills block has no 'Available skills' section")
+# Skill roots: `- `<alias>` = `<dir>`` rows; an entry path `<alias>/...` is
+# expanded to `<dir>/...` before it is classified.
+root_row = re.compile(r"^- `?([^`\s]+)`? = `?([^`\s]+)`?$")
+roots = {}
+for line in sections.get("Skill roots", []):
+    if r := root_row.match(line):
+        roots[r.group(1)] = r.group(2).rstrip("/")
 entry = re.compile(r"^- ([^:\s]+): .* \(file: ([^()\s]+)\)$")
 ours = re.compile(r"(^|/)mvp-plugin/(.+/)?skills/([a-z0-9-]+)/SKILL\.md$")
 got = set()
 for line in sections["Available skills"]:
     m = entry.match(line)
-    if m and (o := ours.search(m.group(2))):
+    if not m:
+        continue
+    f = m.group(2)
+    head, sep, tail = f.partition("/")
+    if sep and head in roots:
+        f = roots[head] + "/" + tail
+    if o := ours.search(f):
         got.add(o.group(3))
-want, hidden = set(), set()
+# Every packaged plugin skill needs a sidecar with an explicit policy.
+want, hidden, missing = set(), set(), []
 skills = os.path.join(plugin, "skills")
+policy = re.compile(r"^\s*allow_implicit_invocation:\s*(true|false)\s*$", re.M)
 for n in sorted(os.listdir(skills)) if os.path.isdir(skills) else []:
+    if not os.path.isdir(os.path.join(skills, n)):
+        continue
     y = os.path.join(skills, n, "agents", "openai.yaml")
-    if os.path.isfile(y):
-        (want if re.search(r"allow_implicit_invocation: *true", open(y).read()) else hidden).add(n)
+    v = policy.findall(open(y, encoding="utf-8").read()) if os.path.isfile(y) else []
+    if len(v) != 1:
+        missing.append(n)
+    else:
+        (want if v[0] == "true" else hidden).add(n)
+if missing:
+    sys.exit("FAIL: plugin skill(s) without an explicit allow_implicit_invocation in agents/openai.yaml: " + " ".join(missing))
 if not want | hidden:
-    sys.exit(f"FAIL: no agents/openai.yaml sidecars under {skills}")
+    sys.exit(f"FAIL: no plugin skills under {skills}")
 bad = sorted(got & hidden)
 if bad:
     sys.exit("FAIL: slash-only skill(s) implicitly listed: " + " ".join(bad))

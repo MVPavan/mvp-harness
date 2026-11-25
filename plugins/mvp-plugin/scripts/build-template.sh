@@ -114,11 +114,7 @@ done < <(git -C "$REPO" ls-files -z -- .claude .codex)
 # c. Tracked inputs match HEAD, and no index flag hides a working-tree change from
 #    that check (git ls-files -v: lowercase tag = assume-unchanged, S = skip-worktree).
 dirty="$(git -C "$REPO" status --porcelain --untracked-files=no -- "${INPUTS[@]}")"
-flagged=""
-while IFS= read -r -d '' rec; do   # one NUL-terminated record per path: the tag is its first two bytes
-  case "${rec:0:2}" in [a-z]\ | S\ ) flagged+="${rec}"$'\n' ;; esac
-done < <(git -C "$REPO" ls-files -v -z -- "${INPUTS[@]}")
-flagged="${flagged%$'\n'}"
+flagged="$(hp_index_flagged "$REPO" "${INPUTS[@]}")"
 if [ -n "$flagged" ]; then
   [ "$ALLOW_DIRTY" -eq 1 ] || die "tracked inputs carry an index flag (assume-unchanged or skip-worktree) that hides local changes; clear it (git update-index --no-assume-unchanged / --no-skip-worktree) or pass --allow-dirty:
 $flagged"

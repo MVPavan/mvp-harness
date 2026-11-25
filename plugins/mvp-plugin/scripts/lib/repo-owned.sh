@@ -36,3 +36,14 @@ hp_repo_owned_leaks() {
   done
   [ "$found" -eq 0 ]
 }
+
+# hp_is_repo_owned <rel>: true when <rel> (relative to .agents/skills) is an
+# HP_REPO_OWNED path or lies beneath one.
+hp_is_repo_owned() {
+  local p q
+  for p in "${HP_REPO_OWNED[@]}"; do
+    q="${p%/}"
+    case "$1" in "$q"|"$q"/*) return 0 ;; esac
+  done
+  return 1
+}

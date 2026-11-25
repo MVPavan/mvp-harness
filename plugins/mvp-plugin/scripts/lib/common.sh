@@ -72,6 +72,18 @@ hp_is_digest() {
   [ "${#1}" -eq 64 ]
 }
 
+# hp_index_flagged <repo> <pathspec...>: prints each tracked path under the
+# pathspecs whose index flag hides a working-tree change from `git status`
+# (git ls-files -v: lowercase tag = assume-unchanged, S = skip-worktree), one
+# `<tag> <path>` record per line; prints nothing when none is flagged.
+hp_index_flagged() {
+  local repo="$1" rec flagged=""; shift
+  while IFS= read -r -d '' rec; do   # one NUL-terminated record per path: the tag is its first two bytes
+    case "${rec:0:2}" in [a-z]\ | S\ ) flagged+="${rec}"$'\n' ;; esac
+  done < <(git -C "$repo" ls-files -v -z -- "$@")
+  printf '%s' "${flagged%$'\n'}"
+}
+
 # --- Skill availability per tool ---------------------------------------------
 # Skills ship as plugin components, so an adopted repo needs the plugin enabled
 # on each tool the developer uses. Detection goes through the tools' own JSON

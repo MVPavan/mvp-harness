@@ -268,17 +268,71 @@ check "it writes nothing" test "$(snap "$P")" = "$B"
 run "$C" --allow-dirty
 check "with --allow-dirty the publish (builder included) exits 0" rc_is 0
 
+# --- Case 8b (sol-U10 F2): index flags and the settings file gate before any write.
+for flag in assume-unchanged skip-worktree; do
+  C="$T/flag-$flag"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+  git -C "$C/ws" update-index "--$flag" .agents/skills/mvp-mode/SKILL.md
+  printf 'hidden local edit\n' >> "$C/ws/.agents/skills/mvp-mode/SKILL.md"
+  B="$(snap "$P")"; run "$C"
+  echo "-- a $flag tracked payload file with a hidden edit"
+  check "publish refuses ($flag)" rc_fail
+  check "it names the index flag ($flag)" has "$OUT" "index flag"
+  check "it writes nothing to the plugin ($flag)" test "$(snap "$P")" = "$B"
+done
+C="$T/settings-dirty"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+printf 'upstream\thttps://example.invalid/uncommitted\n' > "$C/ws/.repo-context/harness-settings.txt"
+B="$(snap "$P")"; run "$C"
+echo "-- an uncommitted change to .repo-context/harness-settings.txt"
+check "publish refuses without --allow-dirty" has "$OUT" "uncommitted changes"
+check "it names harness-settings.txt" has "$OUT" ".repo-context/harness-settings.txt"
+check "it writes nothing" test "$(snap "$P")" = "$B"
+
+# --- Case 8c (sol-U10 F1): only tracked payload files ship. ---------------------
+C="$T/untracked"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"; PL="$P/template/agents/skills"
+mkdir -p "$C/ws/.agents/skills/mvp-mode/__pycache__"
+printf 'local draft\n' > "$C/ws/.agents/skills/mvp-mode/u10-local-only.txt"
+printf 'x' > "$C/ws/.agents/skills/mvp-mode/__pycache__/u10-ignored.pyc"
+run "$C"
+echo "-- an untracked and an ignored file inside a shipped skill"
+check "publish exits 0" rc_is 0
+check "the untracked file stays out of the payload" absent "$PL/mvp-mode/u10-local-only.txt"
+check "the ignored file stays out of the payload" absent "$PL/mvp-mode/__pycache__"
+check "the template manifest does not list the untracked file" lacks "$P/template/harness-manifest.txt" "u10-local-only"
+
+# --- Case 8d (sol-U10 F3): every payload skill directory has its SKILL.md. ------
+C="$T/noentry"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+git -C "$C/ws" rm -q .agents/skills/demo/SKILL.md; git -C "$C/ws" commit -qm no-entry
+check "the fixture keeps demo's sidecar" present "$C/ws/.agents/skills/demo/agents/openai.yaml"
+B="$(snap "$P")"; run "$C"
+echo "-- a payload skill directory without SKILL.md"
+check "publish fails" rc_fail
+check "it names the directory" has "$OUT" "demo"
+check "it names the missing SKILL.md" has "$OUT" "SKILL.md"
+check "it writes nothing" test "$(snap "$P")" = "$B"
+
+# --- Case 8e (sol-U10 F4): planted pointers the install does not hold. ----------
+for plant in '.agents/skills/../inventory' '.codex/README.md'; do
+  C="$T/inv-${plant//[^a-zA-Z]/}"; make_ws "$C/ws"
+  printf '# readme\n' > "$C/ws/.codex/README.md"; git -C "$C/ws" add .codex/README.md
+  printf 'See `%s`.\n' "$plant" >> "$C/ws/.agents/skills/mvp-mode/SKILL.md"; commit_ws "$C" plant
+  run "$C"
+  echo "-- a shipped file names $plant"
+  check "publish fails ($plant)" rc_fail
+  check "the staged pointer check names it ($plant)" has "$OUT" "dead path $plant"
+done
+
 # --- Case 9: Git: ignored newline names, a wholly ignored tree, no Git. --------
 C="$T/newline"; make_ws "$C/ws"
 printf 'x' > "$C/ws/.agents/skills/demo/bad"$'\n'"name.pyc"
 run "$C"
 echo "-- Git-ignored edge cases"
-check "an ignored name with a newline stops the publish" has "$OUT" "newline or carriage return"
+check "an ignored name with a newline does not stop the publish" rc_is 0
+check "and stays out of the payload" absent "$C/ws/mvp-harness/plugins/mvp-plugin/template/agents/skills/demo/bad"$'\n'"name.pyc"
 C="$T/ignall"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
 printf '.agents/skills/\n' >> "$C/ws/.gitignore"
 git -C "$C/ws" rm -r -q --cached .agents/skills; git -C "$C/ws" commit -qam ignore-all
 B="$(snap "$P")"; run "$C"
-check "a wholly ignored .agents/skills stops the publish" has "$OUT" "ignores the whole source directory .agents/skills"
+check "a wholly ignored .agents/skills stops the publish" has "$OUT" "no tracked file under .agents/skills"
 check "and writes nothing" test "$(snap "$P")" = "$B"
 C="$T/nogit"; make_ws "$C/ws"
 mv "$C/ws/.git" "$C/ws.git-moved"
@@ -316,6 +370,16 @@ pi "$C/adopt.json" "imagegen=r0/imagegen/SKILL.md adopt=/h/.codex/plugins/cache/
 bash "$SMOKE" --parse-only "$C/adopt.json" "$M" > "$C/out" 2>&1; RC=$?
 check "--parse-only: listing .../skills/adopt/SKILL.md fails" rc_fail
 check "--parse-only: it names the slash-only skill" has "$OUT" "adopt"
+pi "$C/adopt-alias.json" "imagegen=r0/imagegen/SKILL.md adopt=r1/adopt/SKILL.md"
+sed -i 's#- `r0` = `/h/.codex/skills`#&\\n- `r1` = `/h/.codex/plugins/cache/mvp-harness/mvp-plugin/0.3.0/skills`#' "$C/adopt-alias.json"
+bash "$SMOKE" --parse-only "$C/adopt-alias.json" "$M" > "$C/out" 2>&1; RC=$?
+check "--parse-only: an aliased r1/adopt/SKILL.md row (r1 = the plugin skills/) fails" rc_fail
+check "--parse-only: it names the aliased slash-only skill" has "$OUT" "slash-only skill(s) implicitly listed: adopt"
+mkdir -p "$C/mkt/plugins/mvp-plugin"; cp -r "$M/plugins/mvp-plugin/skills" "$C/mkt/plugins/mvp-plugin/"
+rm "$C/mkt/plugins/mvp-plugin/skills/adopt/agents/openai.yaml"
+bash "$SMOKE" --parse-only "$C/none.json" "$C/mkt" > "$C/out" 2>&1; RC=$?
+check "--parse-only: zero matches with a missing adopt sidecar fails" rc_fail
+check "--parse-only: it names the skill without a policy" has "$OUT" "adopt"
 printf 'not json\n' > "$C/junk.json"
 bash "$SMOKE" --parse-only "$C/junk.json" "$M" > "$C/out" 2>&1; RC=$?
 check "--parse-only: an unrecognizable prompt result fails" rc_fail

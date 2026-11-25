@@ -6,9 +6,10 @@
 # The shipped skill tree is the template PAYLOAD (template/agents/skills), which
 # adopt lays into a repository's .agents/skills; the plugin's own skills/ holds
 # only the plugin-owned skills. Per publish-manifest.txt this script:
-#   1. stages the payload from .agents/skills, never a Git-ignored file and never
-#      a `repo-owned` path of the workshop's .repo-context/harness-settings.txt,
-#      and asserts no repo-owned path reached the stage;
+#   1. stages the payload from the tracked files of .agents/skills (never an
+#      untracked or Git-ignored file), never a `repo-owned` path of the
+#      workshop's .repo-context/harness-settings.txt, asserts no repo-owned path
+#      reached the stage and that every skill directory has its SKILL.md;
 #   2. regenerates the payload's router catalog and agents/openai.yaml sidecars,
 #      genericises it, and proves it and the plugin-owned skills provider- and
 #      project-neutral;
@@ -118,8 +119,23 @@ SETTINGS="$REPO/.repo-context/harness-settings.txt"
 printf '#### publish-plugin: %s -> %s%s\n' "$REPO" "$PLUGIN_DIR" "$([ $CHECK -eq 1 ] && printf ' (CHECK — dry run)')"
 
 # --- 0. Gates: clean trees, source commit. ------------------------------------
+# Every tracked input is gated here, before the first write to the plugin: the
+# payload and residue trees, the root guides, and the settings that select the
+# repo-owned paths and carry the stamped upstream. Index flags that hide a change
+# from `git status` (the builder's own check, lib/common.sh) are gated alike.
 SRC_COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-dirty_src="$(git -C "$REPO" status --porcelain -- .agents .claude .codex AGENTS.md CLAUDE.md 2>/dev/null | grep -v '^?? ' || true)"
+SRC_INPUTS=(.agents .claude .codex AGENTS.md CLAUDE.md .repo-context/harness-settings.txt)
+dirty_src="$(git -C "$REPO" status --porcelain -- "${SRC_INPUTS[@]}" 2>/dev/null | grep -v '^?? ' || true)"
+flagged_src="$(hp_index_flagged "$REPO" "${SRC_INPUTS[@]}")"
+if [ -n "$flagged_src" ]; then
+  if [ $ALLOW_DIRTY -eq 1 ]; then
+    note "WARN tracked inputs with an index flag ship their working-tree bytes (allowed by --allow-dirty):"
+    printf '%s\n' "$flagged_src" | sed 's/^/       source: /'
+  else
+    printf '%s\n' "$flagged_src" | sed 's/^/  source: /' >&2
+    die "tracked inputs carry an index flag (assume-unchanged or skip-worktree) that hides local changes; clear it (git update-index --no-assume-unchanged / --no-skip-worktree) or pass --allow-dirty"
+  fi
+fi
 dirty_plg="$(git -C "$MKT_DIR" status --porcelain 2>/dev/null || true)"
 if [ -n "$dirty_src" ] || [ -n "$dirty_plg" ]; then
   if [ $ALLOW_DIRTY -eq 1 ]; then
@@ -177,41 +193,36 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf -- "$STAGE"' EXIT
 PAYLOAD="$STAGE/payload"   # the staged payload, mirrored into $DEST
 
-# --- 2. Stage the payload: tracked and untracked-unignored files, minus repo-owned.
-# Git-ignored paths and repo-owned paths are hidden with `H` rules: `H` hides on the
-# sending side only, so --delete also clears copies a past publish left. Every
-# path is a LITERAL filter rule, never a pattern (rsync_literal).
-# rsync_literal <path>: sets REPLY to the path as a literal rsync pattern. With
-# no wildcard (*?[) rsync compares a rule literally and a backslash is plain;
-# with one, backslash escapes, so escape \ first, then * ? [.
-rsync_literal() {
-  local p="$1"
-  case "$p" in
-    *[*?[]*) p="${p//\\/\\\\}"; p="${p//\*/\\*}"; p="${p//\?/\\?}"; p="${p//\[/\\[}" ;;
-  esac
-  REPLY="$p"
-}
-HIDES="$STAGE/hides"; : > "$HIDES"
-git -C "$REPO" ls-files -z --others --ignored --exclude-standard --directory -- "$SRC_REL" > "$STAGE/ignored" \
-  || die "cannot list Git-ignored files under $SRC_REL"
+# --- 2. Stage the payload: the TRACKED files of $SRC_REL, minus repo-owned. -----
+# Git's NUL-delimited list decides what ships: an untracked or ignored file
+# inside a skill never does. A tracked file ships its working-tree bytes (the
+# gate above refused a change unless --allow-dirty); one deleted in the working
+# tree is left out.
+git -C "$REPO" ls-files -z -- "$SRC_REL" > "$STAGE/tracked" || die "cannot list the tracked files under $SRC_REL"
+: > "$STAGE/files"
 while IFS= read -r -d '' p; do
-  case "$p" in *$'\n'*|*$'\r'*)
-    die "Git-ignored path under $SRC_REL has a newline or carriage return in its name, which an rsync filter line cannot hold: rename or delete it" ;;
-  esac
-  # Git names the source dir itself (or a parent) when all of it is ignored:
-  # there is then no path below it to hide, so refuse rather than ship it all.
-  case "$p" in "$SRC_REL"/?*) ;; *)
-    die "Git ignores the whole source directory $SRC_REL (it lists '$p'): un-ignore it in the source harness, or fix the manifest's 'source' line" ;;
-  esac
-  rsync_literal "${p#"$SRC_REL"/}"; printf 'H /%s\n' "$REPLY" >> "$HIDES"
-done < "$STAGE/ignored"
-for p in "${HP_REPO_OWNED[@]}"; do rsync_literal "${p%/}"; printf 'H /%s\n' "$REPLY" >> "$HIDES"; done
-rsync -a --filter="merge $HIDES" "$REPO/$SRC_REL/" "$PAYLOAD/" || die "cannot stage $SRC_REL"
+  rel="${p#"$SRC_REL"/}"
+  hp_is_repo_owned "$rel" && continue
+  [ -e "$REPO/$p" ] || [ -L "$REPO/$p" ] || continue
+  printf '%s\0' "$rel" >> "$STAGE/files"
+done < "$STAGE/tracked"
+[ -s "$STAGE/files" ] || die "no tracked file under $SRC_REL to ship: track the skill tree in the source harness, or fix the manifest's 'source' line"
+mkdir -p "$PAYLOAD"
+rsync -a --from0 --files-from="$STAGE/files" "$REPO/$SRC_REL/" "$PAYLOAD/" || die "cannot stage $SRC_REL"
 # The boundary: whatever the filters did, no repo-owned path is in the stage.
 if leaks="$(hp_repo_owned_leaks "$PAYLOAD")"; then :; else
   die "repo-owned path(s) reached the staged payload: $(printf '%s' "$leaks" | tr '\n' ' ')"
 fi
-ok "staged $SRC_REL: $(find "$PAYLOAD" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ') skill dirs, no repo-owned path"
+# Every top-level entry is a skill directory with a regular SKILL.md: the counts
+# (the manifest's `expect`, publish-info.txt) are of this validated set.
+SKILL_COUNT=0
+while IFS= read -r -d '' e; do
+  n="${e##*/}"
+  [ -d "$e" ] && [ ! -L "$e" ] || die "staged payload entry '$n' is not a skill directory"
+  [ -f "$e/SKILL.md" ] && [ ! -L "$e/SKILL.md" ] || die "payload skill directory '$n' has no regular SKILL.md (its entry point)"
+  SKILL_COUNT=$((SKILL_COUNT + 1))
+done < <(find "$PAYLOAD" -mindepth 1 -maxdepth 1 -print0)
+ok "staged $SRC_REL: $SKILL_COUNT skill dirs, each with its SKILL.md, no repo-owned path"
 
 # --- 3. Provider-neutrality audit. -------------------------------------------
 # Every shipped text line matching an audit pattern must also match a neutral
@@ -300,7 +311,8 @@ while IFS= read -r e; do
 done < <(stale_entries)
 for e in "${EXPECTS[@]}"; do
   rel="${e%% *}"; want="$(printf '%s' "${e#* }" | tr -d ' ')"
-  got="$(find "$PLUGIN_DIR/$rel" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+  if [ "$rel" = "$DEST" ]; then got="$SKILL_COUNT"
+  else got="$(find "$PLUGIN_DIR/$rel" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"; fi
   [ "$got" = "$want" ] || die "expect $rel $want, found $got — update publish-manifest.txt if the change is intended"
   ok "$rel: $got entries (as expected)"
 done
@@ -406,7 +418,7 @@ ok "scripts/skill-catalog.py matches the source's"
   printf 'source-commit\t%s\n' "$SRC_COMMIT"
   printf 'published-at\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'skills\t%s\n' "$(find "$PLUGIN_DIR/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
-  printf 'payload-skills\t%s\n' "$(find "$PLUGIN_DIR/$DEST" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+  printf 'payload-skills\t%s\n' "$SKILL_COUNT"
   printf 'upstream\t%s\n' "$UPSTREAM"
 } > "$PLUGIN_DIR/publish-info.txt"
 ok "publish-info.txt stamped (source $SRC_COMMIT, v$VERSION)"
