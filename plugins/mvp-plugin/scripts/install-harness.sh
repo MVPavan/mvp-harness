@@ -289,15 +289,25 @@ elif command -v bd >/dev/null 2>&1; then
   # rewires the parent repository's hooks), and a failed status is not clean.
   top="$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null || true)"
   here="$(cd "$TARGET" && pwd -P)"
+  # A linked worktree (git worktree add) shares the main checkout's config and
+  # hooks: bd init or bd config there writes the main checkout's store.
+  linked=""
+  if [ -n "$top" ]; then
+    gd="$(git -C "$TARGET" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+    cd_="$(git -C "$TARGET" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    [ -n "$gd" ] && [ -n "$cd_" ] && [ "$gd" != "$cd_" ] && linked="$cd_"
+  fi
   pending=""; status_ok=0; status_err=""
-  if [ -n "$top" ] && [ "$top" = "$here" ]; then
+  if [ -n "$top" ] && [ "$top" = "$here" ] && [ -z "$linked" ]; then
     if pending="$(git -C "$TARGET" status --porcelain --untracked-files=all 2>/dev/null)"; then
       pending="${pending%%$'\n'*}"; status_ok=1
     else
       status_err="$(git -C "$TARGET" status 2>&1 >/dev/null | head -n 1 || true)"
     fi
   fi
-  if [ -f "$TARGET/.beads/metadata.json" ]; then
+  if [ -n "$linked" ]; then
+    hp_warn "beads left alone: $TARGET is a linked worktree of the repository at $linked (its config and hooks are shared); initialise or configure beads from the main checkout"
+  elif [ -f "$TARGET/.beads/metadata.json" ]; then
     hp_skip "beads already initialised (left as-is)"
   elif [ -z "$top" ]; then
     hp_warn "beads not initialised: $TARGET is not a Git work tree (bd init would create one and commit): run git init, commit, then re-run /mvp-plugin:adopt"
@@ -312,8 +322,9 @@ elif command -v bd >/dev/null 2>&1; then
   else
     hp_warn "bd init failed — run 'bd init' in the repo manually"
   fi
-  # Configure only a store that lives at the target, never a parent's.
-  if [ -f "$TARGET/.beads/metadata.json" ]; then
+  # Configure only a store that lives at the target, never a parent's or the
+  # main checkout's.
+  if [ -z "$linked" ] && [ -f "$TARGET/.beads/metadata.json" ]; then
     ( cd "$TARGET" && bd config set export.auto true >/dev/null 2>&1 ) || true
     url="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
     if [ -n "$url" ] && [ -f "$TARGET/.beads/config.yaml" ]; then

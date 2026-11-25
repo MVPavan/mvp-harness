@@ -133,6 +133,31 @@ if command -v bd >/dev/null 2>&1; then
   CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX7" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install11.log 2>&1
   chk "a failing git status says to resolve the Git error, not git init" 'grep -q "git status fails" $LOGS/install11.log && ! grep -q "run git init" $LOGS/install11.log && [ ! -e "$FIX7/.beads/metadata.json" ]'
   rm -rf "$FIX7"
+  # sol-U11-5: a linked worktree shares the main checkout's hooks and beads config.
+  # (a) Clean main without beads, its own hooksPath: adopt in the linked checkout
+  # leaves the main checkout's hooks and tree alone.
+  FIX8="$(mktemp -d)"; M8="$FIX8/main"; git init -q "$M8"; git -C "$M8" config user.email t@example.com; git -C "$M8" config user.name t
+  git -C "$M8" config core.hooksPath custom-hooks; git -C "$M8" commit --allow-empty -qm init
+  git -C "$M8" worktree add -q "$FIX8/wt" >/dev/null 2>&1
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX8/wt" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install12.log 2>&1
+  chk "adopt in a clean linked worktree leaves the main checkout's hooks and tree alone" '[ "$(git -C "$M8" config --get core.hooksPath)" = custom-hooks ] && [ ! -e "$M8/.beads" ] && [ -z "$(git -C "$M8" status --porcelain)" ] && grep -q "linked worktree" $LOGS/install12.log'
+  # (b) Main with an initialised store, export.auto false committed: adopt and
+  # update in the linked checkout leave the main store's config alone.
+  FIX9="$(mktemp -d)"; M9="$FIX9/main"; git init -q "$M9"; git -C "$M9" config user.email t@example.com; git -C "$M9" config user.name t; git -C "$M9" commit --allow-empty -qm init
+  ( cd "$M9" && BD_NON_INTERACTIVE=1 bd init --non-interactive --skip-agents >/dev/null 2>&1 && bd config set export.auto false >/dev/null 2>&1 )
+  git -C "$M9" add -A >/dev/null 2>&1; git -C "$M9" commit -qm beads >/dev/null 2>&1
+  git -C "$M9" worktree add -q "$FIX9/wt" >/dev/null 2>&1
+  before9="$(cat "$M9/.beads/config.yaml" 2>/dev/null | sha256sum)"
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX9/wt" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install13.log 2>&1
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX9/wt" bash "$PLUGIN/scripts/install-harness.sh" --update >$LOGS/install14.log 2>&1
+  chk "adopt and update in a linked worktree leave the main store's config alone" '[ -f "$M9/.beads/config.yaml" ] && [ "$(cat "$M9/.beads/config.yaml" | sha256sum)" = "$before9" ]'
+  # (c) sol-U11-5 note: an initialised parent store, adopt in a subdirectory.
+  P10="$FIX9/main"; mkdir -p "$P10/sub"; printf 'x\n' > "$P10/sub/keep.txt"; git -C "$P10" add sub/keep.txt; git -C "$P10" commit -qm sub
+  ( cd "$P10" && bd config set export.auto false >/dev/null 2>&1 )   # independent of case (b)
+  before10="$(cat "$P10/.beads/config.yaml" | sha256sum)"
+  CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$P10/sub" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install15.log 2>&1
+  chk "adopt in a subdirectory leaves an initialised parent store's config alone" '[ "$(cat "$P10/.beads/config.yaml" | sha256sum)" = "$before10" ]'
+  rm -rf "$FIX8" "$FIX9"
 else
   printf '  SKIP  bd not present\n'
 fi
