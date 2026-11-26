@@ -279,6 +279,50 @@ doc(){ HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$1" bash "$PC/
 has(){ grep -qF -- "$1" "$WORK/dlog"; }
 # fullsnap <dir>: every path, type, link target, mode and file hash, .git included.
 fullsnap(){ (cd "$1" && find . -printf '%p %y %l %m\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
+# writes <dir> <cmd...>: run <cmd> while inotify watches every directory under
+# <dir> (.git included, no link followed) for create, delete, modify, move,
+# attribute change and close-after-write; print the event count, or
+# "unavailable" (Linux only; the command runs either way). Events go to stderr.
+writes(){ python3 -I - "$@" <<'PY'
+import ctypes, os, select, subprocess, sys
+MASK = 0x2 | 0x4 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200
+names = {}
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK)
+    ok = fd >= 0
+    for top, _, _ in os.walk(sys.argv[1], followlinks=False):
+        wd = libc.inotify_add_watch(fd, top.encode(), MASK) if ok else -1
+        ok = wd >= 0
+        names[wd] = top
+except (AttributeError, OSError):
+    ok = False
+subprocess.run(sys.argv[2:])
+if not ok:
+    print("unavailable"); sys.exit(0)
+n = 0
+while select.select([fd], [], [], 0.2)[0]:
+    try:
+        buf = os.read(fd, 65536)
+    except BlockingIOError:
+        break
+    i = 0
+    while i < len(buf):
+        wd = int.from_bytes(buf[i:i + 4], "little", signed=True); mask = int.from_bytes(buf[i + 4:i + 8], "little")
+        ln = int.from_bytes(buf[i + 12:i + 16], "little")
+        if mask & MASK:
+            n += 1
+            print(f"event {mask:#x} {names.get(wd, '?')}/{buf[i + 16:i + 16 + ln].rstrip(bytes(1)).decode(errors='replace')}", file=sys.stderr)
+        i += 16 + ln
+print(n)
+PY
+}
+# docw <fix>: doc under writes; $seen holds the event count, the status is doctor's.
+docw(){ seen="$(writes "$1" bash -c 'HOME="$1" CLAUDE_PLUGIN_ROOT="$2" CLAUDE_PROJECT_DIR="$3" bash "$2/scripts/doctor.sh" >"$4" 2>&1; echo $? >"$4.rc"' _ "$DHOME" "$PC" "$1" "$WORK/dlog" 2>"$WORK/wlog")"
+  return "$(cat "$WORK/dlog.rc")"; }
+# no_writes <label>: the event count of the last docw is zero (or a SKIP without inotify).
+no_writes(){ if [ "$seen" = unavailable ]; then printf '  SKIP  inotify unavailable (%s)\n' "$1"
+  else chk "$1 (inotify: $seen write events)" '[ "$seen" = 0 ]'; fi; }
 # own_skill <fix> <name> <body-line>: a repo-owned skill, visible in the Claude view.
 own_skill(){ mkdir -p "$1/.agents/skills/$2"; printf -- '---\nname: %s\ndescription: Use when testing the doctor.\n---\n\n%s\n' "$2" "$3" > "$1/.agents/skills/$2/SKILL.md"
   printf 'repo-owned\t%s/\n' "$2" >> "$1/.repo-context/harness-settings.txt"
@@ -289,11 +333,14 @@ HAVE_YAML=0; python3 -c 'import yaml' 2>/dev/null && HAVE_YAML=1
 
 hdr "doctor: a clean adopt exits 0 and writes nothing"
 DR="$WORK/doctor"; mkfix "$DR"; adopt "$DR"
-before="$(fullsnap "$DR")"; doc "$DR"; rc=$?
+before="$(fullsnap "$DR")"; docw "$DR"; rc=$?
 chk "clean fixture: exit 0, no FAIL, no edited file" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && ! has "edited:"'
-chk "every stamped file hashed and matching" 'grep -q "PASS  [0-9]* stamped file(s) match the stamp" "$WORK/dlog"'
+# Every stamp row is hashed but the merged settings file (the wiring record's).
+nstamp="$(awk -F'\t' 'NF == 2 && $1 !~ /^#/ && $1 != "claude/settings.json"' "$DR/.harness-manifest.txt" | wc -l)"
+chk "every stamped file hashed and matching (exactly $nstamp)" 'has "PASS  $nstamp stamped file(s) match the stamp"'
 chk "the Claude view matches skill-layout.txt ($LAYOUT)" 'has "PASS  Claude view:"'
 chk "doctor wrote nothing in the fixture (.git included)" '[ "$(fullsnap "$DR")" = "$before" ]'
+no_writes "doctor made no transient write in the fixture (.git included)"
 if [ "$HAVE_YAML" -eq 1 ]; then chk "skill pointers checked and resolving" 'has "PASS  skill pointers in .agents/skills resolve"'; else printf '  SKIP  no PyYAML (skill pointers)\n'; fi
 
 hdr "doctor: deleted, edited, conflicted and tombstoned files"
@@ -339,9 +386,10 @@ rm "$WF"; rmdir "$DR/.github/workflows" "$DR/.github"
 MD="$DR/.git/bead-mirror"; mkdir -p "$MD"; printf '{}\n' > "$MD/switch.json"
 printf '{"started": "2000-01-01T00:00:00Z", "outcome": "failed", "exit": 5}\n' > "$MD/background.json"
 printf '{"holds": {"app-1": {"kind": "screen", "reason": "x", "since": "2000-01-01T00:00:00Z"}}}\n' > "$MD/state.json"
-before="$(fullsnap "$DR")"; doc "$DR"
+before="$(fullsnap "$DR")"; docw "$DR"
 chk "a failing, stale and held mirror is reported from its local state" 'has "WARN  bead mirror failing: the last background run ended failed (exit 5)" && has "WARN  bead mirror stale:" && has "WARN  bead mirror held: 1 bead(s) held: app-1 (screen)" && has "read from $MD/"'
 chk "reading the mirror state wrote nothing (.git included)" '[ "$(fullsnap "$DR")" = "$before" ]'
+no_writes "reading the mirror state made no transient write (.git included)"
 printf '{"started": "%s", "outcome": "done"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MD/background.json"; printf '{"holds": {}}\n' > "$MD/state.json"; doc "$DR"
 chk "a recent, finished, unheld mirror passes" 'has "PASS  bead mirror: last run finished, recent, nothing held"'
 rm "$MD/switch.json" "$MD/background.json" "$MD/state.json"; rmdir "$MD"
@@ -570,7 +618,7 @@ mv "$WR" "$WORK/wiring.moved"; doc "$D2"; rc=$?
 chk "a deleted wiring record beside the stamp: exit 3, INCOMPLETE" '[ "$rc" -eq 3 ] && has "INCOMPLETE  no .harness-wiring.txt beside the stamp" && has "#### INCOMPLETE: wiring record did not run"'
 mv "$WORK/wiring.moved" "$WR"
 cp -p "$CS" "$WORK/settings.real2"; printf '{"hooks": \n' > "$CS"; doc "$D2"; rc=$?
-chk "a malformed .claude/settings.json named by the wiring record exits 1" '[ "$rc" -eq 1 ] && has "FAIL  wiring: .claude/settings.json is malformed"'
+chk "a malformed .claude/settings.json named by the wiring record exits 1" '[ "$rc" -eq 1 ] && has "FAIL  .claude/settings.json is malformed"'
 cp -p "$WORK/settings.real2" "$CS"
 cp -p "$WR" "$WORK/wiring.real3"; printf 'settings-hook\t.claude/settings.json\t%064d\n' 0 >> "$WR"; nw="$(wc -l < "$WR")"; doc "$D2"; rc=$?
 chk "a settings-hook row with no event or command exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nw: malformed settings-hook row"'
@@ -595,6 +643,137 @@ else
 fi
 doc "$D2"; rc=$?
 chk "control: restored, exit 0" '[ "$rc" -eq 0 ] && ! has "INCOMPLETE"'
+
+# --- U14 round 6 (sol-U14-5): settings load strictly, launchers parse, declared names, links, mirror reservation
+D4="$WORK/doctor4"; mkfix "$D4"; adopt "$D4"
+S4="$D4/.repo-context/harness-settings.txt"; cp -p "$S4" "$WORK/settings4.real"
+
+hdr "doctor: the hook settings files load strictly on every run (C2)"
+cp -p "$D4/.codex/hooks.json" "$WORK/x4.real"; printf '{"hooks":\n' > "$D4/.codex/hooks.json"; doc "$D4"; rc=$?
+chk "a truncated .codex/hooks.json the record has no rows for fails, named" '[ "$rc" -eq 1 ] && has "FAIL  .codex/hooks.json is malformed"'
+cp -p "$WORK/x4.real" "$D4/.codex/hooks.json"
+N4="$WORK/doctor-nulls"; mkfix "$N4"; mkdir -p "$N4/.claude" "$N4/.codex"
+printf '{"hooks": null, "enabledPlugins": {}}\n' > "$N4/.claude/settings.json"
+printf '{"hooks": {}, "hooks": {"PreToolUse": []}}\n' > "$N4/.codex/hooks.json"
+git -C "$N4" add -A; git -C "$N4" commit -qm own; adopt "$N4"; doc "$N4"; rc=$?
+chk "a null hooks value and duplicate members fail, each named" '[ "$rc" -eq 1 ] && has "FAIL  .claude/settings.json: \"hooks\" is null, not an object" && has "FAIL  .codex/hooks.json is malformed (duplicate member"'
+
+hdr "doctor: an edited stamped launcher must still parse (C3)"
+BP="$D4/.claude/hooks/bd-prime.sh"; GP="$D4/.codex/hooks/autopilot-branch-guard.py"; cp -p "$BP" "$WORK/bp.real"; cp -p "$GP" "$WORK/gp.real"
+printf 'if\n' >> "$BP"; printf 'x = (\n' >> "$GP"; doc "$D4"; rc=$?
+chk "an edited shell and Python launcher that no longer parse fail, named" '[ "$rc" -eq 1 ] && has "FAIL  .claude/hooks/bd-prime.sh was edited and no longer parses" && has "FAIL  .codex/hooks/autopilot-branch-guard.py was edited and no longer parses"'
+cp -p "$WORK/bp.real" "$BP"; cp -p "$WORK/gp.real" "$GP"; printf '# local note\n' >> "$BP"; doc "$D4"; rc=$?
+chk "control: an edit that parses stays a WARN (exit 0)" '[ "$rc" -eq 0 ] && has "WARN  edited: .claude/hooks/bd-prime.sh" && ! has "no longer parses"'
+cp -p "$WORK/bp.real" "$BP"
+
+hdr "doctor: a repo skill declaring a stamped skill's name fails (C4)"
+mkdir -p "$D4/.agents/skills/own-note"; printf -- '---\nname: grilling\ndescription: A repo note.\n---\n' > "$D4/.agents/skills/own-note/SKILL.md"
+printf 'repo-owned\town-note\n' >> "$S4"; if [ "$LAYOUT" = per-skill ]; then ln -s ../../.agents/skills/own-note "$D4/.claude/skills/own-note"; fi
+doc "$D4"; rc=$?
+chk "both paths named, no collision PASS (exit 1)" '[ "$rc" -eq 1 ] && has "FAIL  collision: .agents/skills/own-note/SKILL.md declares the name \`grilling\` of the stamped .agents/skills/grilling/SKILL.md" && ! has "no repo-owned unit collides"'
+rm -r "$D4/.agents/skills/own-note"; rm -f "$D4/.claude/skills/own-note"; cp -p "$WORK/settings4.real" "$S4"
+
+hdr "doctor: a linked ownership or tombstone file fails, unread (C5, minor 1)"
+printf 'repo-owned\tgrilling\n' >> "$S4"; mv "$S4" "$WORK/linked-settings.txt"; ln -s "$WORK/linked-settings.txt" "$S4"; doc "$D4"; rc=$?
+chk "a linked harness-settings.txt: a FAIL naming the link, no collision PASS" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-settings.txt is reached through the link .repo-context/harness-settings.txt" && ! has "no repo-owned unit collides"'
+rm "$S4"; cp -p "$WORK/settings4.real" "$S4"
+printf 'teach\n' > "$WORK/linked-retired.txt"; ln -s "$WORK/linked-retired.txt" "$D4/.harness-retired.txt"; doc "$D4"; rc=$?
+chk "a linked .harness-retired.txt: a FAIL naming the link" '[ "$rc" -eq 1 ] && has "FAIL  .harness-retired.txt is a link (-> $WORK/linked-retired.txt)"'
+rm "$D4/.harness-retired.txt"
+
+if [ "$HAVE_YAML" -eq 1 ]; then
+hdr "doctor: a repo-owned skill may link inside the repo (M1)"
+own_skill "$D4" own-ref 'Nothing to call.'; mkdir -p "$D4/.agents/skills/own-ref/references" "$D4/docs"; printf '# Shared note\n' > "$D4/docs/note.md"
+ln -s ../../../../docs/note.md "$D4/.agents/skills/own-ref/references/note.md"; doc "$D4"; rc=$?
+chk "an in-repo link under a repo-owned skill passes (exit 0)" '[ "$rc" -eq 0 ] && ! has "linked entry"'
+printf '# outside\n' > "$WORK/outside-note.md"; ln -sfn "$WORK/outside-note.md" "$D4/.agents/skills/own-ref/references/note.md"; doc "$D4"; rc=$?
+chk "control: a link leaving the repo still fails, named" '[ "$rc" -eq 1 ] && has "FAIL  linked entry .agents/skills/own-ref/references/note.md"'
+rm -r "$D4/.agents/skills/own-ref" "$D4/docs"; rm -f "$D4/.claude/skills/own-ref"; cp -p "$WORK/settings4.real" "$S4"
+fi
+
+hdr "doctor: only hook commands are checked for machine paths (M2)"
+CS4="$D4/.claude/settings.json"; cp -p "$CS4" "$WORK/cs4.real"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["permissions"]={"deny":["Read(/home/*/.ssh/**)"]}; json.dump(d,open(p,"w"),indent=2)' "$CS4"; doc "$D4"; rc=$?
+chk "a permission rule naming /home/ passes (exit 0)" '[ "$rc" -eq 0 ] && has "PASS  .claude/settings.json hook commands are portable" && ! has "machine-local"'
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["SessionStart"].append({"matcher":"","hooks":[{"type":"command","command":"/home/me/x.sh"}]}); json.dump(d,open(p,"w"),indent=2)' "$CS4"; doc "$D4"; rc=$?
+chk "control: a hook command with /home/ fails" '[ "$rc" -eq 1 ] && has "contains a machine-local absolute path"'
+cp -p "$WORK/cs4.real" "$CS4"
+
+hdr "doctor: a reserved background run is not a finished one (M3)"
+MD4="$D4/.git/bead-mirror"; mkdir -p "$MD4"; printf '{}\n' > "$MD4/switch.json"; NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"started":"%s","supervisor":123,"outcome":null,"run":"sample"}\n' "$NOW" > "$MD4/background.json"; doc "$D4"
+chk "a fresh reservation: in progress, not finished" 'has "INFO  bead mirror: a background run is in progress (started $NOW)" && ! has "last run finished"'
+printf '{"started":"2000-01-01T00:00:00Z","outcome":null}\n' > "$MD4/background.json"; doc "$D4"
+chk "a day-old reservation warns" 'has "WARN  bead mirror: a background run started 2000-01-01T00:00:00Z, over a day ago, never finished"'
+printf '{broken\n' > "$MD4/background.json"; printf '{"time":"%s"}\n' "$NOW" > "$MD4/digest.json"; doc "$D4"
+chk "an unreadable background.json warns, named, no finished PASS" 'has "WARN  bead mirror: $MD4/background.json cannot be read" && ! has "last run finished"'
+rm "$MD4"/*.json; rmdir "$MD4"
+
+hdr "doctor: a rule appended after the ignore block is not an edit of it (M5)"
+cp -p "$D4/.gitignore" "$WORK/gi4.real"; printf 'my-local-build/\n' >> "$D4/.gitignore"; doc "$D4"; rc=$?
+chk "an appended rule: exit 0, the block matches" '[ "$rc" -eq 0 ] && ! has "harness block was edited" && has "PASS  wiring record:"'
+cp -p "$WORK/gi4.real" "$D4/.gitignore"; sed -i '/^\.serena\/$/d' "$D4/.gitignore"; doc "$D4"
+chk "control: a line removed from the block is an edit" 'has "WARN  wiring: the .gitignore harness block was edited"'
+cp -p "$WORK/gi4.real" "$D4/.gitignore"
+
+hdr "doctor: a conflict file stays visible after its entry is retired (M6)"
+K6="$WORK/doctor-conflict"; mkfix "$K6"; adopt "$K6"; GT="$PC/template/agents/skills/grilling/SKILL.md"; cp -p "$GT" "$WORK/grilling-skill.tpl"
+printf '\nLocal note.\n' >> "$K6/.agents/skills/grilling/SKILL.md"; printf '\nUpstream note.\n' >> "$GT"; regen; hs_in "$K6" --update; doc "$K6"
+chk "the conflict is listed once while its entry is stamped" '[ -f "$K6/.agents/skills/grilling/SKILL.md.template-new" ] && [ "$(grep -c "unresolved update conflict: .agents/skills/grilling/SKILL.md.template-new" "$WORK/dlog")" -eq 1 ]'
+rm "$GT"; regen; hs_in "$K6" --update; doc "$K6"
+chk "after the release drops the entry: still listed, once" '[ -f "$K6/.agents/skills/grilling/SKILL.md.template-new" ] && [ "$(grep -c "WARN  unresolved update conflict: .agents/skills/grilling/SKILL.md.template-new" "$WORK/dlog")" -eq 1 ]'
+cp -p "$WORK/grilling-skill.tpl" "$GT"; regen
+
+hdr "doctor: Codex trust counts only the current hook identities (M8)"
+mkdir -p "$WORK/codexstub" "$WORK/codexhome"; printf '#!/bin/sh\nprintf "[]\\n"\n' > "$WORK/codexstub/codex"; chmod +x "$WORK/codexstub/codex"
+trustcfg(){ python3 - "$D4" "$1" > "$WORK/codexhome/config.toml" <<'PY'
+import json, sys
+t, mode = sys.argv[1], sys.argv[2]
+h = json.load(open(t + "/.codex/hooks.json"))["hooks"]
+ids = [f"{ev}:{i}:{j}" for ev, gs in h.items() for i, g in enumerate(gs) for j, _ in enumerate(g["hooks"])]
+if mode == "old":
+    ids = [f"OldEvent:0:{k}" for k in range(len(ids))]
+print(f'[projects."{t}"]\ntrust_level = "trusted"\n')
+for x in ids:
+    print(f'[hooks.state."{t}/.codex/hooks.json:{x}"]\ntrusted_hash = "x"\n')
+PY
+}
+trustcfg old; ( PATH="$WORK/codexstub:$PATH" CODEX_HOME="$WORK/codexhome" doc "$D4" ); rc=$?
+chk "obsolete approvals do not count: not live" 'has "PASS  codex: project trust_level=trusted" && has "WARN  codex: 0/5 repo hooks approved" && ! has "hooks.json is live"'
+trustcfg now; ( PATH="$WORK/codexstub:$PATH" CODEX_HOME="$WORK/codexhome" doc "$D4" ); rc=$?
+chk "control: the current identities approved, hashes stated unverified" 'has "PASS  codex: 5/5 current repo hook identities approved (hooks.state; hashes not verified)"'
+
+hdr "doctor: the execute bit is required only of launchers (M9)"
+printf 'helper() { :; }\n' > "$D4/.claude/hooks/helper.sh"; doc "$D4"; rc=$?
+chk "an unwired, non-executable helper passes (exit 0)" '[ "$rc" -eq 0 ] && ! has "not executable"'
+chmod -x "$D4/.claude/hooks/bd-prime.sh"; doc "$D4"; rc=$?; chmod +x "$D4/.claude/hooks/bd-prime.sh"
+chk "control: a stamped launcher without it fails" '[ "$rc" -eq 1 ] && has "FAIL  not executable: .claude/hooks/bd-prime.sh"'
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["SessionStart"].append({"matcher":"","hooks":[{"type":"command","command":"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/helper.sh"}]}); json.dump(d,open(p,"w"),indent=2)' "$CS4"; doc "$D4"; rc=$?
+chk "a repo script a settings hook runs needs it" '[ "$rc" -eq 1 ] && has "FAIL  not executable: .claude/hooks/helper.sh"'
+cp -p "$WORK/cs4.real" "$CS4"; rm "$D4/.claude/hooks/helper.sh"
+
+hdr "doctor: a linked .github fails before the workflow lookup (minor 2)"
+mkdir -p "$WORK/gh-outside"; ln -s "$WORK/gh-outside" "$D4/.github"; doc "$D4"; rc=$?
+chk "a linked .github with no workflow behind it: a FAIL naming the link" '[ "$rc" -eq 1 ] && has "FAIL  .github/workflows/bead-reference-check.yml is reached through the link .github" && ! has "has not opted in"'
+rm "$D4/.github"
+
+if [ "$(id -u)" -ne 0 ]; then
+hdr "doctor: an unreadable stamped file or settings parent is incomplete (minor 4)"
+chmod 000 "$D4/.codex/rules/default.rules"; doc "$D4"; rc=$?; chmod 644 "$D4/.codex/rules/default.rules"
+chk "an unreadable stamped file: exit 3, INCOMPLETE naming it, later checks run" '[ "$rc" -eq 3 ] && has "INCOMPLETE  .codex/rules/default.rules cannot be read" && has "wiring record:" && ! has "Traceback"'
+chmod 000 "$D4/.codex"; doc "$D4"; rc=$?; chmod 755 "$D4/.codex"
+# (exit 1, not 3: skill-catalog.py also fails resolving pointers into the unreadable tree.)
+chk "an inaccessible settings parent: INCOMPLETE naming it, the mirror still checked" '[ "$rc" -ne 0 ] && has "INCOMPLETE  .codex/hooks.json cannot be inspected" && has "bead mirror" && ! has "Traceback"'
+fi
+
+if [ -f "$D4/.beads/config.yaml" ]; then
+hdr "doctor: a bare sync.remote: is not set (minor 5)"
+cp -p "$D4/.beads/config.yaml" "$WORK/bc4.real"; grep -v '^sync\.remote:' "$WORK/bc4.real" > "$D4/.beads/config.yaml"; printf 'sync.remote:\n' >> "$D4/.beads/config.yaml"; doc "$D4"
+chk "an empty value: not set (the repo has an origin)" 'has "WARN  beads sync.remote not set although the repo has an origin" && ! has "PASS  beads sync.remote set"'
+cp -p "$WORK/bc4.real" "$D4/.beads/config.yaml"
+fi
+doc "$D4"; rc=$?
+chk "control: the round-6 fixture restored, exit 0" '[ "$rc" -eq 0 ] && ! has "INCOMPLETE"'
 
 hdr "doctor: the workshop is not checked"
 doc "$W"; rc=$?

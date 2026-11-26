@@ -19,11 +19,16 @@ Checks, in order:
   stamped file is hashed and counted matching, listed edited (W) or missing (F); a file reached through a link is
   not hashed (F). A tombstoned unit (.harness-retired.txt) is reported retired,
   never missing. .claude/settings.json is merged, not copied: its entries are
-  the wiring record's. A `<file>.template-new` beside a stamped file is listed.
+  the wiring record's. A stamped file that cannot be read is incomplete. Every
+  `*.template-new` under .agents, .claude, .codex (and beside the root
+  AGENTS.md/CLAUDE.md) is listed once, stamped or not. A linked
+  .harness-retired.txt fails, unread.
 - repo-owned (.repo-context/harness-settings.txt, the installer's reader
   hp_read_repo_owned): an invalid line, or a repo-owned path that is, holds or
   lies under a stamped unit, fails; so does an unstamped .agents/skills entry
-  that differs from a stamped skill only in case.
+  that differs from a stamped skill only in case, or an unstamped SKILL.md that
+  declares a stamped one's `name:`. A linked settings file fails, unread, and
+  then no collision PASS is given.
 - the Claude view against <layout>: a missing, dangling, wrong or real-copy
   view fails.
 - routes.md `Replaces` lines, as skill-catalog.py parses and resolves them
@@ -32,6 +37,11 @@ Checks, in order:
   unit that is not installed fails; an old unit no longer in the stamp is a
   stale mapping (W); an old unit whose stamp digest (fork's unit_digest)
   differs from the line's baseline has drifted (W).
+- .claude/settings.json and .codex/hooks.json, loaded strictly every run: a
+  link, invalid JSON, a non-object or a non-object `hooks` fails; a Claude hook
+  command with a machine-local path fails. Stamped launchers and the hook
+  scripts a command runs must be executable; an edited stamped launcher must
+  still parse (bash -n, or an in-memory compile).
 - .harness-wiring.txt: missing beside a stamp, or a settings file it names
   that cannot be read, is incomplete; a malformed row, an unknown kind, an
   unsafe path or a settings file that is not a JSON object fails naming it; each recorded link, created file, gitignore block,
@@ -44,7 +54,8 @@ Checks, in order:
   fails; the mirror's local state beside the switch
   (<git common dir>/bead-mirror/: switch.json, background.json, digest.json,
   state.json), read as files with no git write, network or gh call, reports a
-  failing, stale or held mirror. Git's resolved common dir is the boundary
+  failing, stale or held mirror (only outcome "done" is finished; a
+  reservation with no outcome is in progress, a WARN after a day). Git's resolved common dir is the boundary
   (linked worktrees keep working); a link at bead-mirror/ or at a state file
   beneath it fails naming the path, and that state is not read.
 
@@ -143,27 +154,60 @@ def check_stamp(T: Path, stamp: dict[str, str], tombs: list[str], owned: list[st
                 continue
             if under(sub, owned) is not None:
                 continue  # a repo-owned collision, reported by check_owned
-        link = linked_part(T, drel)
         p = T / drel
+        try:
+            link = linked_part(T, drel)
+            present, isfile = p.exists(), p.is_file()
+        except OSError as e:
+            incomplete("stamp", f"{drel} cannot be inspected ({e}); not hashed")
+            continue
         if link is not None:
             out("F", f"{drel}: reached through the link {link}; not hashed (doctor never follows a link out of the repo)")
             continue
-        if not p.exists():
+        if not present:
             out("F", f"missing: {drel} (stamped; run update to restore it, or tombstone its unit in .harness-retired.txt)")
             continue
-        if not p.is_file():
+        if not isfile:
             out("F", f"{drel}: stamped as a file, found {'a directory' if p.is_dir() else 'something else'}")
             continue
-        if sha(p) == digest:
+        try:
+            same = sha(p) == digest
+        except OSError as e:
+            incomplete("stamp", f"{drel} cannot be read ({e}); not hashed")
+            continue
+        if same:
             match += 1
         else:
             out("W", f"edited: {drel} (differs from the stamp; update keeps it and offers {drel}.template-new on an upstream change)")
-        if os.path.lexists(str(p) + ".template-new"):
-            out("W", f"unresolved update conflict: {drel}.template-new (reconcile, then delete it)")
     if stamp:
         out("P", f"{match} stamped file(s) match the stamp")
     for t in sorted(retired):
         out("I", f"retired: {t} (tombstoned in .harness-retired.txt; update never lays it again)")
+
+
+CONFLICT_ROOTS = (".agents", ".claude", ".codex")
+CONFLICT_FILES = ("AGENTS.md", "CLAUDE.md")
+
+
+def check_conflicts(T: Path) -> None:
+    """Every `*.template-new` the installer may have left under its managed
+    roots (and beside the root AGENTS.md/CLAUDE.md), stamped or not: a conflict
+    stays visible after a release retires its entry. No link is followed."""
+    found: list[str] = []
+    for f in CONFLICT_FILES:
+        if os.path.lexists(T / (f + ".template-new")):
+            found.append(f + ".template-new")
+    for r in CONFLICT_ROOTS:
+        if (T / r).is_symlink() or not (T / r).is_dir():
+            continue
+        for top, dirs, files in os.walk(T / r, followlinks=False):
+            if Path(top) == T / ".claude":
+                dirs[:] = [d for d in dirs if d != "worktrees"]  # Claude Code's own checkouts, not the harness
+            for n in dirs + files:
+                if n.endswith(".template-new"):
+                    found.append(str((Path(top) / n).relative_to(T)))
+    for rel in sorted(found):
+        out("W", f"unresolved update conflict: {rel} (reconcile, then delete it)")
 
 
 def dotted(rel: str) -> str:
@@ -183,7 +227,56 @@ def stamped_units(stamp: dict[str, str]) -> set[str]:
     return units
 
 
-def check_owned(T: Path, AS: Path, stamp: dict[str, str], owned: list[str], tombs: list[str]) -> None:
+def declared_name(skill_md: Path) -> str | None:
+    """The `name:` a SKILL.md declares (YAML when PyYAML is there, else the
+    plain `name:` line of its frontmatter), or None."""
+    block = sc._frontmatter_block(skill_md.read_text(encoding="utf-8", errors="replace"))
+    try:
+        import yaml
+        try:
+            fields = yaml.safe_load(block)
+        except yaml.YAMLError:
+            fields = None
+        name = fields.get("name") if isinstance(fields, dict) else None
+        return name if isinstance(name, str) else None
+    except ImportError:
+        m = re.search(r"^name:[ \t]*(.*?)[ \t]*$", block, re.M)
+        return m.group(1).strip("'\"") or None if m else None
+
+
+def name_clashes(T: Path, AS: Path, stamp: dict[str, str], tombs: list[str]) -> int:
+    """A stamped skill and an unstamped one declaring the same `name:` (the
+    catalog resolves a slash call by declared name): a FAIL naming both."""
+    if not AS.is_dir() or linked_part(T, ".agents/skills") is not None:
+        return 0
+    by_name: dict[str, list[tuple[str, bool]]] = {}
+    for md in sorted(AS.glob("*/SKILL.md")):
+        rel = str(md.relative_to(T))
+        if linked_part(T, rel) is not None:
+            continue  # a link: reported by the stamp or catalog check, never read
+        srel = rel[1:]
+        stamped = srel in stamp and under(md.parent.name, tombs) is None
+        try:
+            name = declared_name(md)
+        except OSError as e:
+            incomplete("name collisions", f"{rel} cannot be read ({e}); its declared name is not checked")
+            continue
+        if name:
+            by_name.setdefault(name, []).append((rel, stamped))
+    clash = 0
+    for name, entries in sorted(by_name.items()):
+        ours = [r for r, s in entries if s]
+        theirs = [r for r, s in entries if not s]
+        for o in ours:
+            for t in theirs:
+                out("F", f"collision: {t} declares the name `{name}` of the stamped {o}; /{name} resolves to one "
+                         "of them: rename the repo skill's `name:`")
+                clash += 1
+    return clash
+
+
+def check_owned(T: Path, AS: Path, stamp: dict[str, str], owned: list[str], tombs: list[str],
+                owned_ok: bool = True) -> None:
     units = stamped_units(stamp)
     low = {u.lower(): u for u in units}
     clash = 0
@@ -204,7 +297,8 @@ def check_owned(T: Path, AS: Path, stamp: dict[str, str], owned: list[str], tomb
             if e.name not in skills and s is not None and under(s, tombs) is None:
                 out("F", f"collision: .agents/skills/{e.name} differs from the stamped skill {s} only in case; rename one")
                 clash += 1
-    if not clash:
+    clash += name_clashes(T, AS, stamp, tombs)
+    if not clash and owned_ok:
         out("P", f"no repo-owned unit collides with a stamped one ({len(owned)} repo-owned)")
 
 
@@ -269,7 +363,7 @@ def unit_id(unit) -> tuple[str, str]:
     return "skill", parts[0]
 
 
-def check_routes(T: Path, AS: Path, stamp: dict[str, str]) -> None:
+def check_routes(T: Path, AS: Path, stamp: dict[str, str], owned: list[str]) -> None:
     rel = f".agents/skills/{ROUTER}/routes.md"
     routes = AS / ROUTER / "routes.md"
     if linked_part(T, rel):
@@ -285,7 +379,7 @@ def check_routes(T: Path, AS: Path, stamp: dict[str, str]) -> None:
             incomplete("routes.md Replaces", "routes.md Replaces lines not checked: skill-catalog.py needs PyYAML "
                        "for python3 to resolve them (pip install pyyaml)")
         return
-    sc.contain(T)
+    sc.contain(T, owned)
     skills = sc.load_skills(AS)
     _, replacements, _ = sc.read_routes(AS, T, skills)
     for r in replacements:
@@ -307,6 +401,139 @@ def check_routes(T: Path, AS: Path, stamp: dict[str, str]) -> None:
         out("I", f"routes.md: {len(replacements)} Replaces line(s) checked")
 
 
+# --- hook settings and launchers ---------------------------------------------
+SETTINGS_FILES = (".claude/settings.json", ".codex/hooks.json")
+MACHINE_PATH = re.compile(r"/home/|/Users/|/data/codes")
+
+
+def hook_commands(doc: dict) -> list[str]:
+    """Every hook `command` string of a parsed settings document."""
+    cmds: list[str] = []
+    hooks = doc.get("hooks")
+    for groups in (hooks.values() if isinstance(hooks, dict) else []):
+        for g in groups if isinstance(groups, list) else []:
+            for h in (g.get("hooks") if isinstance(g, dict) and isinstance(g.get("hooks"), list) else []):
+                if isinstance(h, dict) and isinstance(h.get("command"), str):
+                    cmds.append(h["command"])
+    return cmds
+
+
+def check_settings(T: Path) -> dict[str, object]:
+    """Load each present hook settings file strictly (merge-settings' loader:
+    no duplicate member, no NaN), every run. Returns label -> the parsed
+    object, or None when it is a link, malformed or unreadable (reported here);
+    an absent file is left out."""
+    docs: dict[str, object] = {}
+    for label in SETTINGS_FILES:
+        p = T / label
+        try:
+            link = linked_part(T, label)
+            present, isfile = os.path.lexists(p), p.is_file()
+        except OSError as e:
+            incomplete("hook settings", f"{label} cannot be inspected ({e}); not checked")
+            docs[label] = None
+            continue
+        if link is not None:
+            out("F", f"{label} is reached through the link {link}; not read (doctor never follows a link)")
+            docs[label] = None
+            continue
+        if not present:
+            if label == ".claude/settings.json":
+                out("W", ".claude/settings.json absent: Claude Code hooks are not wired (run update)")
+            continue
+        if not isfile:
+            out("F", f"{label} is not a regular file; not read")
+            docs[label] = None
+            continue
+        doc = load_json(p)
+        if isinstance(doc, ValueError) or (not isinstance(doc, Exception) and not isinstance(doc, dict)):
+            out("F", f"{label} is malformed ({doc if isinstance(doc, ValueError) else 'not a JSON object'}): "
+                     "its hooks cannot load; repair it, then run update")
+            docs[label] = None
+            continue
+        if isinstance(doc, Exception):
+            incomplete("hook settings", f"{label} cannot be read ({doc}); not checked")
+            docs[label] = None
+            continue
+        if "hooks" in doc and not isinstance(doc["hooks"], dict):
+            out("F", f"{label}: \"hooks\" is {json.dumps(doc['hooks'])[:40]}, not an object: no hook in it loads; "
+                     "repair it, then run update")
+        docs[label] = doc
+    c = docs.get(".claude/settings.json")
+    if isinstance(c, dict):
+        bad = [cmd for cmd in hook_commands(c) if MACHINE_PATH.search(cmd)]
+        for cmd in bad:
+            out("F", f".claude/settings.json: hook command {cmd!r} contains a machine-local absolute path")
+        if not bad:
+            out("P", ".claude/settings.json hook commands are portable ($CLAUDE_PROJECT_DIR / relative)")
+        ekm = c.get("extraKnownMarketplaces")
+        if not (isinstance(ekm, dict) and "mvp-harness" in ekm):
+            out("W", ".claude/settings.json lacks extraKnownMarketplaces.mvp-harness (run update)")
+    return docs
+
+
+def parse_error(p: Path) -> str | None:
+    """Why <p> (a .sh or .py launcher) does not parse, or None. Syntax only:
+    `bash -n` with no rc file and a bare environment; Python is compiled in
+    memory (nothing imported, no bytecode written)."""
+    if p.suffix == ".py":
+        try:
+            compile(p.read_bytes(), str(p), "exec", dont_inherit=True)
+        except (SyntaxError, ValueError) as e:
+            return f"{type(e).__name__}: {e}"
+        return None
+    r = subprocess.run(["bash", "--norc", "--noprofile", "-n", str(p)], capture_output=True, text=True,
+                       env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, stdin=subprocess.DEVNULL, cwd="/")
+    if r.returncode == 0:
+        return None
+    lines = r.stderr.replace(str(p) + ": ", "").strip().splitlines()
+    return lines[-1] if lines else f"bash -n exit {r.returncode}"
+
+
+def check_hooks(T: Path, stamp: dict[str, str], docs: dict[str, object]) -> None:
+    """Stamped launchers and the hook scripts a settings command runs must be
+    executable; an edited stamped launcher must still parse. Other files in
+    the hooks folders (sourced helpers) are not checked."""
+    want: dict[str, str] = {}
+    for rel in stamp:
+        if rel.startswith(("claude/hooks/", "codex/hooks/")) and rel.endswith((".sh", ".py")):
+            want[dotted(rel)] = "stamped"
+    for label, doc in docs.items():
+        if isinstance(doc, dict):
+            for cmd in hook_commands(doc):
+                for ref in ms.script_runs(cmd):
+                    want.setdefault(ref, f"run by {label}")
+    for hd in (".claude/hooks", ".codex/hooks"):
+        try:
+            link = linked_part(T, hd)
+        except OSError:
+            continue  # reported per file below
+        if link is not None:
+            out("F", f"{hd} is reached through the link {link}; its hooks are not checked")
+    for drel in sorted(want):
+        p = T / drel
+        try:
+            if linked_part(T, drel) is not None or not p.is_file():
+                continue  # a link is reported above or by the stamp; a gone file by the stamp or wiring
+            mode = p.stat().st_mode
+        except OSError as e:
+            if want[drel] != "stamped":  # a stamped one is already named by the stamp check
+                incomplete("hooks", f"{drel} cannot be inspected ({e}); not checked")
+            continue
+        if not mode & 0o111:
+            out("F", f"not executable: {drel} (chmod +x)")
+        srel = drel[1:] if drel.startswith(".") else drel
+        if srel in stamp:
+            try:
+                edited = sha(p) != stamp[srel]
+                why = parse_error(p) if edited else None
+            except OSError as e:
+                incomplete("hooks", f"{drel} cannot be read ({e}); not parsed")
+                continue
+            if why:
+                out("F", f"{drel} was edited and no longer parses ({why}): the hook fails at run time")
+
+
 # --- wiring ------------------------------------------------------------------
 def load_json(p: Path):
     try:
@@ -315,7 +542,7 @@ def load_json(p: Path):
         return exc
 
 
-def check_wiring(T: Path, stamped: bool) -> None:
+def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
     W = T / ".harness-wiring.txt"
     if W.is_symlink():
         out("F", f".harness-wiring.txt is a link (-> {os.readlink(W)}); not read")
@@ -327,7 +554,7 @@ def check_wiring(T: Path, stamped: bool) -> None:
         else:
             out("W", "no .harness-wiring.txt: what the installer wired outside the stamp cannot be checked (run update)")
         return
-    docs: dict[str, object] = {}
+    docs = dict(docs)  # check_settings' parsed documents (None: reported there)
     bad = good = 0
     try:
         rows = fu.read_lines(W)
@@ -363,24 +590,8 @@ def check_wiring(T: Path, stamped: bool) -> None:
                 bad += 1
                 continue
             if label not in docs:
-                p = T / label
-                link = linked_part(T, label)
-                if link is not None:
-                    out("F", f"{label} is reached through the link {link}; not read")
-                    docs[label] = None
-                elif not p.is_file():
-                    incomplete("wiring record", f"wiring: {label} is absent, so its settings rows are not checked")
-                    docs[label] = None
-                else:
-                    doc = load_json(p)
-                    if isinstance(doc, ValueError) or (not isinstance(doc, Exception) and not isinstance(doc, dict)):
-                        why = doc if isinstance(doc, ValueError) else "not a JSON object"
-                        out("F", f"wiring: {label} is malformed ({why}); its settings rows are not checked")
-                        doc = None
-                    elif isinstance(doc, Exception):
-                        incomplete("wiring record", f"wiring: {label} cannot be read ({doc}); its settings rows are not checked")
-                        doc = None
-                    docs[label] = doc
+                incomplete("wiring record", f"wiring: {label} is absent, so its settings rows are not checked")
+                docs[label] = None
             doc = docs[label]
             if doc is None:
                 bad += 1
@@ -409,12 +620,16 @@ def check_wiring(T: Path, stamped: bool) -> None:
                 out("W", "wiring: the .gitignore harness block is gone")
                 bad += 1
                 continue
+            # The block is the installer's fixed lines from the marker; a rule
+            # the repo appended right after it is not part of it, so any
+            # contiguous prefix (up to the first blank line) may match.
             i = lines.index(marker)
             j = i
             while j < len(lines) and lines[j] != "":
                 j += 1
-            fp = hashlib.sha256(json.dumps(lines[i:j], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            if fp == val:
+            fps = {hashlib.sha256(json.dumps(lines[i:k], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                   for k in range(i + 1, j + 1)}
+            if val in fps:
                 good += 1
             else:
                 out("W", "wiring: the .gitignore harness block was edited since the installer added it")
@@ -496,10 +711,10 @@ def check_mirror(T: Path, plugin: Path) -> None:
     cmd = plugin / "template" / "claude" / "hooks" / "bead-mirror.py"
     installed = T / MIRROR
     check = "workflow comparison"
-    if not os.path.lexists(wf):
-        out("I", f"bead mirror: no {WORKFLOW} (the project has not opted in to the pull-request check)")
-    elif linked_part(T, WORKFLOW):
+    if linked_part(T, WORKFLOW):
         out("F", f"{WORKFLOW} is reached through the link {linked_part(T, WORKFLOW)}; not compared")
+    elif not os.path.lexists(wf):
+        out("I", f"bead mirror: no {WORKFLOW} (the project has not opted in to the pull-request check)")
     elif not cmd.is_file():
         incomplete(check, f"bead mirror: cannot compare {WORKFLOW}: this plugin has no {cmd.relative_to(plugin)}")
     elif linked_part(T, MIRROR):
@@ -543,12 +758,24 @@ def check_mirror(T: Path, plugin: Path) -> None:
     problems = 0
     now = time.time()
     bg = read_json(md / "background.json")
+    if os.path.lexists(md / "background.json") and not isinstance(bg, dict):
+        out("W", f"bead mirror: {md / 'background.json'} cannot be read — {src}")
+        problems += 1
     started = parse_iso(bg.get("started")) if isinstance(bg, dict) else None
     outcome = bg.get("outcome") if isinstance(bg, dict) else None
     if isinstance(outcome, str) and outcome != "done":
         extra = f" (exit {bg['exit']})" if isinstance(bg.get("exit"), int) else ""
         out("W", f"bead mirror failing: the last background run ended {outcome}{extra}; log: {md / 'log'} — {src}")
         problems += 1
+    pending = isinstance(bg, dict) and outcome is None and started is not None
+    if pending:
+        # The reservation the mirror writes before its worker starts: not finished.
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(started))
+        if time.time() - started > STALE_AFTER:
+            out("W", f"bead mirror: a background run started {when}, over a day ago, never finished — {src}")
+            problems += 1
+        else:
+            out("I", f"bead mirror: a background run is in progress (started {when}) — {src}")
     digest = read_json(md / "digest.json")
     dtime = parse_iso(digest.get("time")) if isinstance(digest, dict) else None
     last = max([x for x in (started, dtime) if x is not None], default=None)
@@ -569,8 +796,10 @@ def check_mirror(T: Path, plugin: Path) -> None:
         more = f" and {len(holds) - 5} more" if len(holds) > 5 else ""
         out("W", f"bead mirror held: {len(holds)} bead(s) held: {shown}{more} (see `bead-mirror.py map` and digest.md) — {src}")
         problems += 1
-    if not problems:
+    if not problems and outcome == "done":
         out("P", f"bead mirror: last run finished, recent, nothing held — {src}")
+    elif not problems and not pending:
+        out("I", f"bead mirror: no finished background run recorded; recent digest, nothing held — {src}")
 
 
 def read_json(p: Path):
@@ -613,15 +842,26 @@ def main(target: str, plugin: str, layout: str) -> int:
     AS = T / ".agents" / "skills"
     STAMP = T / ".harness-manifest.txt"
     SETTINGS = T / ".repo-context" / "harness-settings.txt"
-    tombs = fu.tombstones(T / ".harness-retired.txt") if not (T / ".harness-retired.txt").is_symlink() else []
+    tombs: list[str] = []
+    rlink = linked_part(T, ".harness-retired.txt")
+    if rlink is not None:
+        out("F", f".harness-retired.txt is a link (-> {os.readlink(T / rlink)}); not read, so no unit counts as retired")
+    else:
+        tombs = fu.tombstones(T / ".harness-retired.txt")
     owned: list[str] = []
-    if SETTINGS.is_file() and not linked_part(T, ".repo-context/harness-settings.txt"):
+    owned_ok = True
+    slink = linked_part(T, ".repo-context/harness-settings.txt")
+    if slink is not None:
+        out("F", f".repo-context/harness-settings.txt is reached through the link {slink} (-> {os.readlink(T / slink)}); "
+                 "not read, so the repo-owned collision check did not run")
+        owned_ok = False
+    elif SETTINGS.is_file():
         try:
             owned = fu.repo_owned(SETTINGS)
         except fu.Refuse as e:
             out("F", f".repo-context/harness-settings.txt: {e}; the repo-owned checks use no entries")
     else:
-        out("W", ".repo-context/harness-settings.txt absent (or a link): no repo-owned units known (run update)")
+        out("W", ".repo-context/harness-settings.txt absent: no repo-owned units known (run update)")
     if not STAMP.is_file() or STAMP.is_symlink():
         out("F", "no .harness-manifest.txt (or it is a link): adopt has not run here, so no stamped file can be checked (run adopt)")
         stamp: dict[str, str] = {}
@@ -630,11 +870,14 @@ def main(target: str, plugin: str, layout: str) -> int:
         if not stamp:
             out("F", ".harness-manifest.txt holds no `<path><TAB><sha256>` entry: no stamped file can be checked (run update)")
         check_stamp(T, stamp, tombs, owned)
-    check_owned(T, AS, stamp, owned, tombs)
+    check_conflicts(T)
+    check_owned(T, AS, stamp, owned, tombs, owned_ok)
     check_view(T, AS, layout)
     if stamp:
-        check_routes(T, AS, stamp)
-    check_wiring(T, STAMP.is_file() and not STAMP.is_symlink())
+        check_routes(T, AS, stamp, owned)
+    docs = check_settings(T)
+    check_hooks(T, stamp, docs)
+    check_wiring(T, STAMP.is_file() and not STAMP.is_symlink(), docs)
     check_mirror(T, P)
     return 0
 

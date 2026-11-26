@@ -27,8 +27,8 @@ Exit codes: 0 — every check ran and none failed; 1 — at least one FAIL; 2 �
 was run in the workshop that publishes the plugin, where it does not apply;
 3 — no FAIL, but a required check could not run (no PyYAML for the skill
 pointers or `Replaces` lines, a committed bead-mirror workflow that cannot be
-compared, or a missing wiring record or a settings file it names that cannot be
-read); the closing `INCOMPLETE:` line names each one. A repo without the
+compared, a missing wiring record, or a stamped file, hook settings file or
+launcher that cannot be read); the closing `INCOMPLETE:` line names each one. A repo without the
 mirror workflow is not incomplete.
 
 Checks worth knowing about:
@@ -36,10 +36,17 @@ Checks worth knowing about:
 - **Stamp** — an invalid row (not a relative path and a 64-hex digest) fails
   naming its line, and a stamp with no valid row fails; every file in
   `.harness-manifest.txt` is hashed: a missing one fails, an edited one is listed (update keeps it), a unit tombstoned in
-  `.harness-retired.txt` is reported retired, and a `<file>.template-new`
-  leftover is listed.
+  `.harness-retired.txt` is reported retired, and every `*.template-new`
+  leftover under `.agents`, `.claude` and `.codex` is listed, also after a
+  release retired its entry.
+- **Hook settings and launchers** — the Claude `settings.json` and the Codex
+  `hooks.json` must be strict JSON objects whose `hooks` is an object;
+  a hook command with a machine-local path fails. Stamped launchers and the
+  scripts a hook command runs must be executable, and an edited stamped
+  launcher must still parse.
 - **Repo-owned and the view** — a `repo-owned` unit in
-  `.repo-context/harness-settings.txt` that is also a stamped unit fails, and so
+  `.repo-context/harness-settings.txt` that is also a stamped unit fails, as
+  does an unstamped skill declaring a stamped skill's `name:`, and so
   does a Claude view (`.claude/skills`) that differs from the plugin's
   `skill-layout.txt` or a dangling view link.
 - **Routes** — for each `Replaces` line in the router's `routes.md`, as the
@@ -62,6 +69,8 @@ Checks worth knowing about:
   `~/.claude/skills` name that shadows a repo skill, loads skills twice; this
   checks this machine only.
 - **Codex hooks trust** — Codex runs repo hooks only after the user reviews
-  and trusts them; an untrusted `hooks.json` is a WARN with the fix.
+  and trusts them; an untrusted `hooks.json` is a WARN with the fix. Only
+  approvals of the hooks the file holds now count; their hashes are not
+  verified.
 - **Residue version** — `.harness-manifest.txt` vs the plugin's template
   manifest; behind means `update` is available.

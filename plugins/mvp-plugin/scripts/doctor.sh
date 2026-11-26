@@ -18,11 +18,12 @@
 # it, left unread; a linked .gitmodules (the workshop marker) is a FAIL too.
 #
 # Checks: plugin per tool and DUPLICATE skill loading (this machine only); the
-# stamp, repo-owned collisions, the Claude view, routes.md Replaces lines, the
+# stamp, update conflicts, repo-owned and declared-name collisions, the Claude
+# view, routes.md Replaces lines, the hook settings files (strict JSON, portable
+# hook commands), hook launchers (executable; an edited one still parses), the
 # wiring record and the bead mirror (lib/doctor-check.py); every broken skill
 # pointer in .agents/skills (skill-catalog.py --pointers-only, naming file:line);
-# hooks executable and portable, Codex hook trust; beads; the overlay filled;
-# update available.
+# Codex hook trust; beads; the overlay filled; update available.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -72,7 +73,7 @@ case "$LAYOUT" in dir|per-skill) ;; *) F "the plugin's scripts/skill-layout.txt 
 AS="$TARGET/.agents/skills"
 PY_OK=0
 if python3 -c '' 2>/dev/null; then PY_OK=1
-else N "python checks" "python3 not found: the stamp, view, routes, wiring, mirror and pointer checks did not run"; fi
+else N "python checks" "python3 not found: the stamp, view, routes, settings, hooks, wiring, mirror and pointer checks did not run"; fi
 
 # 1. The plugin per tool; DUPLICATE skill loading on this machine.
 CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
@@ -115,7 +116,8 @@ if [ -d "$HOME/.claude/skills" ] && [ -d "$AS" ] && ! linked_at .agents/skills >
   [ "$shadow" -eq 0 ] && P "no ~/.claude/skills entry shadows a repo skill (this machine only)"
 fi
 
-# 2. Stamp, repo-owned, Claude view, routes.md, wiring, bead mirror.
+# 2. Stamp, conflicts, collisions, Claude view, routes.md, hook settings and
+# launchers, wiring, bead mirror.
 if [ "$PY_OK" -eq 1 ]; then
   dc_out="$(python3 "$SCRIPT_DIR/lib/doctor-check.py" "$TARGET" "$HP_PLUGIN_DIR" "$LAYOUT" 2>&1)"; dc_rc=$?
   while IFS= read -r line; do
@@ -153,27 +155,8 @@ elif [ "$PY_OK" -eq 1 ]; then
   elif [ "$cat_rc" -ne 0 ] && [ "$n_bad" -eq 0 ] && [ "$no_yaml" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
 fi
 
-# 4. Hooks executable and portable, Codex trust (read-only).
-for hd in .claude/hooks .codex/hooks; do
-  [ -d "$TARGET/$hd" ] || continue
-  readable "$hd" || continue
-  for h in "$TARGET/$hd"/*.sh "$TARGET/$hd"/*.py; do
-    [ -f "$h" ] && [ ! -L "$h" ] || continue
-    [ -x "$h" ] || F "not executable: ${h#"$TARGET"/} (chmod +x)"
-  done
-done
-if { [ -e "$TARGET/.claude/settings.json" ] || [ -L "$TARGET/.claude/settings.json" ]; } && ! readable .claude/settings.json; then
-  :  # a linked settings file: named above, never read
-elif [ -f "$TARGET/.claude/settings.json" ]; then
-  if grep -qE '/home/|/Users/|/data/codes' "$TARGET/.claude/settings.json"; then
-    F ".claude/settings.json contains a machine-local absolute path"
-  else
-    P ".claude/settings.json paths are portable (\$CLAUDE_PROJECT_DIR / relative)"
-  fi
-  grep -q 'extraKnownMarketplaces' "$TARGET/.claude/settings.json" || W ".claude/settings.json lacks extraKnownMarketplaces.mvp-harness (run update)"
-else
-  W ".claude/settings.json absent: Claude Code hooks are not wired (run update)"
-fi
+# 4. Codex hook trust (read-only). The settings files and launchers are
+# checked in step 2.
 if [ -f "$TARGET/.codex/hooks.json" ] && [ "$PY_OK" -eq 1 ] && command -v codex >/dev/null 2>&1 && readable .codex/hooks.json; then
   # Codex runs repo hooks only once the user has reviewed and trusted them; the
   # trust record lives in the user's codex config. Best-effort detection.
@@ -187,14 +170,22 @@ except Exception:
 entry = data.get("projects", {}).get(target) or data.get("projects", {}).get(str(pathlib.Path(target).resolve())) or {}
 # Codex approves repo hooks one by one (interactive prompt) and records each as
 # hooks.state."<repo>/.codex/hooks.json:<event>:i:j".trusted_hash — that, not
-# trust_level, is what actually lets a hook run.
-prefixes = (target + "/.codex/hooks.json:", str(pathlib.Path(target).resolve()) + "/.codex/hooks.json:")
-approved = sum(1 for k in data.get("hooks", {}).get("state", {}) if k.startswith(prefixes))
-print(entry.get("trust_level", "unset"), approved)
+# trust_level, is what actually lets a hook run. Only the identities of the
+# hooks the file holds now count (an approval of a removed hook does not); the
+# hash is not verified (doctor cannot compute Codex's read-only).
+import json
+try:
+    hooks = json.load(open(pathlib.Path(target) / ".codex" / "hooks.json"))["hooks"]
+    idents = [f"{ev}:{i}:{j}" for ev, groups in hooks.items() for i, g in enumerate(groups) for j, _ in enumerate(g["hooks"])]
+except Exception:
+    print("unknown"); sys.exit()
+state = data.get("hooks", {}).get("state", {})
+roots = {target, str(pathlib.Path(target).resolve())}
+approved = sum(1 for x in idents if any(f"{r}/.codex/hooks.json:{x}" in state for r in roots))
+print(entry.get("trust_level", "unset"), approved, len(idents))
 PY
 )"
-  trust_level="${trust%% *}"; trust_hooks="${trust#* }"; [ "$trust_hooks" = "$trust" ] && trust_hooks=0
-  n_hooks="$(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["hooks"]; print(sum(len(g["hooks"]) for ev in h.values() for g in ev))' "$TARGET/.codex/hooks.json" 2>/dev/null || echo '?')"
+  read -r trust_level trust_hooks n_hooks <<< "$trust"; trust_hooks="${trust_hooks:-0}"; n_hooks="${n_hooks:-?}"
   case "$trust_level" in
     trusted) P "codex: project trust_level=trusted" ;;
     unset)   W "codex: this project has no trust_level in codex config — open the repo in codex and accept the trust prompt" ;;
@@ -202,7 +193,7 @@ PY
     *)       W "codex: project trust_level=$trust_level — hooks will not run until the repo is trusted" ;;
   esac
   if [ "$trust_level" != unknown ]; then
-    if [ "$trust_hooks" -ge "${n_hooks:-1}" ] 2>/dev/null; then P "codex: $trust_hooks/$n_hooks repo hooks approved (hooks.state) — hooks.json is live"
+    if [ "$trust_hooks" -ge "${n_hooks:-1}" ] 2>/dev/null; then P "codex: $trust_hooks/$n_hooks current repo hook identities approved (hooks.state; hashes not verified) — hooks.json is live"
     else W "codex: $trust_hooks/$n_hooks repo hooks approved — open the repo interactively in codex once and accept the hooks prompt (hooks.json is inert until then; exec/non-interactive runs never prompt)"; fi
   fi
 elif [ -f "$TARGET/.codex/hooks.json" ]; then
@@ -219,7 +210,7 @@ if command -v bd >/dev/null 2>&1; then
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     P "beads initialised (.beads/metadata.json)"
     if ! readable .beads/config.yaml; then :
-    elif grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
+    elif grep -qE '^sync\.remote:[[:space:]]*[^[:space:]#"'"'"']' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
     elif git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then W "beads sync.remote not set although the repo has an origin — re-run adopt"
     else W "beads sync.remote not set (repo has no git origin yet; adopt sets it once one exists)"; fi
   else
