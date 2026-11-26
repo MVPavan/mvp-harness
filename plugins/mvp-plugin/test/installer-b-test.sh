@@ -392,6 +392,81 @@ else printf '  SKIP  no PyYAML (renamed callee)\n'; fi
 sed -i 's/^name: teach-next$/name: teach/' "$PC/template/agents/skills/teach-next/SKILL.md"
 mv "$PC/template/agents/skills/teach-next" "$PC/template/agents/skills/teach"; regen
 
+# --- U14 round 2 (sol-U14): isolation, containment, workflow oracle, exit codes, Replaces as the catalog reads it
+D2="$WORK/doctor2"; mkfix "$D2"; adopt "$D2"
+
+hdr "doctor: no repository code runs and no bytecode is written (from the target's own directory)"
+printf 'import os\nopen(os.path.join(os.environ["HOME"], "yaml-ran"), "w").close()\n' > "$D2/yaml.py"
+( cd "$D2" && unset PYTHONDONTWRITEBYTECODE && doc "$D2" ); rc=$?
+chk "a repo-root yaml.py is never imported (no marker under HOME)" '[ ! -e "$DHOME/yaml-ran" ]'
+chk "no __pycache__ anywhere in the target" '[ -z "$(find "$D2" -name __pycache__ -print -quit)" ]'
+if [ "$HAVE_YAML" -eq 1 ]; then chk "the installed PyYAML is still found: exit 0, pointers checked" '[ "$rc" -eq 0 ] && has "PASS  skill pointers in .agents/skills resolve"'; fi
+rm -f "$D2/yaml.py" "$DHOME/yaml-ran"
+
+hdr "doctor: nothing is read through a link that leaves the repo"
+GS="$D2/.agents/skills/grilling/SKILL.md"; cp -p "$GS" "$WORK/grilling.real"
+{ cat "$WORK/grilling.real"; printf '\nThen run `/sibling-planted-caller` now.\n'; } > "$WORK/sibling-grilling.md"; rm "$GS"; ln -s "$WORK/sibling-grilling.md" "$GS"
+CS="$D2/.claude/settings.json"; cp -p "$CS" "$WORK/settings.real"
+printf '{"planted": "/home/planted-unportable"}\n' > "$WORK/sibling-settings.json"; rm "$CS"; ln -s "$WORK/sibling-settings.json" "$CS"
+RM="$D2/.repo-context/repo-map.md"; cp -p "$RM" "$WORK/repomap.real"; printf 'planted overlay\n' > "$WORK/sibling-map.md"; rm "$RM"; ln -s "$WORK/sibling-map.md" "$RM"
+doc "$D2"; rc=$?
+chk "the linked stamped skill file fails, named" '[ "$rc" -eq 1 ] && has "FAIL  .agents/skills/grilling/SKILL.md: reached through the link .agents/skills/grilling/SKILL.md"'
+if [ "$HAVE_YAML" -eq 1 ]; then
+  chk "the catalog names the linked entry and never reads it" 'has "linked entry .agents/skills/grilling/SKILL.md" && ! has "sibling-planted-caller"'
+fi
+chk "the linked settings file fails, named, and is never read" 'has "FAIL  .claude/settings.json is reached through the link .claude/settings.json" && ! has "machine-local absolute path" && ! has "paths are portable" && ! has "lacks extraKnownMarketplaces"'
+chk "a linked overlay file fails, named" 'has "FAIL  .repo-context/repo-map.md is reached through the link"'
+rm "$GS" "$CS" "$RM"; cp -p "$WORK/grilling.real" "$GS"; cp -p "$WORK/settings.real" "$CS"; cp -p "$WORK/repomap.real" "$RM"
+doc "$D2"; rc=$?
+chk "control: restored, exit 0" '[ "$rc" -eq 0 ]'
+
+hdr "doctor: the workflow is compared only through an installed command equal to the plugin's"
+mkdir -p "$D2/.github/workflows"; WF2="$D2/.github/workflows/bead-reference-check.yml"
+python3 -I -B "$PC/template/claude/hooks/bead-mirror.py" print-check > "$WF2"
+git -C "$D2" add .github; git -C "$D2" commit -qm workflow
+MC="$D2/.claude/hooks/bead-mirror.py"; cp -p "$MC" "$WORK/mirror.real"
+sed -i '0,/^"""/s//"""local edit: renders another workflow\n/' "$MC"
+doc "$D2"; rc=$?
+chk "an edited installed command: no 'matches', the comparison incomplete, exit 3" '[ "$rc" -eq 3 ] && ! has "matches the command" && has "installed bead-mirror.py differs from the plugin" && has "#### INCOMPLETE: workflow comparison did not run"'
+cp -p "$WORK/mirror.real" "$MC"
+mv "$PC/template/claude/hooks/bead-mirror.py" "$WORK/mirror.tpl"; doc "$D2"; rc=$?
+chk "a present workflow with the plugin's renderer unavailable: exit 3, INCOMPLETE" '[ "$rc" -eq 3 ] && has "INCOMPLETE  bead mirror: cannot compare" && has "#### INCOMPLETE: workflow comparison did not run"'
+mv "$WORK/mirror.tpl" "$PC/template/claude/hooks/bead-mirror.py"
+git -C "$D2" rm -q .github/workflows/bead-reference-check.yml; git -C "$D2" commit -qm 'drop workflow'
+
+hdr "doctor: exit codes (an empty stamp or bad wiring row fails; a check that cannot run is 3)"
+ST="$D2/.harness-manifest.txt"; cp -p "$ST" "$WORK/stamp.real"; printf '# comments only\n' > "$ST"; doc "$D2"; rc=$?
+chk "a comment-only stamp exits 1" '[ "$rc" -eq 1 ] && has "FAIL  .harness-manifest.txt holds no"'
+cp -p "$WORK/stamp.real" "$ST"
+WR="$D2/.harness-wiring.txt"; cp -p "$WR" "$WORK/wiring.real"; printf 'bogus\tx\ty\n' >> "$WR"; nb="$(wc -l < "$WR")"; doc "$D2"; rc=$?
+chk "an unknown-kind wiring row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nb: unknown wiring kind"'
+cp -p "$WORK/wiring.real" "$WR"; printf 'link\tonly-two\n' >> "$WR"; nb="$(wc -l < "$WR")"; doc "$D2"; rc=$?
+chk "a malformed wiring row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nb: malformed row"'
+cp -p "$WORK/wiring.real" "$WR"
+REALPY="$(command -v python3)"; mkdir -p "$WORK/noyaml"; printf '#!/bin/sh\nexec %s -S "$@"\n' "$REALPY" > "$WORK/noyaml/python3"; chmod +x "$WORK/noyaml/python3"
+( PATH="$WORK/noyaml:$PATH"; doc "$D2" ); rc=$?
+chk "no PyYAML (a shim): exit 3 with the INCOMPLETE line" '[ "$rc" -eq 3 ] && has "INCOMPLETE  skill pointers not checked" && has "#### INCOMPLETE: skill pointers did not run"'
+doc "$D2"; rc=$?
+chk "control: no workflow, every check ran: exit 0, no INCOMPLETE" '[ "$rc" -eq 0 ] && ! has "INCOMPLETE"'
+
+if [ "$HAVE_YAML" -eq 1 ]; then
+hdr "doctor: Replaces lines as the catalog parses and resolves them"
+mkdir -p "$D2/.agents/skills/repo-alias"
+printf -- '---\nname: repo-declared\ndescription: Use when testing the doctor.\n---\n\nNothing to call.\n' > "$D2/.agents/skills/repo-alias/SKILL.md"
+printf 'repo-owned\trepo-alias/\n' >> "$D2/.repo-context/harness-settings.txt"
+if [ "$LAYOUT" = per-skill ]; then ln -s ../../.agents/skills/repo-alias "$D2/.claude/skills/repo-alias"; fi
+G="$(grep '^agents/skills/grilling/' "$ST" | LC_ALL=C sort | sha256sum | cut -d' ' -f1)"
+RT2="$D2/.agents/skills/mvp-mode/routes.md"; cp -p "$RT2" "$WORK/routes2.real"
+{ cat "$WORK/routes2.real"; printf -- '- Replaces `grilling` with `repo-declared` (baseline %s)\n' "$G"; } > "$RT2"; doc "$D2"; rc=$?
+chk "a bare operand naming a skill by its declared name in another folder passes" '[ "$rc" -eq 0 ] && ! has "not installed" && ! has "drift "'
+{ cat "$WORK/routes2.real"; printf -- '- Replaces `grilling` with `repo-declared` (baseline %s)\n' "$Z"; } > "$RT2"; doc "$D2"; rcA=$?; cp "$WORK/dlog" "$WORK/dlogA"
+{ cat "$WORK/routes2.real"; printf -- '- Replaces `.agents/skills/grilling/SKILL.md` with `repo-alias/SKILL.md` (baseline %s)\n' "$Z"; } > "$RT2"; doc "$D2"; rcB=$?
+chk "both operand spellings of one mapping give the same result (drift, exit 0)" '[ "$rcA" -eq 0 ] && [ "$rcB" -eq 0 ] && grep -qF "WARN  drift .agents/skills/mvp-mode/routes.md:" "$WORK/dlogA" && has "WARN  drift .agents/skills/mvp-mode/routes.md:" && ! has "not installed" && ! grep -qF "not installed" "$WORK/dlogA"'
+{ cat "$WORK/routes2.real"; printf -- '\n```text\n- Replaces `teach` with `no-such-fenced` (baseline %s)\n```\n' "$Z"; } > "$RT2"; doc "$D2"; rc=$?
+chk "a fenced example Replaces line is ignored" '[ "$rc" -eq 0 ] && ! has "no-such-fenced"'
+cp -p "$WORK/routes2.real" "$RT2"
+fi
+
 hdr "doctor: the workshop is not checked"
 doc "$W"; rc=$?
 chk "the workshop: exit 2, says it cannot run there" '[ "$rc" -eq 2 ] && has "is the workshop"'

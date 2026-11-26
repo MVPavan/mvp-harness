@@ -14,34 +14,45 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.sh"
 
 (Codex: `<plugin-root>/scripts/doctor.sh`.)
 
-The doctor is read-only: it writes nothing in the repo. Summarize the
-PASS/WARN/FAIL lines (INFO lines are context). For each WARN or FAIL give the
-one concrete fix — an install command, `adopt`, `update`, adopt's overlay step
-to fill the overlay, a `chmod +x`, or the edit the line names. Do not change
-anything unless the user asks. Exit 1 means at least one FAIL; exit 2 means
-it was run in the workshop that publishes the plugin, where it does not apply.
+The doctor is read-only: it writes nothing in the repo, runs none of the
+repo's code (its Python starts isolated, with no bytecode) and reads nothing
+through a link below the repo (a linked path is a FAIL naming it). Summarize the
+PASS/WARN/FAIL/INCOMPLETE lines (INFO lines are context). For each WARN, FAIL or
+INCOMPLETE give the one concrete fix — an install command, `adopt`, `update`,
+adopt's overlay step to fill the overlay, a `chmod +x`, or the edit the line
+names. Do not change anything unless the user asks.
+
+Exit codes: 0 — every check ran and none failed; 1 — at least one FAIL; 2 — it
+was run in the workshop that publishes the plugin, where it does not apply;
+3 — no FAIL, but a required check could not run (no PyYAML for the skill
+pointers or `Replaces` lines, or a committed bead-mirror workflow that cannot be
+compared); the closing `INCOMPLETE:` line names each one. A repo without the
+mirror workflow is not incomplete.
 
 Checks worth knowing about:
 
-- **Stamp** — every file in `.harness-manifest.txt` is hashed: a missing one
-  fails, an edited one is listed (update keeps it), a unit tombstoned in
+- **Stamp** — a stamp with no entry fails; every file in
+  `.harness-manifest.txt` is hashed: a missing one fails, an edited one is listed (update keeps it), a unit tombstoned in
   `.harness-retired.txt` is reported retired, and a `<file>.template-new`
   leftover is listed.
 - **Repo-owned and the view** — a `repo-owned` unit in
   `.repo-context/harness-settings.txt` that is also a stamped unit fails, and so
   does a Claude view (`.claude/skills`) that differs from the plugin's
   `skill-layout.txt` or a dangling view link.
-- **Routes** — for each `Replaces` line in the router's `routes.md`:
-  a new unit that is not installed fails; an old unit no longer in the stamp is a
+- **Routes** — for each `Replaces` line in the router's `routes.md`, as the
+  pointer catalog parses and resolves it (fenced examples skipped, a skill named
+  by its declared name, folder or entry point): a new unit that is not installed fails; an old unit no longer in the stamp is a
   stale mapping; an old unit whose stamp digest differs from the line's baseline
   has drifted upstream since the fork.
 - **Skill pointers** — `skill-catalog.py --pointers-only` over `.agents/skills`;
   each broken caller is named `file:line` (a renamed or removed skill that a
   repo-owned unit still calls shows here). Needs PyYAML; without it the check
-  says it did not run.
-- **Wiring and mirror** — each `.harness-wiring.txt` entry is still present; a
-  committed `.github/workflows/bead-reference-check.yml` must equal the mirror
-  command's copy; a failing, stale or held mirror is read from its local state
+  is INCOMPLETE.
+- **Wiring and mirror** — a malformed or unknown `.harness-wiring.txt` row
+  fails naming its line, and each entry is still present; a committed
+  `.github/workflows/bead-reference-check.yml` must equal the plugin's mirror
+  command's copy, compared only when the installed command is byte-identical to
+  the plugin's (otherwise INCOMPLETE: run its `install-check` to compare); a failing, stale or held mirror is read from its local state
   (no network).
 - **DUPLICATE** — a skill-bearing plugin (< 0.3.0) enabled on a tool, or a
   `~/.claude/skills` name that shadows a repo skill, loads skills twice; this

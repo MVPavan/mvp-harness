@@ -113,18 +113,25 @@ The same script has three more modes (the update skill shows how to run them):
   workshop detector and `repo-owned` reader (`lib/common.sh`, `lib/repo-owned.sh`).
 
 `doctor` ([`scripts/doctor.sh`](scripts/doctor.sh), with
-[`lib/doctor-check.py`](scripts/lib/doctor-check.py)) is read-only. It hashes every
+[`lib/doctor-check.py`](scripts/lib/doctor-check.py)) is read-only: it runs no repo
+code (its Python starts with `PYTHONSAFEPATH=1` and no bytecode) and reads nothing
+through a link below the repo (each such path is a FAIL). It fails a stamp with no
+entry and a malformed or unknown wiring row (naming the line), hashes every
 stamped file (missing fails, edited is listed, a tombstoned unit is reported retired),
 lists `.template-new` leftovers, fails a `repo-owned` unit that collides with a stamped
 one and a Claude view that differs from `skill-layout.txt`, checks each `Replaces` line
-in `routes.md` (a missing new unit fails; a stale mapping and drift from its baseline are
-reported), runs `skill-catalog.py --pointers-only` on `.agents/skills` (each broken
-caller named `file:line`), checks the wiring record's entries are still there, compares a
-committed `.github/workflows/bead-reference-check.yml` with `bead-mirror.py print-check`,
+in `routes.md` as the catalog parses and resolves it (a missing new unit fails; a stale
+mapping and drift from its baseline are reported), runs `skill-catalog.py --pointers-only
+--contained` on `.agents/skills` (each broken caller named `file:line`), checks the
+wiring record's entries are still there, compares a committed
+`.github/workflows/bead-reference-check.yml` with the plugin's `bead-mirror.py
+print-check` when the installed command is byte-identical to the plugin's,
 reads the mirror's local state for a failing, stale or held mirror, and warns DUPLICATE
 for a skill-bearing plugin (< 0.3.0) or a `~/.claude/skills` name that shadows a repo
 skill (this machine only). It uses fork's `unit_digest` and the installer's workshop
-detector and `repo-owned` reader, and refuses to run in the workshop (exit 2).
+detector and `repo-owned` reader. Exit 0: every check ran, none failed; 1: a FAIL; 2:
+refused (the workshop); 3: no FAIL but a required check could not run (no PyYAML, or a
+present workflow that cannot be compared), named on the closing `INCOMPLETE:` line.
 
 ### What the repo owns
 

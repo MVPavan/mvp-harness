@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # doctor — verify a repo's model-B harness: read-only, it writes nothing.
-# PASS/WARN/FAIL/INFO per check; exit 1 on any FAIL, 2 when it cannot run here
-# (the workshop). Missing optional tools (bd, codex), the plugin not installed and
-# an edited shipped file are WARNs with the fix.
+# PASS/WARN/FAIL/INFO/INCOMPLETE per check. Exit 0: every check ran and none
+# failed; 1: at least one FAIL; 2: refused (the workshop); 3: no FAIL, but a
+# required check could not run (no PyYAML for the skill pointers or Replaces
+# lines, a present bead-mirror workflow that cannot be compared), each named on
+# the closing INCOMPLETE line. Missing optional tools (bd, codex), the plugin not
+# installed and an edited shipped file are WARNs with the fix.
+#
+# Doctor runs no repository code and opens nothing through a link below the
+# repo: every Python it starts runs with PYTHONSAFEPATH=1 and no bytecode
+# (exported below, so the helpers in lib/common.sh inherit it), and a linked
+# path it would read is a FAIL naming it, left unread.
 #
 # Checks: plugin per tool and DUPLICATE skill loading (this machine only); the
 # stamp, repo-owned collisions, the Claude view, routes.md Replaces lines, the
@@ -15,12 +23,33 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
 
+# No Python doctor starts imports from the target or the working directory, or
+# writes bytecode; the user's site-packages stay on the path (PyYAML).
+export PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
 TARGET="$(hp_target)"
-pass=0; warn=0; fail=0
+pass=0; warn=0; fail=0; incomplete=()
 P(){ printf '  PASS  %s\n' "$1"; pass=$((pass+1)); }
 W(){ printf '  WARN  %s\n' "$1"; warn=$((warn+1)); }
 F(){ printf '  FAIL  %s\n' "$1"; fail=$((fail+1)); }
 I(){ printf '  INFO  %s\n' "$1"; }
+N(){ printf '  INCOMPLETE  %s\n' "$2"; incomplete+=("$1"); }  # N <check> <why>
+# linked_at <rel>: the first component of <rel> below the target that is a link
+# (the leaf too), printed; status 1 when there is none.
+linked_at(){
+  local p="$TARGET" rest="$1" part
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"; if [ "$part" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
+    p="$p/$part"
+    if [ -L "$p" ]; then printf '%s' "${p#"$TARGET"/}"; return 0; fi
+  done
+  return 1
+}
+# readable <rel>: 0 when <rel> is not reached through a link; else a FAIL naming it.
+readable(){
+  local l; l="$(linked_at "$1")" || return 0
+  F "$1 is reached through the link $l (-> $(readlink "$TARGET/$l")); not read (doctor never follows a link)"
+  return 1
+}
 
 printf '#### mvp-plugin doctor — %s\n' "$TARGET"
 if hp_is_workshop "$TARGET"; then
@@ -30,6 +59,10 @@ fi
 LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$SCRIPT_DIR/skill-layout.txt" 2>/dev/null | head -n1 | tr -d '[:space:]')"
 case "$LAYOUT" in dir|per-skill) ;; *) F "the plugin's scripts/skill-layout.txt names no layout (want dir or per-skill); the Claude view is not checked"; LAYOUT=unknown ;; esac
 AS="$TARGET/.agents/skills"
+# Python 3.11 or later: PYTHONSAFEPATH (and tomllib) need it.
+PY_OK=0
+if python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then PY_OK=1
+else N "python checks" "python3 3.11 or later not found: the stamp, view, routes, wiring, mirror and pointer checks did not run"; fi
 
 # 1. The plugin per tool; DUPLICATE skill loading on this machine.
 CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
@@ -56,7 +89,7 @@ for pair in "Claude Code|$CLAUDE_ST" "Codex|$CODEX_ST"; do
     older_than_030 "$v" && W "DUPLICATE: ${pair%%|*} has mvp-plugin v$v enabled (${st%%:*} scope), which carries its own copy of the skills: each skill loads twice beside .agents/skills; upgrade the plugin to 0.3.0 or later (this machine only)" ;;
   esac
 done
-if [ -d "$HOME/.claude/skills" ] && [ -d "$AS" ]; then
+if [ -d "$HOME/.claude/skills" ] && [ -d "$AS" ] && ! linked_at .agents/skills >/dev/null; then
   shadow=0
   for u in "$HOME/.claude/skills"/*; do
     [ -e "$u" ] || [ -L "$u" ] || continue
@@ -73,43 +106,56 @@ if [ -d "$HOME/.claude/skills" ] && [ -d "$AS" ]; then
 fi
 
 # 2. Stamp, repo-owned, Claude view, routes.md, wiring, bead mirror.
-dc_out="$(python3 -B "$SCRIPT_DIR/lib/doctor-check.py" "$TARGET" "$HP_PLUGIN_DIR" "$LAYOUT" 2>&1)"; dc_rc=$?
-while IFS= read -r line; do
-  case "$line" in
-    P$'\t'*) P "${line#P$'\t'}" ;;
-    W$'\t'*) W "${line#W$'\t'}" ;;
-    F$'\t'*) F "${line#F$'\t'}" ;;
-    I$'\t'*) I "${line#I$'\t'}" ;;
-    '') ;;
-    *) F "doctor-check: $line" ;;
-  esac
-done <<< "$dc_out"
-[ "$dc_rc" -eq 0 ] || F "doctor-check.py exited $dc_rc: the stamp, view, routes, wiring and mirror checks did not all run"
-
-# 3. Skill pointers in .agents/skills (names each broken caller as file:line).
-if [ ! -d "$AS" ]; then
-  F "no .agents/skills: no skill pointers to check (run adopt)"
-elif ! python3 -c 'import yaml' 2>/dev/null; then
-  W "skill pointers not checked: skill-catalog.py needs PyYAML for python3 (pip install pyyaml)"
-else
-  cat_out="$(python3 -B "$SCRIPT_DIR/skill-catalog.py" --root "$TARGET" --skills-dir "$AS" --pointers-only 2>&1)"; cat_rc=$?
-  n_bad=0
+if [ "$PY_OK" -eq 1 ]; then
+  dc_out="$(python3 -B "$SCRIPT_DIR/lib/doctor-check.py" "$TARGET" "$HP_PLUGIN_DIR" "$LAYOUT" 2>&1)"; dc_rc=$?
   while IFS= read -r line; do
     case "$line" in
-      'FAIL '*) F "broken pointer: ${line#FAIL }"; n_bad=$((n_bad+1)) ;;
-      'MIGRATE '*) W "migrate: ${line#MIGRATE }" ;;
+      P$'\t'*) P "${line#P$'\t'}" ;;
+      W$'\t'*) W "${line#W$'\t'}" ;;
+      F$'\t'*) F "${line#F$'\t'}" ;;
+      I$'\t'*) I "${line#I$'\t'}" ;;
+      N$'\t'*$'\t'*) rest="${line#N$'\t'}"; N "${rest%%$'\t'*}" "${rest#*$'\t'}" ;;
+      '') ;;
+      *) F "doctor-check: $line" ;;
     esac
-  done <<< "$cat_out"
-  if [ "$cat_rc" -eq 0 ]; then P "skill pointers in .agents/skills resolve (skill-catalog.py --pointers-only)"
-  elif [ "$n_bad" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
+  done <<< "$dc_out"
+  [ "$dc_rc" -eq 0 ] || F "doctor-check.py exited $dc_rc: the stamp, view, routes, wiring and mirror checks did not all run"
+fi
+
+# 3. Skill pointers in .agents/skills (names each broken caller as file:line).
+# --contained: the catalog opens nothing through a link (each one is a FAIL).
+if [ ! -d "$AS" ]; then
+  F "no .agents/skills: no skill pointers to check (run adopt)"
+elif [ "$PY_OK" -eq 1 ]; then
+  cat_out="$(python3 -B "$SCRIPT_DIR/skill-catalog.py" --root "$TARGET" --skills-dir "$AS" --pointers-only --contained 2>&1)"; cat_rc=$?
+  n_bad=0
+  if printf '%s\n' "$cat_out" | grep -q '^FAIL PyYAML is required'; then
+    N "skill pointers" "skill pointers not checked: skill-catalog.py needs PyYAML for python3 (pip install pyyaml)"
+  else
+    while IFS= read -r line; do
+      case "$line" in
+        'FAIL linked entry '*|'FAIL the skills directory '*) F "${line#FAIL }"; n_bad=$((n_bad+1)) ;;
+        'FAIL '*) F "broken pointer: ${line#FAIL }"; n_bad=$((n_bad+1)) ;;
+        'MIGRATE '*) W "migrate: ${line#MIGRATE }" ;;
+      esac
+    done <<< "$cat_out"
+    if [ "$cat_rc" -eq 0 ]; then P "skill pointers in .agents/skills resolve (skill-catalog.py --pointers-only)"
+    elif [ "$n_bad" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
+  fi
 fi
 
 # 4. Hooks executable and portable, Codex trust (read-only).
-for h in "$TARGET/.claude/hooks"/*.sh "$TARGET/.claude/hooks"/*.py "$TARGET/.codex/hooks"/*.sh "$TARGET/.codex/hooks"/*.py; do
-  [ -f "$h" ] && [ ! -L "$h" ] || continue
-  [ -x "$h" ] || F "not executable: ${h#"$TARGET"/} (chmod +x)"
+for hd in .claude/hooks .codex/hooks; do
+  [ -d "$TARGET/$hd" ] || continue
+  readable "$hd" || continue
+  for h in "$TARGET/$hd"/*.sh "$TARGET/$hd"/*.py; do
+    [ -f "$h" ] && [ ! -L "$h" ] || continue
+    [ -x "$h" ] || F "not executable: ${h#"$TARGET"/} (chmod +x)"
+  done
 done
-if [ -f "$TARGET/.claude/settings.json" ]; then
+if { [ -e "$TARGET/.claude/settings.json" ] || [ -L "$TARGET/.claude/settings.json" ]; } && ! readable .claude/settings.json; then
+  :  # a linked settings file: named above, never read
+elif [ -f "$TARGET/.claude/settings.json" ]; then
   if grep -qE '/home/|/Users/|/data/codes' "$TARGET/.claude/settings.json"; then
     F ".claude/settings.json contains a machine-local absolute path"
   else
@@ -119,7 +165,7 @@ if [ -f "$TARGET/.claude/settings.json" ]; then
 else
   W ".claude/settings.json absent: Claude Code hooks are not wired (run update)"
 fi
-if [ -f "$TARGET/.codex/hooks.json" ] && command -v codex >/dev/null 2>&1; then
+if [ -f "$TARGET/.codex/hooks.json" ] && [ "$PY_OK" -eq 1 ] && command -v codex >/dev/null 2>&1 && readable .codex/hooks.json; then
   # Codex runs repo hooks only once the user has reviewed and trusted them; the
   # trust record lives in the user's codex config. Best-effort detection.
   trust="$(python3 - "$TARGET" "${CODEX_HOME:-$HOME/.codex}/config.toml" <<'PY' 2>/dev/null || echo unknown
@@ -163,7 +209,8 @@ if command -v bd >/dev/null 2>&1; then
   fi
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     P "beads initialised (.beads/metadata.json)"
-    if grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
+    if ! readable .beads/config.yaml; then :
+    elif grep -q '^sync.remote:' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
     elif git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then W "beads sync.remote not set although the repo has an origin — re-run adopt"
     else W "beads sync.remote not set (repo has no git origin yet; adopt sets it once one exists)"; fi
   else
@@ -174,9 +221,12 @@ else
 fi
 
 # 6. Overlay filled (not still skeleton).
-if [ -d "$TARGET/.repo-context" ] && ls "$TARGET/.repo-context"/*.md >/dev/null 2>&1; then
+if [ -d "$TARGET/.repo-context" ] && ! readable .repo-context; then
+  :  # a linked overlay folder: named above, never read
+elif [ -d "$TARGET/.repo-context" ] && ls "$TARGET/.repo-context"/*.md >/dev/null 2>&1; then
   skeletons=0
   for f in "$TARGET/.repo-context"/*.md; do
+    readable ".repo-context/${f##*/}" || continue
     grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
   done
   if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left in .repo-context)"; else W "$skeletons overlay file(s) in .repo-context still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
@@ -186,8 +236,13 @@ fi
 
 # 7. Update available.
 STAMP="$TARGET/.harness-manifest.txt"; NEWM="$HP_PLUGIN_DIR/template/harness-manifest.txt"
-if [ -f "$STAMP" ] && [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM"; then W "residue update available — run update"; fi
+if [ -f "$STAMP" ] && [ ! -L "$STAMP" ] && [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM"; then W "residue update available — run update"; fi
 [ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && I "plugin build: $(grep -E '^(plugin-version|source-commit)' "$HP_PLUGIN_DIR/publish-info.txt" | cut -f2 | paste -sd' ' -)"
 
-printf '#### doctor: %s pass, %s warn, %s fail\n' "$pass" "$warn" "$fail"
-[ "$fail" -eq 0 ]
+printf '#### doctor: %s pass, %s warn, %s fail, %s incomplete\n' "$pass" "$warn" "$fail" "${#incomplete[@]}"
+if [ "${#incomplete[@]}" -gt 0 ]; then
+  printf '#### INCOMPLETE: %s did not run\n' "$(printf '%s\n' "${incomplete[@]}" | awk '!seen[$0]++' | paste -sd, - | sed 's/,/, /g')"
+fi
+[ "$fail" -eq 0 ] || exit 1
+[ "${#incomplete[@]}" -eq 0 ] || exit 3
+exit 0

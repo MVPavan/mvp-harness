@@ -4,13 +4,16 @@
     doctor-check.py <target-repo> <plugin-dir> <layout>
 
 <layout> is the Claude view of skill-layout.txt (dir or per-skill). Prints one
-record per line, `<P|W|F|I><TAB><message>` (pass, warn, fail, info); doctor.sh
-prints and counts them. A check that cannot run says so (a W naming why), never
-a silent pass. Paths are repo-relative; no link is followed out of the repo.
+record per line, `<P|W|F|I><TAB><message>` (pass, warn, fail, info), or
+`N<TAB><check><TAB><message>` for a required check that could not run
+(incomplete); doctor.sh prints and counts them. A check that cannot run says
+so, never a silent pass. Paths are repo-relative; nothing is opened through a
+link below the repo (leaf or parent): a linked path is a failure naming it.
+Run it isolated (PYTHONSAFEPATH=1, -B): it imports only plugin files.
 
 Checks, in order:
-- the stamp (.harness-manifest.txt): every stamped file is hashed and counted
-  matching, listed edited (W) or missing (F); a file reached through a link is
+- the stamp (.harness-manifest.txt): a stamp with no entry fails; every
+  stamped file is hashed and counted matching, listed edited (W) or missing (F); a file reached through a link is
   not hashed (F). A tombstoned unit (.harness-retired.txt) is reported retired,
   never missing. .claude/settings.json is merged, not copied: its entries are
   the wiring record's. A `<file>.template-new` beside a stamped file is listed.
@@ -20,15 +23,21 @@ Checks, in order:
   that differs from a stamped skill only in case.
 - the Claude view against <layout>: a missing, dangling, wrong or real-copy
   view fails.
-- routes.md `Replaces` lines: a new unit that is not installed fails; an old
-  unit no longer in the stamp is a stale mapping (W); an old unit whose stamp
-  digest (fork's unit_digest) differs from the line's baseline has drifted (W).
-- .harness-wiring.txt: each recorded link, created file, gitignore block,
+- routes.md `Replaces` lines, as skill-catalog.py parses and resolves them
+  (its read_routes: comments and fenced examples skipped, operands resolved by
+  declared name, folder or entry point; needs PyYAML, else incomplete): a new
+  unit that is not installed fails; an old unit no longer in the stamp is a
+  stale mapping (W); an old unit whose stamp digest (fork's unit_digest)
+  differs from the line's baseline has drifted (W).
+- .harness-wiring.txt: a malformed row, an unknown kind or an unsafe path
+  fails naming its line; each recorded link, created file, gitignore block,
   settings hook and key is still present (a link that is gone or changed
   fails; the rest warn, since a repo may remove them on purpose).
 - the bead mirror: a committed .github/workflows/bead-reference-check.yml is
-  compared with `bead-mirror.py print-check` of this plugin's copy (a drifted
-  workflow fails); the mirror's local state beside the switch
+  compared with `bead-mirror.py print-check` of this plugin's copy, only when
+  the installed .claude/hooks/bead-mirror.py is byte-identical to it (else the
+  comparison is incomplete; the repo's copy is never run); a drifted workflow
+  fails; the mirror's local state beside the switch
   (<git common dir>/bead-mirror/: switch.json, background.json, digest.json,
   state.json), read as files with no git write, network or gh call, reports a
   failing, stale or held mirror.
@@ -54,25 +63,33 @@ sys.dont_write_bytecode = True  # never leave __pycache__ in the plugin
 HERE = Path(__file__).resolve().parent
 
 
-def _load(name: str, file: str):
-    spec = importlib.util.spec_from_file_location(name, HERE / file)
+def _load(name: str, file: Path):
+    spec = importlib.util.spec_from_file_location(name, file)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look their module up here
     spec.loader.exec_module(mod)
     return mod
 
 
-fu = _load("fork_unit", "fork-unit.py")
-ms = _load("merge_settings", "merge-settings.py")
+fu = _load("fork_unit", HERE / "fork-unit.py")
+ms = _load("merge_settings", HERE / "merge-settings.py")
+sc = _load("skill_catalog", HERE.parent / "skill-catalog.py")
 
 ROUTER = fu.ROUTER
 BASELINE = re.compile(r"\(baseline ([0-9a-f]{64})\)")
 WORKFLOW = ".github/workflows/bead-reference-check.yml"
 STALE_AFTER = 24 * 3600  # a mirror with no background run or digest for a day is stale
 DIR_LINK = "../.agents/skills"
+MIRROR = ".claude/hooks/bead-mirror.py"
+WIRING_KINDS = ("link", "created", "gitignore-block", "settings-hook", "settings-key")
 
 
 def out(kind: str, msg: str) -> None:
     print(f"{kind}\t{msg}")
+
+
+def incomplete(check: str, msg: str) -> None:
+    print(f"N\t{check}\t{msg}")
 
 
 def sha(p: Path) -> str:
@@ -136,7 +153,8 @@ def check_stamp(T: Path, stamp: dict[str, str], tombs: list[str], owned: list[st
             out("W", f"edited: {drel} (differs from the stamp; update keeps it and offers {drel}.template-new on an upstream change)")
         if os.path.lexists(str(p) + ".template-new"):
             out("W", f"unresolved update conflict: {drel}.template-new (reconcile, then delete it)")
-    out("P", f"{match} stamped file(s) match the stamp")
+    if stamp:
+        out("P", f"{match} stamped file(s) match the stamp")
     for t in sorted(retired):
         out("I", f"retired: {t} (tombstoned in .harness-retired.txt; update never lays it again)")
 
@@ -173,7 +191,7 @@ def check_owned(T: Path, AS: Path, stamp: dict[str, str], owned: list[str], tomb
             clash += 1
     skills = {p.split("/")[2] for p in stamp if p.startswith("agents/skills/") and p.count("/") >= 3}
     skills_low = {s.lower(): s for s in skills}
-    if AS.is_dir() and not AS.is_symlink():
+    if AS.is_dir() and linked_part(T, ".agents/skills") is None:
         for e in sorted(AS.iterdir()):
             s = skills_low.get(e.name.lower())
             if e.name not in skills and s is not None and under(s, tombs) is None:
@@ -188,6 +206,9 @@ def check_view(T: Path, AS: Path, layout: str) -> None:
     CS = T / ".claude" / "skills"
     if AS.is_symlink() or (T / ".agents").is_symlink():
         out("F", ".agents/skills is a link; it must be the repo's real skill tree")
+        return
+    if (T / ".claude").is_symlink():
+        out("F", f".claude is a link (-> {os.readlink(T / '.claude')}); the Claude view is not checked")
         return
     if layout == "dir":
         if not CS.is_symlink():
@@ -231,62 +252,52 @@ def check_view(T: Path, AS: Path, layout: str) -> None:
 
 
 # --- routes.md ---------------------------------------------------------------
-def operand_path(op: str) -> str:
-    """The installed entry point (relative to .agents/skills) a `Replaces`
-    operand names, read as fork-unit's operand_id reads it, case kept."""
-    o = op.strip().rstrip("/")
-    for pre in (".agents/skills/", ".claude/skills/"):
-        if o.startswith(pre):
-            o = o[len(pre):]
-    if o.startswith(ROUTER + "/"):
-        o = o[len(ROUTER) + 1:]
-    if "/" not in o and o.startswith("principle-"):
-        return f"{ROUTER}/principles/{o[len('principle-'):]}.md"
-    parts = o.split("/")
-    if parts[0] in fu.KINDS and len(parts) >= 2:
-        name = parts[1].removesuffix(".md")
-        return f"{ROUTER}/{parts[0]}/{name}.md"
-    return f"{parts[0]}/SKILL.md"
+def unit_id(unit) -> tuple[str, str]:
+    """A catalog Unit (its path relative to .agents/skills) as fork-unit's
+    (kind, name) for unit_digest: a playbook or principle file, else the
+    skill folder it is or lies in."""
+    parts = unit.rel.split("/")
+    if sc.UNIT_FILE.fullmatch(unit.rel):
+        return parts[1], parts[2].removesuffix(".md")
+    return "skill", parts[0]
 
 
 def check_routes(T: Path, AS: Path, stamp: dict[str, str]) -> None:
+    rel = f".agents/skills/{ROUTER}/routes.md"
     routes = AS / ROUTER / "routes.md"
+    if linked_part(T, rel):
+        out("F", f"{rel} is reached through the link {linked_part(T, rel)}; not read")
+        return
     if not routes.is_file():
         out("I", "routes.md absent: no Replaces mapping to check")
         return
-    if linked_part(T, f".agents/skills/{ROUTER}/routes.md"):
-        out("F", "routes.md is reached through a link; not read")
+    try:
+        import yaml  # noqa: F401  (the catalog's skill loader needs PyYAML)
+    except ImportError:
+        if any(line.startswith("- Replaces") for line in fu.read_lines(routes)):
+            incomplete("routes.md Replaces", "routes.md Replaces lines not checked: skill-catalog.py needs PyYAML "
+                       "for python3 to resolve them (pip install pyyaml)")
         return
-    n = 0
-    for i, line in enumerate(routes.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        m = fu.REPLACES.match(line)
-        if not m:
-            continue
-        n += 1
-        old, new = m.group(1), m.group(2)
-        where = f".agents/skills/{ROUTER}/routes.md:{i}"
-        newp = operand_path(new)
-        if not (AS / newp).is_file() or linked_part(T, f".agents/skills/{newp}"):
-            out("F", f"{where}: Replaces `{old}` with `{new}`, but {new} is not installed (.agents/skills/{newp})")
-        kind, name = fu.operand_id(old)  # name lower-cased
+    sc.contain(T)
+    skills = sc.load_skills(AS)
+    _, replacements, _ = sc.read_routes(AS, T, skills)
+    for r in replacements:
+        where = f"{rel}:{r.lineno}"
+        if not r.new_resolves:
+            out("F", f"{where}: Replaces `{r.old}` with `{r.new}`, but {r.new} is not installed "
+                     f"(.agents/skills/{r.new_unit.rel})")
+        kind, name = unit_id(r.old_unit)
         exact, prefix = fu.unit_stamp_paths(kind, name)
-        hits = [p for p in stamp if p.lower() == exact or p.lower().startswith(prefix)]
-        if not hits:
-            out("W", f"stale mapping {where}: `{old}` is no longer in the stamp (the release dropped it); the line can go")
+        if not any(p == exact or p.startswith(prefix) for p in stamp):
+            out("W", f"stale mapping {where}: `{r.old}` is no longer in the stamp (the release dropped it); the line can go")
             continue
-        b = BASELINE.search(line[m.end():])
-        if b is None:
-            out("W", f"{where}: no `(baseline <sha256>)`; drift of `{old}` cannot be checked")
-            continue
-        # The stamp's own spelling of the name, so the digest is fork's exactly.
-        depth = 2 if kind == "skill" else 4
-        real = hits[0].split("/")[depth].removesuffix(".md")
-        now = fu.unit_digest(stamp, kind, real)
-        if now != b.group(1):
-            out("W", f"drift {where}: `{old}` changed upstream since the fork (baseline {b.group(1)[:12]}, stamp now {now[:12]}); "
-                     f"review `{new}` against the new `{old}`, then update the baseline")
-    if n:
-        out("I", f"routes.md: {n} Replaces line(s) checked")
+        base = BASELINE.search(fu.read_lines(routes)[r.lineno - 1]).group(1)
+        now = fu.unit_digest(stamp, kind, name)
+        if now != base:
+            out("W", f"drift {where}: `{r.old}` changed upstream since the fork (baseline {base[:12]}, stamp now {now[:12]}); "
+                     f"review `{r.new}` against the new `{r.old}`, then update the baseline")
+    if replacements:
+        out("I", f"routes.md: {len(replacements)} Replaces line(s) checked")
 
 
 # --- wiring ------------------------------------------------------------------
@@ -299,26 +310,41 @@ def load_json(p: Path):
 
 def check_wiring(T: Path) -> None:
     W = T / ".harness-wiring.txt"
+    if W.is_symlink():
+        out("F", f".harness-wiring.txt is a link (-> {os.readlink(W)}); not read")
+        return
     if not W.is_file():
         out("W", "no .harness-wiring.txt: what the installer wired outside the stamp cannot be checked (run update)")
         return
-    rows = [r.split("\t") for r in fu.read_lines(W)]
     docs: dict[str, object] = {}
     bad = good = 0
-    for r in rows:
-        if len(r) < 3:
+    for n, line in enumerate(fu.read_lines(W), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        r = line.split("\t")
+        at = f".harness-wiring.txt:{n}"
+        if len(r) != 3 or not r[1] or not r[2]:
+            out("F", f"{at}: malformed row {line!r} (want <kind><TAB><path><TAB><value>)")
+            bad += 1
+            continue
+        if r[0] not in WIRING_KINDS:
+            out("F", f"{at}: unknown wiring kind {r[0]!r}")
+            bad += 1
             continue
         kind, path, val = r[0], r[1], r[2]
         if kind in ("settings-hook", "settings-key"):
             label, _, rest = path.partition(" ")
             if label not in (".claude/settings.json", ".codex/hooks.json"):
-                out("F", f"wiring row {kind} names an unknown settings file: {label!r}")
+                out("F", f"{at}: wiring row {kind} names an unknown settings file: {label!r}")
                 bad += 1
                 continue
             if label not in docs:
                 p = T / label
-                docs[label] = (FileNotFoundError(label) if not p.is_file()
-                               else ValueError(f"{label} is reached through a link") if linked_part(T, label)
+                link = linked_part(T, label)
+                if link is not None:
+                    out("F", f"{label} is reached through the link {link}; not read")
+                docs[label] = (ValueError(f"reached through the link {link}") if link is not None
+                               else FileNotFoundError(label) if not p.is_file()
                                else load_json(p))
             doc = docs[label]
             if isinstance(doc, Exception):
@@ -334,7 +360,11 @@ def check_wiring(T: Path) -> None:
             continue
         if kind == "gitignore-block":
             gi = T / ".gitignore"
-            lines = gi.read_text(encoding="utf-8", errors="replace").split("\n") if gi.is_file() and not gi.is_symlink() else []
+            if gi.is_symlink():
+                out("F", f".gitignore is a link (-> {os.readlink(gi)}); its harness block is not read")
+                bad += 1
+                continue
+            lines = gi.read_text(encoding="utf-8", errors="replace").split("\n") if gi.is_file() else []
             marker = "# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
             if marker not in lines:
                 out("W", "wiring: the .gitignore harness block is gone")
@@ -352,7 +382,7 @@ def check_wiring(T: Path) -> None:
                 bad += 1
             continue
         if unsafe(path):
-            out("F", f"wiring row {kind} {path!r} is not a repository-relative path")
+            out("F", f"{at}: wiring row {kind} {path!r} is not a repository-relative path")
             bad += 1
             continue
         p = T / path
@@ -414,17 +444,25 @@ def settings_state(doc, kind: str, rest: str, want: str) -> str:
 def check_mirror(T: Path, plugin: Path) -> None:
     wf = T / WORKFLOW
     cmd = plugin / "template" / "claude" / "hooks" / "bead-mirror.py"
+    installed = T / MIRROR
+    check = "workflow comparison"
     if not os.path.lexists(wf):
         out("I", f"bead mirror: no {WORKFLOW} (the project has not opted in to the pull-request check)")
     elif linked_part(T, WORKFLOW):
-        out("F", f"{WORKFLOW} is reached through a link; not compared")
+        out("F", f"{WORKFLOW} is reached through the link {linked_part(T, WORKFLOW)}; not compared")
     elif not cmd.is_file():
-        out("W", f"bead mirror: cannot compare {WORKFLOW}: this plugin has no {cmd.relative_to(plugin)}")
+        incomplete(check, f"bead mirror: cannot compare {WORKFLOW}: this plugin has no {cmd.relative_to(plugin)}")
+    elif linked_part(T, MIRROR):
+        out("F", f"{MIRROR} is reached through the link {linked_part(T, MIRROR)}; not read, so {WORKFLOW} is not compared")
+    elif not installed.is_file() or installed.read_bytes() != cmd.read_bytes():
+        incomplete(check, f"bead mirror: {WORKFLOW} not compared: installed bead-mirror.py differs from the plugin's"
+                   f"{' (it is absent)' if not installed.is_file() else ''}; run `install-check` from the installed "
+                   "command to compare (`python3 .claude/hooks/bead-mirror.py install-check`)")
     else:
         r = subprocess.run([sys.executable, "-I", "-B", str(cmd), "print-check"], capture_output=True,
                            cwd="/", stdin=subprocess.DEVNULL, timeout=60)
         if r.returncode != 0 or not r.stdout:
-            out("W", f"bead mirror: cannot compare {WORKFLOW}: `bead-mirror.py print-check` failed (exit {r.returncode})")
+            incomplete(check, f"bead mirror: cannot compare {WORKFLOW}: `bead-mirror.py print-check` failed (exit {r.returncode})")
         elif wf.read_bytes() == r.stdout:
             out("P", f"bead mirror: {WORKFLOW} matches the command's copy")
         else:
@@ -476,6 +514,8 @@ def check_mirror(T: Path, plugin: Path) -> None:
 
 
 def read_json(p: Path):
+    if p.is_symlink():
+        return None  # never opened through a link
     try:
         with open(p, encoding="utf-8") as fh:
             return json.load(fh)
@@ -512,6 +552,8 @@ def main(target: str, plugin: str, layout: str) -> int:
         stamp: dict[str, str] = {}
     else:
         stamp = fu.stamp_entries(STAMP)
+        if not stamp:
+            out("F", ".harness-manifest.txt holds no `<path><TAB><sha256>` entry: no stamped file can be checked (run update)")
         check_stamp(T, stamp, tombs, owned)
     check_owned(T, AS, stamp, owned, tombs)
     check_view(T, AS, layout)
