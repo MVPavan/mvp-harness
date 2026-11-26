@@ -768,8 +768,12 @@ fi
 
 if [ -f "$D4/.beads/config.yaml" ]; then
 hdr "doctor: a bare sync.remote: is not set (minor 5)"
+doc "$D4"
+chk "the quoted value the installer writes counts as set" 'grep -q "^sync\.remote: \"" "$D4/.beads/config.yaml" && has "PASS  beads sync.remote set"'
 cp -p "$D4/.beads/config.yaml" "$WORK/bc4.real"; grep -v '^sync\.remote:' "$WORK/bc4.real" > "$D4/.beads/config.yaml"; printf 'sync.remote:\n' >> "$D4/.beads/config.yaml"; doc "$D4"
 chk "an empty value: not set (the repo has an origin)" 'has "WARN  beads sync.remote not set although the repo has an origin" && ! has "PASS  beads sync.remote set"'
+printf 'sync.remote: ""\n' >> "$D4/.beads/config.yaml"; doc "$D4"
+chk "an empty quoted value: not set" '! has "PASS  beads sync.remote set"'
 cp -p "$WORK/bc4.real" "$D4/.beads/config.yaml"
 fi
 doc "$D4"; rc=$?

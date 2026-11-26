@@ -457,9 +457,10 @@ A1="$WORK/all1"; A2="$WORK/all2"; A3="$WORK/all3"
 for a in "$A1" "$A2" "$A3"; do mkfix "$a"; hs "$a"; done
 mkdir -p "$A2/mvp-harness"; : > "$A2/mvp-harness/.git"   # workshop-shaped: update refuses
 TMPDIR="$WORK" CLAUDE_PLUGIN_ROOT="$PC" bash "$PC/scripts/install-harness.sh" --update --all "$A1" "$A2" "$A3" >"$WORK/log" 2>&1; rc=$?
-rows="$(grep -cE "^($A1|$A2|$A3) " "$WORK/log")"
-[ "$rc" -eq 1 ] && [ "$rows" -eq 3 ] && grep -qE "^repo +new +updated +kept +conflicts +retired +status" "$WORK/log" \
-  && grep -E "^$A2 " "$WORK/log" | grep -q failed && [ "$(grep -E "^($A1|$A3) " "$WORK/log" | grep -c ' ok')" -eq 2 ] \
+# Columns are spaces (column -t) or tabs (update-all.sh's fallback where column is absent).
+rows="$(grep -cE "^($A1|$A2|$A3)[[:space:]]" "$WORK/log")"
+[ "$rc" -eq 1 ] && [ "$rows" -eq 3 ] && grep -qE "^repo[[:space:]]+new[[:space:]]+updated[[:space:]]+kept[[:space:]]+conflicts[[:space:]]+retired[[:space:]]+status" "$WORK/log" \
+  && grep -E "^$A2[[:space:]]" "$WORK/log" | grep -q failed && [ "$(grep -E "^($A1|$A3)[[:space:]]" "$WORK/log" | grep -cE '[[:space:]]ok')" -eq 2 ] \
   && ok "--all: one table, three rows, the broken one failed, exit 1" || no "--all table or exit wrong (rc=$rc, rows=$rows)"
 
 printf '\n==== update-merge: %s passed, %s failed ====\n' "$pass" "$fail"

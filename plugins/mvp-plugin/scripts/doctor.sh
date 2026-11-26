@@ -210,7 +210,7 @@ if command -v bd >/dev/null 2>&1; then
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     P "beads initialised (.beads/metadata.json)"
     if ! readable .beads/config.yaml; then :
-    elif grep -qE '^sync\.remote:[[:space:]]*[^[:space:]#"'"'"']' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
+    elif grep -qE '^sync\.remote:[[:space:]]*("[^"]+"|'"'"'[^'"'"']+'"'"'|[^[:space:]#"'"'"'])' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
     elif git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then W "beads sync.remote not set although the repo has an origin — re-run adopt"
     else W "beads sync.remote not set (repo has no git origin yet; adopt sets it once one exists)"; fi
   else
