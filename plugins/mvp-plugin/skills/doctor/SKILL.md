@@ -15,8 +15,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.sh"
 (Codex: `<plugin-root>/scripts/doctor.sh`.)
 
 The doctor is read-only: it writes nothing in the repo, runs none of the
-repo's code (its Python starts isolated, with no bytecode) and reads nothing
-through a link below the repo (a linked path is a FAIL naming it). Summarize the
+repo's code (its Python starts isolated, ignoring an inherited `PYTHONPATH`,
+with no bytecode) and reads nothing through a link below the repo (a linked
+path, a linked `.gitmodules` included, is a FAIL naming it). Summarize the
 PASS/WARN/FAIL/INCOMPLETE lines (INFO lines are context). For each WARN, FAIL or
 INCOMPLETE give the one concrete fix — an install command, `adopt`, `update`,
 adopt's overlay step to fill the overlay, a `chmod +x`, or the edit the line
@@ -25,13 +26,15 @@ names. Do not change anything unless the user asks.
 Exit codes: 0 — every check ran and none failed; 1 — at least one FAIL; 2 — it
 was run in the workshop that publishes the plugin, where it does not apply;
 3 — no FAIL, but a required check could not run (no PyYAML for the skill
-pointers or `Replaces` lines, or a committed bead-mirror workflow that cannot be
-compared); the closing `INCOMPLETE:` line names each one. A repo without the
+pointers or `Replaces` lines, a committed bead-mirror workflow that cannot be
+compared, or a missing wiring record or a settings file it names that cannot be
+read); the closing `INCOMPLETE:` line names each one. A repo without the
 mirror workflow is not incomplete.
 
 Checks worth knowing about:
 
-- **Stamp** — a stamp with no entry fails; every file in
+- **Stamp** — an invalid row (not a relative path and a 64-hex digest) fails
+  naming its line, and a stamp with no valid row fails; every file in
   `.harness-manifest.txt` is hashed: a missing one fails, an edited one is listed (update keeps it), a unit tombstoned in
   `.harness-retired.txt` is reported retired, and a `<file>.template-new`
   leftover is listed.
@@ -48,12 +51,13 @@ Checks worth knowing about:
   each broken caller is named `file:line` (a renamed or removed skill that a
   repo-owned unit still calls shows here). Needs PyYAML; without it the check
   is INCOMPLETE.
-- **Wiring and mirror** — a malformed or unknown `.harness-wiring.txt` row
-  fails naming its line, and each entry is still present; a committed
+- **Wiring and mirror** — a malformed or unknown `.harness-wiring.txt` row, or
+  a settings file it names that is not valid JSON, fails naming it, and each
+  entry is still present; a committed
   `.github/workflows/bead-reference-check.yml` must equal the plugin's mirror
   command's copy, compared only when the installed command is byte-identical to
   the plugin's (otherwise INCOMPLETE: run its `install-check` to compare); a failing, stale or held mirror is read from its local state
-  (no network).
+  (no network; a linked `bead-mirror/` or state file is a FAIL, not read).
 - **DUPLICATE** — a skill-bearing plugin (< 0.3.0) enabled on a tool, or a
   `~/.claude/skills` name that shadows a repo skill, loads skills twice; this
   checks this machine only.

@@ -467,6 +467,77 @@ chk "a fenced example Replaces line is ignored" '[ "$rc" -eq 0 ] && ! has "no-su
 cp -p "$WORK/routes2.real" "$RT2"
 fi
 
+# --- U14 round 3 (sol-U14-2): no inherited search path, no read through a link, no dropped failure
+hdr "doctor: an inherited PYTHONPATH never puts the target on the import path"
+printf 'import os\nopen(os.path.join(os.environ["HOME"], "yaml-ran"), "w").close()\n' > "$D2/yaml.py"
+for pp in . "$D2" ""; do
+  ( cd "$D2" && unset PYTHONDONTWRITEBYTECODE && if [ -n "$pp" ]; then export PYTHONPATH="$pp"; else unset PYTHONPATH; fi && doc "$D2" ); rc=$?
+  chk "PYTHONPATH=${pp:-<unset>}: yaml.py never runs (no marker), no __pycache__" '[ ! -e "$DHOME/yaml-ran" ] && [ -z "$(find "$D2" -name __pycache__ -print -quit)" ]'
+  if [ "$HAVE_YAML" -eq 1 ]; then chk "PYTHONPATH=${pp:-<unset>}: exit 0, pointers checked" '[ "$rc" -eq 0 ] && has "PASS  skill pointers in .agents/skills resolve"'; fi
+  rm -f "$DHOME/yaml-ran"
+done
+rm -f "$D2/yaml.py"
+
+hdr "a linked .gitmodules is never parsed: adopt, update, fork and --remove refuse; doctor fails"
+D3="$WORK/doctor3"; mkfix "$D3"; adopt "$D3"
+printf '[submodule "x"]\n\tpath = vendor/x\n' > "$WORK/sibling-gitmodules"; ln -s "$WORK/sibling-gitmodules" "$D3/.gitmodules"
+before="$(snap "$D3")"
+for mode in "" "--update" "fork grilling as gm-grill" "--remove"; do
+  # shellcheck disable=SC2086
+  hs_in "$D3" $mode; rc=$?
+  chk "linked .gitmodules: ${mode:-adopt} refused, nothing written" '[ "$rc" -ne 0 ] && grep -q workshop "$WORK/log" && [ "$(snap "$D3")" = "$before" ]'
+done
+hs_in "$D3" --update
+chk "the install refusal names the link" 'grep -qF "$D3/.gitmodules is a link (-> $WORK/sibling-gitmodules)" "$WORK/log"'
+for mode in "fork grilling as gm-grill" "--remove"; do
+  # shellcheck disable=SC2086
+  hs_in "$D3" $mode
+  chk "the ${mode%% *} refusal names the link" 'grep -qF "$D3/.gitmodules is a link (-> $WORK/sibling-gitmodules)" "$WORK/log"'
+done
+doc "$D3"; rc=$?
+chk "doctor: a FAIL naming the link, not the workshop skip (exit 1)" '[ "$rc" -eq 1 ] && has "FAIL  .gitmodules is a link (-> $WORK/sibling-gitmodules)" && ! has "SKIP"'
+rm "$D3/.gitmodules"; doc "$D3"; rc=$?
+chk "control: no .gitmodules, exit 0" '[ "$rc" -eq 0 ]'
+
+hdr "doctor: a linked overlay entry is checked before anything opens it"
+mkdir -p "$WORK/sibling-dir"; : > "$WORK/sibling-dir/planted-overlay-marker.md"; chmod 000 "$WORK/sibling-dir"
+ln -s "$WORK/sibling-dir" "$D2/.repo-context/example.md"
+doc "$D2"; rc=$?
+chk "a linked directory as .repo-context/example.md: named, never opened, the overlay still read" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/example.md is reached through the link .repo-context/example.md" && ! has "planted-overlay-marker" && ! has "project overlay absent"'
+rm "$D2/.repo-context/example.md"; chmod 700 "$WORK/sibling-dir"
+
+hdr "doctor: mirror state is read below Git's common dir, never through a link"
+MD="$D2/.git/bead-mirror"; SM="$WORK/sibling-mirror"; mkdir -p "$SM"
+echo '{}' > "$SM/switch.json"; echo '{}' > "$SM/state.json"
+printf '{"started": "%s", "outcome": "done"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SM/background.json"
+ln -s "$SM" "$MD"; doc "$D2"; rc=$?
+chk "a linked bead-mirror/: a FAIL naming it, the state not read (exit 1)" '[ "$rc" -eq 1 ] && has "FAIL  bead mirror: $MD is a link" && ! has "last run finished"'
+rm "$MD"; mkdir "$MD"; cp "$SM/switch.json" "$SM/background.json" "$MD/"; ln -s "$SM/state.json" "$MD/state.json"; doc "$D2"; rc=$?
+chk "a linked state file beneath it: a FAIL naming it (exit 1)" '[ "$rc" -eq 1 ] && has "FAIL  bead mirror: $MD/state.json is a link" && ! has "last run finished"'
+rm "$MD/state.json"; cp "$SM/state.json" "$MD/state.json"
+git -C "$D2" ls-files -z -o -m --exclude-standard | xargs -0 git -C "$D2" add -- ; git -C "$D2" commit -qm harness >/dev/null 2>&1
+git -C "$D2" worktree add -q "$WORK/doctor2-wt" 2>/dev/null
+doc "$WORK/doctor2-wt"; rc=$?
+chk "control: a linked worktree reads the common dir's real mirror state (exit 0)" '[ "$rc" -eq 0 ] && has "PASS  bead mirror: last run finished" && has "$MD/"'
+git -C "$D2" worktree remove --force "$WORK/doctor2-wt"; rm "$MD"/*.json; rmdir "$MD"
+
+hdr "doctor: no dropped failure, no false success"
+mkdir -p "$WORK/sibling-md"; printf 'Then run `/planted-mixed-caller`.\n' > "$WORK/sibling-md/extra.md"
+ln -s "$WORK/sibling-md/extra.md" "$D2/.agents/skills/grilling/extra.md"
+( PATH="$WORK/noyaml:$PATH"; doc "$D2" ); rc=$?
+chk "a linked unstamped file with no PyYAML: the catalog FAIL counts (exit 1, still INCOMPLETE)" '[ "$rc" -eq 1 ] && has "FAIL  linked entry .agents/skills/grilling/extra.md" && has "#### INCOMPLETE: skill pointers did not run"'
+rm "$D2/.agents/skills/grilling/extra.md"
+printf 'AGENTS.md\tinvalid-digest\n' > "$ST"; doc "$D2"; rc=$?
+chk "a stamp of only an invalid-digest row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-manifest.txt:1: invalid stamp row" && has "FAIL  .harness-manifest.txt holds no" && ! has "0 stamped file(s) match"'
+cp -p "$WORK/stamp.real" "$ST"
+mv "$WR" "$WORK/wiring.moved"; doc "$D2"; rc=$?
+chk "a deleted wiring record beside the stamp: exit 3, INCOMPLETE" '[ "$rc" -eq 3 ] && has "INCOMPLETE  no .harness-wiring.txt beside the stamp" && has "#### INCOMPLETE: wiring record did not run"'
+mv "$WORK/wiring.moved" "$WR"
+cp -p "$CS" "$WORK/settings.real2"; printf '{"hooks": \n' > "$CS"; doc "$D2"; rc=$?
+chk "a malformed .claude/settings.json named by the wiring record exits 1" '[ "$rc" -eq 1 ] && has "FAIL  wiring: .claude/settings.json is malformed"'
+cp -p "$WORK/settings.real2" "$CS"; doc "$D2"; rc=$?
+chk "control: restored, exit 0" '[ "$rc" -eq 0 ] && ! has "INCOMPLETE"'
+
 hdr "doctor: the workshop is not checked"
 doc "$W"; rc=$?
 chk "the workshop: exit 2, says it cannot run there" '[ "$rc" -eq 2 ] && has "is the workshop"'

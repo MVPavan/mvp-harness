@@ -89,9 +89,12 @@ def shell(script: str, *args) -> subprocess.CompletedProcess:
                           capture_output=True, text=True)
 
 
-def is_workshop(t: Path) -> bool:
-    """The installer's own detector (hp_is_workshop, common.sh)."""
-    return shell('. "$1/common.sh"; hp_is_workshop "$2"', t).returncode == 0
+def is_workshop(t: Path) -> str | None:
+    """The installer's own detector (hp_is_workshop, common.sh): None outside the
+    workshop, else its message (empty unless it names a reason, such as a linked
+    .gitmodules)."""
+    r = shell('. "$1/common.sh"; hp_is_workshop "$2"', t)
+    return r.stderr.strip() if r.returncode == 0 else None
 
 
 def repo_owned(settings: Path) -> list[str]:
@@ -232,8 +235,9 @@ def main(target: str) -> int:
     T = Path(target)
     STAMP, WIRING = T / ".harness-manifest.txt", T / ".harness-wiring.txt"
     try:
-        if is_workshop(T):
-            raise Refuse(f"{T} is the workshop: --remove refuses to run here")
+        why = is_workshop(T)
+        if why is not None:
+            raise Refuse(why or f"{T} is the workshop: --remove refuses to run here")
         if not STAMP.is_file() or STAMP.is_symlink():
             raise Refuse("no .harness-manifest.txt: nothing recorded as installed here")
         for d in (".agents", ".claude", ".codex", ".harness-wiring.txt", ".gitignore"):

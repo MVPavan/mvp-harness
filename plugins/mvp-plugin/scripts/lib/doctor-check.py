@@ -9,10 +9,13 @@ record per line, `<P|W|F|I><TAB><message>` (pass, warn, fail, info), or
 (incomplete); doctor.sh prints and counts them. A check that cannot run says
 so, never a silent pass. Paths are repo-relative; nothing is opened through a
 link below the repo (leaf or parent): a linked path is a failure naming it.
-Run it isolated (PYTHONSAFEPATH=1, -B): it imports only plugin files.
+Run it isolated (-E -P -B, or -I -B; doctor.sh does): it imports only plugin
+files.
 
 Checks, in order:
-- the stamp (.harness-manifest.txt): a stamp with no entry fails; every
+- the stamp (.harness-manifest.txt): a row counts only with a safe relative
+  path and a 64-hex digest (an invalid row fails naming its line); a stamp with
+  no valid row fails; every
   stamped file is hashed and counted matching, listed edited (W) or missing (F); a file reached through a link is
   not hashed (F). A tombstoned unit (.harness-retired.txt) is reported retired,
   never missing. .claude/settings.json is merged, not copied: its entries are
@@ -29,8 +32,9 @@ Checks, in order:
   unit that is not installed fails; an old unit no longer in the stamp is a
   stale mapping (W); an old unit whose stamp digest (fork's unit_digest)
   differs from the line's baseline has drifted (W).
-- .harness-wiring.txt: a malformed row, an unknown kind or an unsafe path
-  fails naming its line; each recorded link, created file, gitignore block,
+- .harness-wiring.txt: missing beside a stamp, or a settings file it names
+  that cannot be read, is incomplete; a malformed row, an unknown kind, an
+  unsafe path or a settings file that is not a JSON object fails naming it; each recorded link, created file, gitignore block,
   settings hook and key is still present (a link that is gone or changed
   fails; the rest warn, since a repo may remove them on purpose).
 - the bead mirror: a committed .github/workflows/bead-reference-check.yml is
@@ -40,7 +44,9 @@ Checks, in order:
   fails; the mirror's local state beside the switch
   (<git common dir>/bead-mirror/: switch.json, background.json, digest.json,
   state.json), read as files with no git write, network or gh call, reports a
-  failing, stale or held mirror.
+  failing, stale or held mirror. Git's resolved common dir is the boundary
+  (linked worktrees keep working); a link at bead-mirror/ or at a state file
+  beneath it fails naming the path, and that state is not read.
 
 The stamp, tombstone, repo-owned, Replaces and workshop rules are fork-unit.py's
 (and through it common.sh's and repo-owned.sh's); the settings fingerprints are
@@ -82,6 +88,7 @@ STALE_AFTER = 24 * 3600  # a mirror with no background run or digest for a day i
 DIR_LINK = "../.agents/skills"
 MIRROR = ".claude/hooks/bead-mirror.py"
 WIRING_KINDS = ("link", "created", "gitignore-block", "settings-hook", "settings-key")
+DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 def out(kind: str, msg: str) -> None:
@@ -308,13 +315,17 @@ def load_json(p: Path):
         return exc
 
 
-def check_wiring(T: Path) -> None:
+def check_wiring(T: Path, stamped: bool) -> None:
     W = T / ".harness-wiring.txt"
     if W.is_symlink():
         out("F", f".harness-wiring.txt is a link (-> {os.readlink(W)}); not read")
         return
     if not W.is_file():
-        out("W", "no .harness-wiring.txt: what the installer wired outside the stamp cannot be checked (run update)")
+        if stamped:
+            incomplete("wiring record", "no .harness-wiring.txt beside the stamp: what the installer wired outside the stamp "
+                       "is not checked (run update)")
+        else:
+            out("W", "no .harness-wiring.txt: what the installer wired outside the stamp cannot be checked (run update)")
         return
     docs: dict[str, object] = {}
     bad = good = 0
@@ -343,12 +354,22 @@ def check_wiring(T: Path) -> None:
                 link = linked_part(T, label)
                 if link is not None:
                     out("F", f"{label} is reached through the link {link}; not read")
-                docs[label] = (ValueError(f"reached through the link {link}") if link is not None
-                               else FileNotFoundError(label) if not p.is_file()
-                               else load_json(p))
+                    docs[label] = None
+                elif not p.is_file():
+                    incomplete("wiring record", f"wiring: {label} is absent, so its settings rows are not checked")
+                    docs[label] = None
+                else:
+                    doc = load_json(p)
+                    if isinstance(doc, ValueError) or (not isinstance(doc, Exception) and not isinstance(doc, dict)):
+                        why = doc if isinstance(doc, ValueError) else "not a JSON object"
+                        out("F", f"wiring: {label} is malformed ({why}); its settings rows are not checked")
+                        doc = None
+                    elif isinstance(doc, Exception):
+                        incomplete("wiring record", f"wiring: {label} cannot be read ({doc}); its settings rows are not checked")
+                        doc = None
+                    docs[label] = doc
             doc = docs[label]
-            if isinstance(doc, Exception):
-                out("W", f"wiring: {label} cannot be read ({doc}); its {kind} rows are not checked")
+            if doc is None:
                 bad += 1
                 continue
             state = settings_state(doc, kind, rest, val)
@@ -476,6 +497,16 @@ def check_mirror(T: Path, plugin: Path) -> None:
         out("I", "bead mirror: not a Git repository, so no mirror state to read")
         return
     md = Path(r.stdout.strip()) / "bead-mirror"
+    # Git's common dir is the boundary (a linked worktree's lies outside the
+    # repo); nothing at or beneath bead-mirror/ is read through a link.
+    if md.is_symlink():
+        out("F", f"bead mirror: {md} is a link (-> {os.readlink(md)}); its state is not read")
+        return
+    linked = [n for n in ("switch.json", "background.json", "digest.json", "state.json") if (md / n).is_symlink()]
+    if linked:
+        for n in linked:
+            out("F", f"bead mirror: {md / n} is a link (-> {os.readlink(md / n)}); the mirror state is not read")
+        return
     if not (md / "switch.json").is_file():
         out("I", "bead mirror: not enabled in this clone (no switch.json in the git common dir)")
         return
@@ -532,6 +563,21 @@ def parse_iso(v) -> float | None:
         return None
 
 
+def valid_stamp(p: Path) -> dict[str, str]:
+    """The stamp's rows with a safe relative path and a 64-hex digest (the
+    installer's hp_is_digest); every other non-comment row fails, named."""
+    rows: dict[str, str] = {}
+    for n, line in enumerate(fu.read_lines(p), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        path, tab, digest = line.partition("\t")
+        if not tab or unsafe(path) or not DIGEST.fullmatch(digest):
+            out("F", f".harness-manifest.txt:{n}: invalid stamp row {line!r} (want <relative path><TAB><64-hex sha256>); not counted")
+            continue
+        rows[path] = digest
+    return rows
+
+
 # --- main --------------------------------------------------------------------
 def main(target: str, plugin: str, layout: str) -> int:
     T, P = Path(target), Path(plugin)
@@ -551,7 +597,7 @@ def main(target: str, plugin: str, layout: str) -> int:
         out("F", "no .harness-manifest.txt (or it is a link): adopt has not run here, so no stamped file can be checked (run adopt)")
         stamp: dict[str, str] = {}
     else:
-        stamp = fu.stamp_entries(STAMP)
+        stamp = valid_stamp(STAMP)
         if not stamp:
             out("F", ".harness-manifest.txt holds no `<path><TAB><sha256>` entry: no stamped file can be checked (run update)")
         check_stamp(T, stamp, tombs, owned)
@@ -559,7 +605,7 @@ def main(target: str, plugin: str, layout: str) -> int:
     check_view(T, AS, layout)
     if stamp:
         check_routes(T, AS, stamp)
-    check_wiring(T)
+    check_wiring(T, STAMP.is_file() and not STAMP.is_symlink())
     check_mirror(T, P)
     return 0
 

@@ -114,9 +114,12 @@ The same script has three more modes (the update skill shows how to run them):
 
 `doctor` ([`scripts/doctor.sh`](scripts/doctor.sh), with
 [`lib/doctor-check.py`](scripts/lib/doctor-check.py)) is read-only: it runs no repo
-code (its Python starts with `PYTHONSAFEPATH=1` and no bytecode) and reads nothing
-through a link below the repo (each such path is a FAIL). It fails a stamp with no
-entry and a malformed or unknown wiring row (naming the line), hashes every
+code (its Python starts with `-E -P -B`, so an inherited `PYTHONPATH` is ignored, or
+`-I -B` on Python older than 3.11, and writes no bytecode) and reads nothing through a
+link below the repo (each such path is a FAIL; a linked `.gitmodules` too, which adopt,
+update, fork and `--remove` refuse). It fails an invalid stamp row (a 64-hex digest and
+a relative path are required), a stamp with no valid row, and a malformed or unknown
+wiring row (naming the line), hashes every
 stamped file (missing fails, edited is listed, a tombstoned unit is reported retired),
 lists `.template-new` leftovers, fails a `repo-owned` unit that collides with a stamped
 one and a Claude view that differs from `skill-layout.txt`, checks each `Replaces` line
@@ -130,8 +133,9 @@ reads the mirror's local state for a failing, stale or held mirror, and warns DU
 for a skill-bearing plugin (< 0.3.0) or a `~/.claude/skills` name that shadows a repo
 skill (this machine only). It uses fork's `unit_digest` and the installer's workshop
 detector and `repo-owned` reader. Exit 0: every check ran, none failed; 1: a FAIL; 2:
-refused (the workshop); 3: no FAIL but a required check could not run (no PyYAML, or a
-present workflow that cannot be compared), named on the closing `INCOMPLETE:` line.
+refused (the workshop); 3: no FAIL but a required check could not run (no PyYAML, a
+present workflow that cannot be compared, or a missing wiring record or unreadable
+settings file it names), named on the closing `INCOMPLETE:` line.
 
 ### What the repo owns
 

@@ -305,9 +305,12 @@ def text_files(root: Path):
 
 
 # --- main --------------------------------------------------------------------
-def is_workshop(t: Path) -> bool:
-    """The installer's own detector (hp_is_workshop, common.sh)."""
-    return shell('. "$1/common.sh"; hp_is_workshop "$2"', t).returncode == 0
+def is_workshop(t: Path) -> str | None:
+    """The installer's own detector (hp_is_workshop, common.sh): None outside the
+    workshop, else its message (empty unless it names a reason, such as a linked
+    .gitmodules)."""
+    r = shell('. "$1/common.sh"; hp_is_workshop "$2"', t)
+    return r.stderr.strip() if r.returncode == 0 else None
 
 
 def resolve_unit(AS: Path, unit: str) -> tuple[str, str]:
@@ -341,8 +344,9 @@ def main(argv: list[str]) -> int:
     ROUTES = AS / ROUTER / "routes.md"
     WIRING = T / ".harness-wiring.txt"
     try:
-        if is_workshop(T):
-            raise Refuse(f"{T} is the workshop: fork refuses to run here")
+        why = is_workshop(T)
+        if why is not None:
+            raise Refuse(why or f"{T} is the workshop: fork refuses to run here")
         for p in (T / ".agents", AS, T / ".claude", STAMP, RETIRED, SETTINGS, ROUTES, WIRING):
             if p.is_symlink():
                 raise Refuse(f"{p.relative_to(T)} is a link; fork writes only real paths in this repo")

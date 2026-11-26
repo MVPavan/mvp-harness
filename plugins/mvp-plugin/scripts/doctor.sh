@@ -8,9 +8,14 @@
 # installed and an edited shipped file are WARNs with the fix.
 #
 # Doctor runs no repository code and opens nothing through a link below the
-# repo: every Python it starts runs with PYTHONSAFEPATH=1 and no bytecode
-# (exported below, so the helpers in lib/common.sh inherit it), and a linked
-# path it would read is a FAIL naming it, left unread.
+# repo: every Python it starts goes through the python3 function below (so the
+# helpers in lib/common.sh use it too), which ignores the caller's PYTHON*
+# variables (-E: PYTHONPATH, PYTHONHOME, PYTHONSTARTUP...), puts neither the
+# script's nor the working directory on the import path (-P) and writes no
+# bytecode (-B), keeping the user's site-packages (PyYAML); on a Python older
+# than 3.11 it runs fully isolated (-I -B), where a user-site PyYAML may be
+# missing (incomplete, exit 3). A linked path it would read is a FAIL naming
+# it, left unread; a linked .gitmodules (the workshop marker) is a FAIL too.
 #
 # Checks: plugin per tool and DUPLICATE skill loading (this machine only); the
 # stamp, repo-owned collisions, the Claude view, routes.md Replaces lines, the
@@ -23,9 +28,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
 
-# No Python doctor starts imports from the target or the working directory, or
-# writes bytecode; the user's site-packages stay on the path (PyYAML).
-export PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
+# No Python doctor starts imports from the target, the working directory or an
+# inherited PYTHONPATH, or writes bytecode (see the header).
+if command python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then PYFLAGS=(-E -P -B)
+else PYFLAGS=(-I -B); fi
+python3(){ command python3 "${PYFLAGS[@]}" "$@"; }
 TARGET="$(hp_target)"
 pass=0; warn=0; fail=0; incomplete=()
 P(){ printf '  PASS  %s\n' "$1"; pass=$((pass+1)); }
@@ -52,17 +59,20 @@ readable(){
 }
 
 printf '#### mvp-plugin doctor — %s\n' "$TARGET"
-if hp_is_workshop "$TARGET"; then
-  printf '  SKIP  %s is the workshop (it publishes the plugin): doctor checks adopted repos; run scripts/publish-plugin.sh --check here\n' "$TARGET"
-  exit 2
+if hp_is_workshop "$TARGET" 2>/dev/null; then
+  if [ -n "$HP_WORKSHOP_LINK" ]; then
+    F ".gitmodules is a link (-> $(readlink "$HP_WORKSHOP_LINK")): the workshop marker is not read through it (doctor never follows a link); adopt, update, fork and --remove refuse here until it is a regular file"
+  else
+    printf '  SKIP  %s is the workshop (it publishes the plugin): doctor checks adopted repos; run scripts/publish-plugin.sh --check here\n' "$TARGET"
+    exit 2
+  fi
 fi
 LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$SCRIPT_DIR/skill-layout.txt" 2>/dev/null | head -n1 | tr -d '[:space:]')"
 case "$LAYOUT" in dir|per-skill) ;; *) F "the plugin's scripts/skill-layout.txt names no layout (want dir or per-skill); the Claude view is not checked"; LAYOUT=unknown ;; esac
 AS="$TARGET/.agents/skills"
-# Python 3.11 or later: PYTHONSAFEPATH (and tomllib) need it.
 PY_OK=0
-if python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then PY_OK=1
-else N "python checks" "python3 3.11 or later not found: the stamp, view, routes, wiring, mirror and pointer checks did not run"; fi
+if python3 -c '' 2>/dev/null; then PY_OK=1
+else N "python checks" "python3 not found: the stamp, view, routes, wiring, mirror and pointer checks did not run"; fi
 
 # 1. The plugin per tool; DUPLICATE skill loading on this machine.
 CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
@@ -107,7 +117,7 @@ fi
 
 # 2. Stamp, repo-owned, Claude view, routes.md, wiring, bead mirror.
 if [ "$PY_OK" -eq 1 ]; then
-  dc_out="$(python3 -B "$SCRIPT_DIR/lib/doctor-check.py" "$TARGET" "$HP_PLUGIN_DIR" "$LAYOUT" 2>&1)"; dc_rc=$?
+  dc_out="$(python3 "$SCRIPT_DIR/lib/doctor-check.py" "$TARGET" "$HP_PLUGIN_DIR" "$LAYOUT" 2>&1)"; dc_rc=$?
   while IFS= read -r line; do
     case "$line" in
       P$'\t'*) P "${line#P$'\t'}" ;;
@@ -127,21 +137,20 @@ fi
 if [ ! -d "$AS" ]; then
   F "no .agents/skills: no skill pointers to check (run adopt)"
 elif [ "$PY_OK" -eq 1 ]; then
-  cat_out="$(python3 -B "$SCRIPT_DIR/skill-catalog.py" --root "$TARGET" --skills-dir "$AS" --pointers-only --contained 2>&1)"; cat_rc=$?
-  n_bad=0
-  if printf '%s\n' "$cat_out" | grep -q '^FAIL PyYAML is required'; then
-    N "skill pointers" "skill pointers not checked: skill-catalog.py needs PyYAML for python3 (pip install pyyaml)"
-  else
-    while IFS= read -r line; do
-      case "$line" in
-        'FAIL linked entry '*|'FAIL the skills directory '*) F "${line#FAIL }"; n_bad=$((n_bad+1)) ;;
-        'FAIL '*) F "broken pointer: ${line#FAIL }"; n_bad=$((n_bad+1)) ;;
-        'MIGRATE '*) W "migrate: ${line#MIGRATE }" ;;
-      esac
-    done <<< "$cat_out"
-    if [ "$cat_rc" -eq 0 ]; then P "skill pointers in .agents/skills resolve (skill-catalog.py --pointers-only)"
-    elif [ "$n_bad" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
-  fi
+  cat_out="$(python3 "$SCRIPT_DIR/skill-catalog.py" --root "$TARGET" --skills-dir "$AS" --pointers-only --contained 2>&1)"; cat_rc=$?
+  # Every line is read: a missing PyYAML is one INCOMPLETE item among them, so
+  # a failure the catalog names beside it still counts.
+  n_bad=0; no_yaml=0
+  while IFS= read -r line; do
+    case "$line" in
+      'FAIL PyYAML is required'*) no_yaml=1; N "skill pointers" "skill pointers not checked: skill-catalog.py needs PyYAML for python3 (pip install pyyaml)" ;;
+      'FAIL linked entry '*|'FAIL the skills directory '*) F "${line#FAIL }"; n_bad=$((n_bad+1)) ;;
+      'FAIL '*) F "broken pointer: ${line#FAIL }"; n_bad=$((n_bad+1)) ;;
+      'MIGRATE '*) W "migrate: ${line#MIGRATE }" ;;
+    esac
+  done <<< "$cat_out"
+  if [ "$cat_rc" -eq 0 ] && [ "$no_yaml" -eq 0 ]; then P "skill pointers in .agents/skills resolve (skill-catalog.py --pointers-only)"
+  elif [ "$cat_rc" -ne 0 ] && [ "$n_bad" -eq 0 ] && [ "$no_yaml" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
 fi
 
 # 4. Hooks executable and portable, Codex trust (read-only).
@@ -220,18 +229,21 @@ else
   W "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json)"
 fi
 
-# 6. Overlay filled (not still skeleton).
-if [ -d "$TARGET/.repo-context" ] && ! readable .repo-context; then
-  :  # a linked overlay folder: named above, never read
-elif [ -d "$TARGET/.repo-context" ] && ls "$TARGET/.repo-context"/*.md >/dev/null 2>&1; then
-  skeletons=0
+# 6. Overlay filled (not still skeleton). The folder and each entry are checked
+# for a link before anything opens them; the glob only lists the real folder.
+if [ -L "$TARGET/.repo-context" ]; then
+  readable .repo-context  # a linked overlay folder: a FAIL naming it, never read
+else
+  skeletons=0; found=0
   for f in "$TARGET/.repo-context"/*.md; do
-    readable ".repo-context/${f##*/}" || continue
+    if [ -L "$f" ]; then found=1; readable ".repo-context/${f##*/}"; continue; fi
+    [ -f "$f" ] || continue
+    found=1
     grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
   done
-  if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left in .repo-context)"; else W "$skeletons overlay file(s) in .repo-context still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
-else
-  W "project overlay absent (.repo-context has no *.md) — run adopt, which lays and fills it"
+  if [ "$found" -eq 0 ]; then W "project overlay absent (.repo-context has no *.md) — run adopt, which lays and fills it"
+  elif [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left in .repo-context)"
+  else W "$skeletons overlay file(s) in .repo-context still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
 fi
 
 # 7. Update available.
