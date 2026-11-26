@@ -329,7 +329,12 @@ def check_wiring(T: Path, stamped: bool) -> None:
         return
     docs: dict[str, object] = {}
     bad = good = 0
-    for n, line in enumerate(fu.read_lines(W), 1):
+    try:
+        rows = fu.read_lines(W)
+    except OSError as e:
+        incomplete("wiring record", f".harness-wiring.txt cannot be read ({e}); what the installer wired is not checked")
+        return
+    for n, line in enumerate(rows, 1):
         if not line.strip() or line.startswith("#"):
             continue
         r = line.split("\t")
@@ -343,6 +348,13 @@ def check_wiring(T: Path, stamped: bool) -> None:
             bad += 1
             continue
         kind, path, val = r[0], r[1], r[2]
+        event, _, cmd = path.partition(" ")[2].partition(" ")
+        if (kind != "link" and not re.fullmatch(r"[0-9a-f]{64}", val)) \
+                or (kind == "settings-hook" and not (event and cmd)) \
+                or (kind == "settings-key" and not path.partition(" ")[2]):
+            out("F", f"{at}: malformed {kind} row {line!r}")
+            bad += 1
+            continue
         if kind in ("settings-hook", "settings-key"):
             label, _, rest = path.partition(" ")
             if label not in (".claude/settings.json", ".codex/hooks.json"):
@@ -385,7 +397,12 @@ def check_wiring(T: Path, stamped: bool) -> None:
                 out("F", f".gitignore is a link (-> {os.readlink(gi)}); its harness block is not read")
                 bad += 1
                 continue
-            lines = gi.read_text(encoding="utf-8", errors="replace").split("\n") if gi.is_file() else []
+            try:
+                lines = gi.read_text(encoding="utf-8", errors="replace").split("\n") if gi.is_file() else []
+            except OSError as e:
+                incomplete("wiring record", f"wiring: .gitignore cannot be read ({e}); its harness block is not checked")
+                bad += 1
+                continue
             marker = "# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
             if marker not in lines:
                 out("W", "wiring: the .gitignore harness block is gone")
@@ -428,11 +445,18 @@ def check_wiring(T: Path, stamped: bool) -> None:
             elif not p.is_file():
                 out("W", f"wiring: {path} (written by the installer) is gone")
                 bad += 1
-            elif sha(p) != val:
-                out("W", f"wiring: {path} changed since the installer wrote it")
-                bad += 1
             else:
-                good += 1
+                try:
+                    same = sha(p) == val
+                except OSError as e:
+                    incomplete("wiring record", f"wiring: {path} cannot be read ({e}); not hashed")
+                    bad += 1
+                    continue
+                if not same:
+                    out("W", f"wiring: {path} changed since the installer wrote it")
+                    bad += 1
+                else:
+                    good += 1
     out("P" if not bad else "I", f"wiring record: {good} entr{'y' if good == 1 else 'ies'} present as recorded"
         + (f", {bad} not (above)" if bad else ""))
 

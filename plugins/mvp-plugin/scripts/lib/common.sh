@@ -51,15 +51,16 @@ hp_is_user_owned() {
 # HP_WORKSHOP_LINK set to its path (doctor reports it as a failure instead).
 hp_is_workshop() {
   HP_WORKSHOP_LINK=""
-  [ -f "$1/mvp-harness/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
-  [ -f "$1/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
-  [ -e "$1/mvp-harness/.git" ] && return 0
+  # The link first, so another marker never hides its diagnostic.
   if [ -L "$1/.gitmodules" ]; then
     HP_WORKSHOP_LINK="$1/.gitmodules"
     printf 'harness: %s is a link (-> %s): the workshop marker is not read through it, so this repo is treated as the workshop and refused; make .gitmodules a regular file\n' \
       "$HP_WORKSHOP_LINK" "$(readlink "$HP_WORKSHOP_LINK")" >&2
     return 0
   fi
+  [ -f "$1/mvp-harness/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
+  [ -f "$1/plugins/mvp-plugin/publish-manifest.txt" ] && return 0
+  [ -e "$1/mvp-harness/.git" ] && return 0
   [ -f "$1/.gitmodules" ] || return 1
   # NUL-delimited records ("key\nvalue"), read to the end (no early exit, so no
   # SIGPIPE under pipefail), each whole value compared (spaces kept).

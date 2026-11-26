@@ -496,15 +496,47 @@ for mode in "fork grilling as gm-grill" "--remove"; do
 done
 doc "$D3"; rc=$?
 chk "doctor: a FAIL naming the link, not the workshop skip (exit 1)" '[ "$rc" -eq 1 ] && has "FAIL  .gitmodules is a link (-> $WORK/sibling-gitmodules)" && ! has "SKIP"'
+mkdir -p "$D3/mvp-harness"; : > "$D3/mvp-harness/.git"   # a second workshop marker beside the link
+for mode in "" "--update" "fork grilling as gm-grill" "--remove"; do
+  # shellcheck disable=SC2086
+  hs_in "$D3" $mode
+  chk "a second marker: ${mode:-adopt} still names the link" 'grep -qF "$D3/.gitmodules is a link (-> $WORK/sibling-gitmodules)" "$WORK/log"'
+done
+doc "$D3"; rc=$?
+chk "a second marker: doctor still fails naming the link (exit 1)" '[ "$rc" -eq 1 ] && has "FAIL  .gitmodules is a link (-> $WORK/sibling-gitmodules)"'
+rm "$D3/mvp-harness/.git"; rmdir "$D3/mvp-harness"
 rm "$D3/.gitmodules"; doc "$D3"; rc=$?
 chk "control: no .gitmodules, exit 0" '[ "$rc" -eq 0 ]'
 
 hdr "doctor: a linked overlay entry is checked before anything opens it"
-mkdir -p "$WORK/sibling-dir"; : > "$WORK/sibling-dir/planted-overlay-marker.md"; chmod 000 "$WORK/sibling-dir"
+mkdir -p "$WORK/sibling-dir"; : > "$WORK/sibling-dir/planted-overlay-marker.md"   # readable: an open would succeed
 ln -s "$WORK/sibling-dir" "$D2/.repo-context/example.md"
-doc "$D2"; rc=$?
-chk "a linked directory as .repo-context/example.md: named, never opened, the overlay still read" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/example.md is reached through the link .repo-context/example.md" && ! has "planted-overlay-marker" && ! has "project overlay absent"'
-rm "$D2/.repo-context/example.md"; chmod 700 "$WORK/sibling-dir"
+# opens <dir> <cmd...>: run <cmd> while inotify watches <dir>; print how many times it was opened (Linux only).
+opens(){ python3 -I - "$@" <<'PY'
+import ctypes, os, select, subprocess, sys
+libc = ctypes.CDLL(None, use_errno=True)
+fd = libc.inotify_init1(os.O_NONBLOCK)
+if fd < 0 or libc.inotify_add_watch(fd, sys.argv[1].encode(), 0x20) < 0:   # IN_OPEN
+    print("unavailable"); sys.exit(0)
+subprocess.run(sys.argv[2:])
+n = 0
+while select.select([fd], [], [], 0.2)[0]:
+    try:
+        buf = os.read(fd, 65536)
+    except BlockingIOError:
+        break
+    i = 0
+    while i < len(buf):
+        n += 1; i += 16 + int.from_bytes(buf[i + 12:i + 16], "little")
+print(n)
+PY
+}
+seen="$(opens "$WORK/sibling-dir" bash -c 'HOME="$1" CLAUDE_PLUGIN_ROOT="$2" CLAUDE_PROJECT_DIR="$3" bash "$2/scripts/doctor.sh" >"$4" 2>&1; echo $? >"$4.rc"' _ "$DHOME" "$PC" "$D2" "$WORK/dlog")"
+rc="$(cat "$WORK/dlog.rc")"
+chk "a linked directory as .repo-context/example.md: named, the overlay still read" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/example.md is reached through the link .repo-context/example.md" && ! has "planted-overlay-marker" && ! has "project overlay absent"'
+if [ "$seen" = unavailable ]; then printf '  SKIP  inotify unavailable (open count)\n'
+else chk "the linked directory is never opened (inotify: $seen opens)" '[ "$seen" = 0 ]'; fi
+rm "$D2/.repo-context/example.md"
 
 hdr "doctor: mirror state is read below Git's common dir, never through a link"
 MD="$D2/.git/bead-mirror"; SM="$WORK/sibling-mirror"; mkdir -p "$SM"
@@ -535,7 +567,19 @@ chk "a deleted wiring record beside the stamp: exit 3, INCOMPLETE" '[ "$rc" -eq 
 mv "$WORK/wiring.moved" "$WR"
 cp -p "$CS" "$WORK/settings.real2"; printf '{"hooks": \n' > "$CS"; doc "$D2"; rc=$?
 chk "a malformed .claude/settings.json named by the wiring record exits 1" '[ "$rc" -eq 1 ] && has "FAIL  wiring: .claude/settings.json is malformed"'
-cp -p "$WORK/settings.real2" "$CS"; doc "$D2"; rc=$?
+cp -p "$WORK/settings.real2" "$CS"
+cp -p "$WR" "$WORK/wiring.real3"; printf 'settings-hook\t.claude/settings.json\t%064d\n' 0 >> "$WR"; nw="$(wc -l < "$WR")"; doc "$D2"; rc=$?
+chk "a settings-hook row with no event or command exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nw: malformed settings-hook row"'
+cp -p "$WORK/wiring.real3" "$WR"
+if [ "$(id -u)" -ne 0 ]; then
+  chmod 000 "$WR"; doc "$D2"; rc=$?; chmod 644 "$WR"
+  chk "an unreadable wiring record: exit 3, INCOMPLETE, later checks still run" '[ "$rc" -eq 3 ] && has "INCOMPLETE  .harness-wiring.txt cannot be read" && has "bead mirror" && ! has "Traceback"'
+  MJ="$D2/.agents/plugins/marketplace.json"; chmod 000 "$MJ"; doc "$D2"; rc=$?; chmod 644 "$MJ"
+  chk "an unreadable recorded file: exit 3, INCOMPLETE naming it" '[ "$rc" -eq 3 ] && has "INCOMPLETE  wiring: .agents/plugins/marketplace.json cannot be read" && ! has "Traceback"'
+else
+  printf '  SKIP  unreadable-file cases (running as root)\n'
+fi
+doc "$D2"; rc=$?
 chk "control: restored, exit 0" '[ "$rc" -eq 0 ] && ! has "INCOMPLETE"'
 
 hdr "doctor: the workshop is not checked"
