@@ -48,22 +48,37 @@ PLUGIN_DIR=plugins/mvp-plugin bash plugins/mvp-plugin/test/run-tests.sh
 
 ## Release acceptance (host)
 
-`acceptance.sh` checks a candidate plugin tree end to end and prints its tree
-digest (the Git tree id its files would have if committed) first:
+`acceptance.sh` checks a candidate plugin tree end to end. It is the gate before the
+real publish. It first prints the candidate's tree digest: the Git tree id the
+candidate has when committed where it sits. Inside a checkout, that is the
+checkout's `HEAD` plus the candidate's working files, under the checkout's ignore and
+attribute rules. A standalone candidate is hashed on its own. The caller's working
+directory does not change the digest.
 
 ```bash
-# fresh-B: adopt, customise, update to a synthetic release B, doctor
-bash plugins/mvp-plugin/test/make-release-b.sh <candidate> <release-b>
-bash plugins/mvp-plugin/test/acceptance.sh --plugin <candidate> --release-b <release-b>
+# fresh-B: adopt, customise, update to release B (derived from the candidate), doctor
+bash plugins/mvp-plugin/test/acceptance.sh --plugin <candidate>
 # legacy: the pre-model-B release's own installer, then update with the candidate
 git archive 196a3ce plugins/mvp-plugin | tar -x -C <extract>
 bash plugins/mvp-plugin/test/acceptance.sh --plugin <candidate> --legacy <extract>/plugins/mvp-plugin
 ```
 
+Fresh-B always derives release B from the candidate with `make-release-b.sh`. A
+`--release-b <dir>` is accepted only if it matches that derivative file for file,
+byte for byte and mode for mode; any other B fails with "release B was not derived
+from this candidate".
+
+The script writes only inside its mode-700 work directory. Every child gets `HOME`,
+the XDG directories, `TMPDIR` and Git's global config inside it, and each pytest call
+gets its own `--basetemp`. Inherited Git repository selectors and config overrides
+(`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_CONFIG_*` and the rest) are cleared at the start.
+A failed fixture `init`, `add` or `commit` is a FAIL and stops that mode.
+
 The mirror checks run the workshop's `tests/mirror/test_mirror_hook.py -k
-not_opted_in` with `BEAD_MIRROR_HOOK_ROOT=<fixture>` (the workshop is this
-repository's superproject, or `--workshop <dir>`); without it they fail. `--live`
-(the provider-CLI runs) is not run by the script: it says so and exits 2.
+not_opted_in` with `BEAD_MIRROR_HOOK_ROOT=<fixture>`. The workshop is this
+repository's superproject, or `--workshop <dir>`, which may be relative. Without a
+workshop the mirror checks fail. `--live` (the provider-CLI runs) is not run by the
+script: it says so and exits 2.
 
 ## Files
 
@@ -71,7 +86,8 @@ repository's superproject, or `--workshop <dir>`); without it they fail. `--live
 - `run-tests.sh` — the Tier-1 suite (host-runnable via `PLUGIN_DIR=`).
 - `from-zero.sh` — clean-room bootstrap (no bd → install → green).
 - `acceptance.sh` — release acceptance of a candidate tree (fresh-B and legacy modes).
-- `make-release-b.sh` — a synthetic release B from a published plugin, for fresh-B mode.
+- `make-release-b.sh` — a synthetic release B from a published plugin, for fresh-B mode
+  (fixed paths: `agents/skills/tdd/SKILL.md` changed upstream, `agents/skills/grilling/SKILL.md` edited by the fixture).
 
 ## Note on the beads version
 

@@ -752,6 +752,13 @@ python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["Se
 chk "a repo script a settings hook runs needs it" '[ "$rc" -eq 1 ] && has "FAIL  not executable: .claude/hooks/helper.sh"'
 cp -p "$WORK/cs4.real" "$CS4"; rm "$D4/.claude/hooks/helper.sh"
 
+hdr "doctor: a script a settings hook command runs must exist (U15 C10)"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["SessionStart"].append({"matcher":"","hooks":[{"type":"command","command":"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-such-hook.sh"}]}); json.dump(d,open(p,"w"),indent=2)' "$CS4"; doc "$D4"; rc=$?
+MISSING_MSG='FAIL  .claude/settings.json: hook command '"'"'"$CLAUDE_PROJECT_DIR"/.claude/hooks/no-such-hook.sh'"'"' runs .claude/hooks/no-such-hook.sh, which does not exist'
+chk "a hook command running a missing script fails, naming the command" '[ "$rc" -eq 1 ] && has "$MISSING_MSG"'
+cp -p "$WORK/cs4.real" "$CS4"; doc "$D4"; rc=$?
+chk "control: restored, exit 0" '[ "$rc" -eq 0 ] && ! has "which does not exist"'
+
 hdr "doctor: a linked .github fails before the workflow lookup (minor 2)"
 mkdir -p "$WORK/gh-outside"; ln -s "$WORK/gh-outside" "$D4/.github"; doc "$D4"; rc=$?
 chk "a linked .github with no workflow behind it: a FAIL naming the link" '[ "$rc" -eq 1 ] && has "FAIL  .github/workflows/bead-reference-check.yml is reached through the link .github" && ! has "has not opted in"'

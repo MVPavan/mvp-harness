@@ -492,17 +492,23 @@ def parse_error(p: Path) -> str | None:
 
 def check_hooks(T: Path, stamp: dict[str, str], docs: dict[str, object]) -> None:
     """Stamped launchers and the hook scripts a settings command runs must be
-    executable; an edited stamped launcher must still parse. Other files in
-    the hooks folders (sourced helpers) are not checked."""
+    executable; a script a settings command runs must exist; an edited stamped
+    launcher must still parse. Other files in the hooks folders (sourced
+    helpers) are not checked."""
     want: dict[str, str] = {}
+    runs: dict[str, tuple[str, str]] = {}  # script -> (settings file, the first command running it)
     for rel in stamp:
         if rel.startswith(("claude/hooks/", "codex/hooks/")) and rel.endswith((".sh", ".py")):
             want[dotted(rel)] = "stamped"
     for label, doc in docs.items():
         if isinstance(doc, dict):
             for cmd in hook_commands(doc):
-                for ref in ms.script_runs(cmd):
+                for ref in sorted(ms.script_runs(cmd)):
                     want.setdefault(ref, f"run by {label}")
+                    runs.setdefault(ref, (label, cmd))
+    for ref, (label, cmd) in sorted(runs.items()):
+        if not os.path.lexists(T / ref):
+            out("F", f"{label}: hook command {cmd!r} runs {ref}, which does not exist: the hook fails at run time")
     for hd in (".claude/hooks", ".codex/hooks"):
         try:
             link = linked_part(T, hd)

@@ -82,7 +82,9 @@ CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/ins
 chk "second run copies 0 new, 0 updated" 'grep -q "0 new, 0 core updated" $LOGS/install2.log'
 
 hdr "settings.json pre-created by 'claude plugin install --scope project' (hooks must still get wired)"
-FIX2="$(mktemp -d)"; git -C "$FIX2" init -q; git -C "$FIX2" commit --allow-empty -qm init
+FIX2="$(mktemp -d)"; git -C "$FIX2" init -q; git -C "$FIX2" config user.email t@example.com; git -C "$FIX2" config user.name t
+git -C "$FIX2" commit --allow-empty -qm init; rc_fix2=$?
+chk "pre-existing settings fixture: its setup commit succeeded" '[ "$rc_fix2" -eq 0 ] && git -C "$FIX2" rev-parse -q --verify HEAD >/dev/null'
 mkdir -p "$FIX2/.claude"; printf '{\n  "enabledPlugins": {\n    "mvp-plugin@mvp-harness": true\n  }\n}\n' > "$FIX2/.claude/settings.json"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install3.log 2>&1
 chk "hooks merged into pre-existing settings.json" 'grep -q "\"hooks\"" "$FIX2/.claude/settings.json" && grep -q bd-prime "$FIX2/.claude/settings.json"'

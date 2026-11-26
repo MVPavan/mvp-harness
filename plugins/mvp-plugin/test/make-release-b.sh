@@ -12,7 +12,8 @@
 # A is never written. <out> must not exist.
 #
 #   make-release-b.sh <A> <out>
-#   RELEASE_B_SHIPPED / RELEASE_B_EDITED override the two payload paths.
+# The two paths are fixed, ordinary Markdown skill files (an appended HTML comment
+# keeps them valid; a local edit to one takes update's .template-new branch).
 set -euo pipefail
 die() { printf 'make-release-b: %s\n' "$1" >&2; exit 1; }
 [ "$#" -eq 2 ] || { printf 'usage: make-release-b.sh <A> <out>\n' >&2; exit 2; }
@@ -20,9 +21,8 @@ A="$1"; OUT="$2"
 [ -d "$A/template" ] && [ -f "$A/template/harness-manifest.txt" ] && [ -f "$A/scripts/lib/manifest.sh" ] \
   || die "$A is not a published plugin (no template/harness-manifest.txt or scripts/lib/manifest.sh)"
 [ ! -e "$OUT" ] && [ ! -L "$OUT" ] || die "$OUT exists; give a path that does not"
-SHIPPED="${RELEASE_B_SHIPPED:-agents/skills/tdd/SKILL.md}"
-EDITED="${RELEASE_B_EDITED:-agents/skills/grilling/SKILL.md}"
-[ "$SHIPPED" != "$EDITED" ] || die "the shipped and edited paths must differ"
+SHIPPED=agents/skills/tdd/SKILL.md
+EDITED=agents/skills/grilling/SKILL.md
 for p in "$SHIPPED" "$EDITED"; do
   [ -f "$A/template/$p" ] && [ ! -L "$A/template/$p" ] || die "not a regular payload file in $A/template: $p"
   grep -q "^$p"$'\t' "$A/template/harness-manifest.txt" || die "not in A's manifest: $p"
