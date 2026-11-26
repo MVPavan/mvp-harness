@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
-# doctor — verify a repo's harness is correctly installed and wired.
-# PASS/WARN/FAIL per check. Exit non-zero only on a hard FAIL (missing residue);
-# missing optional tools (bd, codex) and plugin-not-installed are WARNs with the fix.
+# doctor — verify a repo's model-B harness: read-only, it writes nothing.
+# PASS/WARN/FAIL/INFO per check; exit 1 on any FAIL, 2 when it cannot run here
+# (the workshop). Missing optional tools (bd, codex), the plugin not installed and
+# an edited shipped file are WARNs with the fix.
+#
+# Checks: plugin per tool and DUPLICATE skill loading (this machine only); the
+# stamp, repo-owned collisions, the Claude view, routes.md Replaces lines, the
+# wiring record and the bead mirror (lib/doctor-check.py); every broken skill
+# pointer in .agents/skills (skill-catalog.py --pointers-only, naming file:line);
+# hooks executable and portable, Codex hook trust; beads; the overlay filled;
+# update available.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -12,58 +20,105 @@ pass=0; warn=0; fail=0
 P(){ printf '  PASS  %s\n' "$1"; pass=$((pass+1)); }
 W(){ printf '  WARN  %s\n' "$1"; warn=$((warn+1)); }
 F(){ printf '  FAIL  %s\n' "$1"; fail=$((fail+1)); }
+I(){ printf '  INFO  %s\n' "$1"; }
 
 printf '#### mvp-plugin doctor — %s\n' "$TARGET"
+if hp_is_workshop "$TARGET"; then
+  printf '  SKIP  %s is the workshop (it publishes the plugin): doctor checks adopted repos; run scripts/publish-plugin.sh --check here\n' "$TARGET"
+  exit 2
+fi
+LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$SCRIPT_DIR/skill-layout.txt" 2>/dev/null | head -n1 | tr -d '[:space:]')"
+case "$LAYOUT" in dir|per-skill) ;; *) F "the plugin's scripts/skill-layout.txt names no layout (want dir or per-skill); the Claude view is not checked"; LAYOUT=unknown ;; esac
+AS="$TARGET/.agents/skills"
 
-# 1. Skills: the plugin must be enabled on each tool in use; forked copies must not coexist with it.
+# 1. The plugin per tool; DUPLICATE skill loading on this machine.
 CLAUDE_ST="$(hp_claude_plugin_status)"; CODEX_ST="$(hp_codex_plugin_status)"
 case "$CLAUDE_ST" in
   user:*|project:*|local:*) P "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
-  no-cli) W "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
-  *)      W "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
+  *) W "$(hp_status_line 'Claude Code' "$CLAUDE_ST" "$CLAUDE_INSTALL_HINT")" ;;
 esac
 case "$CODEX_ST" in
   user:*) P "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
-  no-cli) W "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
-  *)      W "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
+  *) W "$(hp_status_line 'Codex' "$CODEX_ST" "$CODEX_INSTALL_HINT")" ;;
 esac
-forked_claude="$(ls -d "$TARGET"/.claude/skills/*/ 2>/dev/null | wc -l | tr -d ' ')"
-forked_codex="$(ls -d "$TARGET"/.agents/skills/*/ 2>/dev/null | wc -l | tr -d ' ')"
-case "$CLAUDE_ST" in user:*|project:*|local:*)
-  [ "$forked_claude" -gt 0 ] && W "DUPLICATE: plugin enabled in Claude Code AND $forked_claude forked skill(s) in .claude/skills/ — every shared skill loads twice; remove the copies or disable the plugin" ;;
-esac
-case "$CODEX_ST" in user:*)
-  [ "$forked_codex" -gt 0 ] && W "DUPLICATE: plugin enabled in Codex AND $forked_codex forked skill(s) in .agents/skills/ — remove the copies or disable the plugin" ;;
-esac
-case "$CLAUDE_ST$CODEX_ST" in *user:*|*project:*|*local:*|*cache:*) : ;; *)
-  [ "$forked_claude" -gt 0 ] || [ "$forked_codex" -gt 0 ] || W "no skills reachable on either tool — install the plugin (above), or adopt --fork-skills" ;;
-esac
-
-# 2. Residue present.
-for d in .claude/rules .claude/hooks .claude/project .codex/agents .codex/hooks; do
-  [ -d "$TARGET/$d" ] && P "present: $d" || F "missing: $d (run adopt)"
+# Without the Claude CLI, a cached version counts as enabled when the user
+# settings enable it.
+if [ "${CLAUDE_ST%%:*}" = cache ] && python3 - "$HOME/.claude/settings.json" <<'PY' 2>/dev/null
+import json, sys
+d = json.load(open(sys.argv[1])).get("enabledPlugins") or {}
+sys.exit(0 if any(k.startswith("mvp-plugin@") and v is True for k, v in d.items()) else 1)
+PY
+then CLAUDE_ST="user:${CLAUDE_ST#cache:}"; fi
+older_than_030(){ [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "$1" != 0.3.0 ] && [ "$(printf '%s\n0.3.0\n' "$1" | sort -V | head -n1)" = "$1" ]; }
+for pair in "Claude Code|$CLAUDE_ST" "Codex|$CODEX_ST"; do
+  st="${pair#*|}"; v="${st#*:}"
+  case "$st" in user:*|project:*|local:*)
+    older_than_030 "$v" && W "DUPLICATE: ${pair%%|*} has mvp-plugin v$v enabled (${st%%:*} scope), which carries its own copy of the skills: each skill loads twice beside .agents/skills; upgrade the plugin to 0.3.0 or later (this machine only)" ;;
+  esac
 done
-for f in CLAUDE.md AGENTS.md .codex/config.toml .codex/hooks.json .codex/rules/default.rules; do
-  [ -f "$TARGET/$f" ] && P "present: $f" || F "missing: $f (run adopt)"
-done
-for l in .codex/project .codex/rules/core .codex/rules/python; do
-  if [ -L "$TARGET/$l" ] && [ -e "$TARGET/$l" ]; then P "symlink: $l -> $(readlink "$TARGET/$l")"
-  elif [ -L "$TARGET/$l" ]; then F "dangling symlink: $l -> $(readlink "$TARGET/$l") (target missing — run adopt, or commit the .claude/ side)"
-  elif [ -e "$TARGET/$l" ]; then W "$l is a real path, not a symlink into .claude/ — two copies can drift (adopt leaves it alone; replace it by hand if you want one source)"
-  else F "missing: $l (run adopt)"; fi
-done
-
-# 3. Hooks wired + executable (Claude), trusted (Codex).
-if [ -f "$TARGET/.claude/settings.json" ]; then
-  grep -q 'hooks' "$TARGET/.claude/settings.json" && P "settings.json wires hooks" || W "settings.json has no hooks block"
-  grep -q 'extraKnownMarketplaces' "$TARGET/.claude/settings.json" && P "settings.json recommends the mvp-harness marketplace to teammates" || W "settings.json lacks extraKnownMarketplaces.mvp-harness (re-run adopt)"
-else
-  W ".claude/settings.json absent — hooks not wired (a pre-existing settings.json is preserved; merge the harness hooks in)"
+if [ -d "$HOME/.claude/skills" ] && [ -d "$AS" ]; then
+  shadow=0
+  for u in "$HOME/.claude/skills"/*; do
+    [ -e "$u" ] || [ -L "$u" ] || continue
+    n="${u##*/}"
+    for r in "$AS"/*; do
+      [ -d "$r" ] || continue
+      if [ "${n,,}" = "$(basename "$r" | tr '[:upper:]' '[:lower:]')" ]; then
+        W "DUPLICATE: ~/.claude/skills/$n shadows the repo's .agents/skills/${r##*/} (personal skills outrank project ones in Claude Code); rename or remove one (this machine only)"
+        shadow=$((shadow+1))
+      fi
+    done
+  done
+  [ "$shadow" -eq 0 ] && P "no ~/.claude/skills entry shadows a repo skill (this machine only)"
 fi
-for h in "$TARGET/.claude/hooks"/*.sh "$TARGET/.codex/hooks"/*.sh "$TARGET/.codex/hooks"/*.py; do
-  [ -e "$h" ] || continue
-  [ -x "$h" ] && P "executable: ${h#"$TARGET"/}" || F "not executable: ${h#"$TARGET"/} (chmod +x)"
+
+# 2. Stamp, repo-owned, Claude view, routes.md, wiring, bead mirror.
+dc_out="$(python3 -B "$SCRIPT_DIR/lib/doctor-check.py" "$TARGET" "$HP_PLUGIN_DIR" "$LAYOUT" 2>&1)"; dc_rc=$?
+while IFS= read -r line; do
+  case "$line" in
+    P$'\t'*) P "${line#P$'\t'}" ;;
+    W$'\t'*) W "${line#W$'\t'}" ;;
+    F$'\t'*) F "${line#F$'\t'}" ;;
+    I$'\t'*) I "${line#I$'\t'}" ;;
+    '') ;;
+    *) F "doctor-check: $line" ;;
+  esac
+done <<< "$dc_out"
+[ "$dc_rc" -eq 0 ] || F "doctor-check.py exited $dc_rc: the stamp, view, routes, wiring and mirror checks did not all run"
+
+# 3. Skill pointers in .agents/skills (names each broken caller as file:line).
+if [ ! -d "$AS" ]; then
+  F "no .agents/skills: no skill pointers to check (run adopt)"
+elif ! python3 -c 'import yaml' 2>/dev/null; then
+  W "skill pointers not checked: skill-catalog.py needs PyYAML for python3 (pip install pyyaml)"
+else
+  cat_out="$(python3 -B "$SCRIPT_DIR/skill-catalog.py" --root "$TARGET" --skills-dir "$AS" --pointers-only 2>&1)"; cat_rc=$?
+  n_bad=0
+  while IFS= read -r line; do
+    case "$line" in
+      'FAIL '*) F "broken pointer: ${line#FAIL }"; n_bad=$((n_bad+1)) ;;
+      'MIGRATE '*) W "migrate: ${line#MIGRATE }" ;;
+    esac
+  done <<< "$cat_out"
+  if [ "$cat_rc" -eq 0 ]; then P "skill pointers in .agents/skills resolve (skill-catalog.py --pointers-only)"
+  elif [ "$n_bad" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
+fi
+
+# 4. Hooks executable and portable, Codex trust (read-only).
+for h in "$TARGET/.claude/hooks"/*.sh "$TARGET/.claude/hooks"/*.py "$TARGET/.codex/hooks"/*.sh "$TARGET/.codex/hooks"/*.py; do
+  [ -f "$h" ] && [ ! -L "$h" ] || continue
+  [ -x "$h" ] || F "not executable: ${h#"$TARGET"/} (chmod +x)"
 done
+if [ -f "$TARGET/.claude/settings.json" ]; then
+  if grep -qE '/home/|/Users/|/data/codes' "$TARGET/.claude/settings.json"; then
+    F ".claude/settings.json contains a machine-local absolute path"
+  else
+    P ".claude/settings.json paths are portable (\$CLAUDE_PROJECT_DIR / relative)"
+  fi
+  grep -q 'extraKnownMarketplaces' "$TARGET/.claude/settings.json" || W ".claude/settings.json lacks extraKnownMarketplaces.mvp-harness (run update)"
+else
+  W ".claude/settings.json absent: Claude Code hooks are not wired (run update)"
+fi
 if [ -f "$TARGET/.codex/hooks.json" ] && command -v codex >/dev/null 2>&1; then
   # Codex runs repo hooks only once the user has reviewed and trusted them; the
   # trust record lives in the user's codex config. Best-effort detection.
@@ -95,16 +150,8 @@ PY
     if [ "$trust_hooks" -ge "${n_hooks:-1}" ] 2>/dev/null; then P "codex: $trust_hooks/$n_hooks repo hooks approved (hooks.state) — hooks.json is live"
     else W "codex: $trust_hooks/$n_hooks repo hooks approved — open the repo interactively in codex once and accept the hooks prompt (hooks.json is inert until then; exec/non-interactive runs never prompt)"; fi
   fi
-fi
-[ -f "$TARGET/.agents/plugins/marketplace.json" ] && P "repo-discoverable Codex marketplace (.agents/plugins/marketplace.json)" || W "no .agents/plugins/marketplace.json — teammates cannot discover the plugin from the repo (re-run adopt)"
-
-# 4. Portability of wiring.
-if [ -f "$TARGET/.claude/settings.json" ]; then
-  if grep -qE '/home/|/Users/|/data/codes' "$TARGET/.claude/settings.json"; then
-    F "settings.json contains a machine-local absolute path"
-  else
-    P "settings.json paths are portable (\$CLAUDE_PROJECT_DIR / relative)"
-  fi
+elif [ -f "$TARGET/.codex/hooks.json" ]; then
+  I "codex: CLI not on PATH, hook trust not checked"
 fi
 
 # 5. Beads.
@@ -127,31 +174,20 @@ else
 fi
 
 # 6. Overlay filled (not still skeleton).
-if [ -d "$TARGET/.claude/project" ] && ls "$TARGET/.claude/project"/*.md >/dev/null 2>&1; then
+if [ -d "$TARGET/.repo-context" ] && ls "$TARGET/.repo-context"/*.md >/dev/null 2>&1; then
   skeletons=0
-  for f in "$TARGET/.claude/project"/*.md; do
+  for f in "$TARGET/.repo-context"/*.md; do
     grep -q 'TODO: fill from repo reality' "$f" 2>/dev/null && skeletons=$((skeletons+1))
   done
-  if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left)"; else W "$skeletons overlay file(s) still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
+  if [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left in .repo-context)"; else W "$skeletons overlay file(s) in .repo-context still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
 else
-  W "project overlay absent (.claude/project has no *.md) — run adopt, which fills it"
+  W "project overlay absent (.repo-context has no *.md) — run adopt, which lays and fills it"
 fi
 
-# 7. Residue version: manifest present (must be committed), staleness, conflicts.
-STAMP="$TARGET/.harness-manifest.txt"
-if [ -f "$STAMP" ]; then
-  P "harness manifest present (commit .harness-manifest.txt — it's the update merge base)"
-  NEWM="$HP_PLUGIN_DIR/template/harness-manifest.txt"
-  [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM" && W "residue update available — run update"
-else
-  W "no .harness-manifest.txt — update can't three-way merge (re-run adopt)"
-fi
-n_conf=0
-while IFS= read -r -d '' c; do
-  [ $n_conf -eq 0 ] && W "unresolved update conflicts (*.template-new) — reconcile then delete:"
-  printf '        %s\n' "${c#"$TARGET"/}"; n_conf=$((n_conf+1))
-done < <(find "$TARGET/.claude" "$TARGET/.codex" -name '*.template-new' -print0 2>/dev/null)
-[ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && P "plugin build: $(grep -E '^(plugin-version|source-commit)' "$HP_PLUGIN_DIR/publish-info.txt" | cut -f2 | paste -sd' ' -)"
+# 7. Update available.
+STAMP="$TARGET/.harness-manifest.txt"; NEWM="$HP_PLUGIN_DIR/template/harness-manifest.txt"
+if [ -f "$STAMP" ] && [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM"; then W "residue update available — run update"; fi
+[ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && I "plugin build: $(grep -E '^(plugin-version|source-commit)' "$HP_PLUGIN_DIR/publish-info.txt" | cut -f2 | paste -sd' ' -)"
 
 printf '#### doctor: %s pass, %s warn, %s fail\n' "$pass" "$warn" "$fail"
 [ "$fail" -eq 0 ]

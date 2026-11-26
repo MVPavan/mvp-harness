@@ -3,8 +3,9 @@
 # with the Claude view of scripts/skill-layout.txt, the stubs of --list-stubs, the
 # wiring record (only what the installer created), the legacy-layout moves, the
 # settings append, and the preflight refusals (workshop, skill name clash ignoring
-# case, linked .claude). The update path is update-merge-test.sh. Standalone; no
-# Claude account; every fixture lives in one mktemp directory.
+# case, linked .claude), and the doctor's model-B checks. The update path is
+# update-merge-test.sh. Standalone; no Claude account; every fixture lives in one
+# mktemp directory.
 #
 #   PLUGIN_DIR=mvp-harness/plugins/mvp-plugin bash <that>/test/installer-b-test.sh
 set -u
@@ -266,6 +267,134 @@ git -C "$Y" add -A; git -C "$Y" commit -qm beads
 ( PATH="$WORK/bdstub:$PATH"; adopt "$Y" ); rc=$?
 chk "a linked beads config is left as-is, with a warning and no sync.remote claim" \
   '[ "$rc" -eq 0 ] && [ "$(cat "$WORK/shared-config.yaml")" = "shared: true" ] && [ -L "$Y/.beads/config.yaml" ] && grep -q "config.yaml is a link" "$WORK/log" && ! grep -q "beads sync.remote ->" "$WORK/log"'
+
+# --- U14: doctor ------------------------------------------------------------------
+# The doctor runs read-only against each fixture, with HOME at a fixture (no
+# ~/.claude of this machine) and the plugin copy's template manifest regenerated,
+# so a clean adopt stamps exactly the payload's bytes.
+regen(){ local T="$PC/template"; { printf '# m\n'; find "$T" -type f ! -name harness-manifest.txt | LC_ALL=C sort \
+  | while IFS= read -r f; do printf '%s\t%s\n' "${f#"$T"/}" "$(sha256sum < "$f" | cut -d' ' -f1)"; done; } > "$T/harness-manifest.txt"; }
+DHOME="$WORK/doctor-home"; mkdir -p "$DHOME"
+doc(){ HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$1" bash "$PC/scripts/doctor.sh" >"$WORK/dlog" 2>&1; }
+has(){ grep -qF -- "$1" "$WORK/dlog"; }
+# fullsnap <dir>: every path, type, link target, mode and file hash, .git included.
+fullsnap(){ (cd "$1" && find . -printf '%p %y %l %m\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
+# own_skill <fix> <name> <body-line>: a repo-owned skill, visible in the Claude view.
+own_skill(){ mkdir -p "$1/.agents/skills/$2"; printf -- '---\nname: %s\ndescription: Use when testing the doctor.\n---\n\n%s\n' "$2" "$3" > "$1/.agents/skills/$2/SKILL.md"
+  printf 'repo-owned\t%s/\n' "$2" >> "$1/.repo-context/harness-settings.txt"
+  if [ "$LAYOUT" = per-skill ]; then ln -s "../../.agents/skills/$2" "$1/.claude/skills/$2"; fi; }
+hs_in(){ CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$1" bash "$PC/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
+regen
+HAVE_YAML=0; python3 -c 'import yaml' 2>/dev/null && HAVE_YAML=1
+
+hdr "doctor: a clean adopt exits 0 and writes nothing"
+DR="$WORK/doctor"; mkfix "$DR"; adopt "$DR"
+before="$(fullsnap "$DR")"; doc "$DR"; rc=$?
+chk "clean fixture: exit 0, no FAIL, no edited file" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && ! has "edited:"'
+chk "every stamped file hashed and matching" 'grep -q "PASS  [0-9]* stamped file(s) match the stamp" "$WORK/dlog"'
+chk "the Claude view matches skill-layout.txt ($LAYOUT)" 'has "PASS  Claude view:"'
+chk "doctor wrote nothing in the fixture (.git included)" '[ "$(fullsnap "$DR")" = "$before" ]'
+if [ "$HAVE_YAML" -eq 1 ]; then chk "skill pointers checked and resolving" 'has "PASS  skill pointers in .agents/skills resolve"'; else printf '  SKIP  no PyYAML (skill pointers)\n'; fi
+
+hdr "doctor: deleted, edited, conflicted and tombstoned files"
+rm "$DR/.codex/rules/default.rules"; doc "$DR"; rc=$?
+chk "a deleted stamped file fails, naming its path" '[ "$rc" -ne 0 ] && has "FAIL  missing: .codex/rules/default.rules"'
+cp -p "$PC/template/codex/rules/default.rules" "$DR/.codex/rules/default.rules"
+echo "LOCAL-DOCTOR" >> "$DR/.agents/skills/grilling/SKILL.md"; : > "$DR/.agents/skills/grilling/SKILL.md.template-new"; doc "$DR"; rc=$?
+chk "an edited shipped file is listed (a WARN, exit 0)" '[ "$rc" -eq 0 ] && has "WARN  edited: .agents/skills/grilling/SKILL.md"'
+chk "its .template-new leftover is listed" 'has "unresolved update conflict: .agents/skills/grilling/SKILL.md.template-new"'
+cp -p "$PC/template/agents/skills/grilling/SKILL.md" "$DR/.agents/skills/grilling/SKILL.md"; rm "$DR/.agents/skills/grilling/SKILL.md.template-new"
+mv "$DR/.agents/skills/teach" "$WORK/teach.keep"; doc "$DR"; rc=$?
+chk "control: an untombstoned removed skill fails as missing" '[ "$rc" -ne 0 ] && has "FAIL  missing: .agents/skills/teach/SKILL.md"'
+printf 'teach\n' > "$DR/.harness-retired.txt"; doc "$DR"; rc=$?
+# (Shipped text that still calls /teach is a broken pointer, which is right: only a
+# fork's Replaces line redirects it.)
+chk "a tombstoned skill is reported retired, not missing" 'has "INFO  retired: teach" && ! has "missing: .agents/skills/teach"'
+rm "$DR/.harness-retired.txt"; mv "$WORK/teach.keep" "$DR/.agents/skills/teach"
+
+hdr "doctor: repo-owned collision, Claude view, wiring, DUPLICATE"
+cp -p "$DR/.repo-context/harness-settings.txt" "$WORK/settings.keep"
+printf 'repo-owned\tgrilling/\n' >> "$DR/.repo-context/harness-settings.txt"; doc "$DR"; rc=$?
+chk "a repo-owned name colliding with a stamped unit fails" '[ "$rc" -ne 0 ] && has "FAIL  collision: repo-owned grilling (.repo-context/harness-settings.txt) is the stamped unit .agents/skills/grilling"'
+cp -p "$WORK/settings.keep" "$DR/.repo-context/harness-settings.txt"
+if [ "$LAYOUT" = per-skill ]; then rm "$DR/.claude/skills/grilling"; vwant="FAIL  Claude view: .claude/skills/grilling missing"
+else rm "$DR/.claude/skills"; mkdir "$DR/.claude/skills"; vwant="FAIL  Claude view: .claude/skills is a real directory"; fi
+doc "$DR"; rc=$?
+chk "a Claude view that differs from skill-layout.txt fails" '[ "$rc" -ne 0 ] && has "$vwant"'
+if [ "$LAYOUT" = per-skill ]; then ln -s ../../.agents/skills/grilling "$DR/.claude/skills/grilling"; else rmdir "$DR/.claude/skills"; ln -s ../.agents/skills "$DR/.claude/skills"; fi
+mv "$DR/.agents/plugins/marketplace.json" "$WORK/market.keep"; doc "$DR"
+chk "a recorded created file that is gone is reported" 'has "WARN  wiring: .agents/plugins/marketplace.json (written by the installer) is gone"'
+mv "$WORK/market.keep" "$DR/.agents/plugins/marketplace.json"
+mkdir -p "$DHOME/.claude/skills/Grilling"; doc "$DR"
+chk "a ~/.claude/skills name shadowing a repo skill warns DUPLICATE, this machine only" 'has "WARN  DUPLICATE: ~/.claude/skills/Grilling shadows" && has "(this machine only)"'
+rmdir "$DHOME/.claude/skills/Grilling"
+
+hdr "doctor: the bead mirror's workflow and local state"
+mkdir -p "$DR/.github/workflows"; WF="$DR/.github/workflows/bead-reference-check.yml"
+python3 -I -B "$PC/template/claude/hooks/bead-mirror.py" print-check > "$WF"; doc "$DR"; rc=$?
+chk "a workflow equal to the command's copy passes" '[ "$rc" -eq 0 ] && has "PASS  bead mirror: .github/workflows/bead-reference-check.yml matches"'
+echo "# local edit" >> "$WF"; doc "$DR"; rc=$?
+chk "a drifted workflow is flagged" '[ "$rc" -ne 0 ] && has "FAIL  drifted: .github/workflows/bead-reference-check.yml"'
+rm "$WF"; rmdir "$DR/.github/workflows" "$DR/.github"
+MD="$DR/.git/bead-mirror"; mkdir -p "$MD"; printf '{}\n' > "$MD/switch.json"
+printf '{"started": "2000-01-01T00:00:00Z", "outcome": "failed", "exit": 5}\n' > "$MD/background.json"
+printf '{"holds": {"app-1": {"kind": "screen", "reason": "x", "since": "2000-01-01T00:00:00Z"}}}\n' > "$MD/state.json"
+before="$(fullsnap "$DR")"; doc "$DR"
+chk "a failing, stale and held mirror is reported from its local state" 'has "WARN  bead mirror failing: the last background run ended failed (exit 5)" && has "WARN  bead mirror stale:" && has "WARN  bead mirror held: 1 bead(s) held: app-1 (screen)" && has "read from $MD/"'
+chk "reading the mirror state wrote nothing (.git included)" '[ "$(fullsnap "$DR")" = "$before" ]'
+printf '{"started": "%s", "outcome": "done"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MD/background.json"; printf '{"holds": {}}\n' > "$MD/state.json"; doc "$DR"
+chk "a recent, finished, unheld mirror passes" 'has "PASS  bead mirror: last run finished, recent, nothing held"'
+rm "$MD/switch.json" "$MD/background.json" "$MD/state.json"; rmdir "$MD"
+
+hdr "doctor: routes.md Replaces lines and broken callers"
+own_skill "$DR" own-ok 'Nothing to call.'
+Z="$(printf '%064d' 0)"; RT="$DR/.agents/skills/mvp-mode/routes.md"; cp -p "$RT" "$WORK/routes.keep"
+printf -- '- Replaces `gone-skill` with `own-ok` (baseline %s)\n- Replaces `grilling` with `own-ok` (baseline %s)\n' "$Z" "$Z" >> "$RT"
+n_stale="$(grep -n 'gone-skill' "$RT" | cut -d: -f1)"; n_drift="$(grep -n '`grilling` with' "$RT" | cut -d: -f1)"
+doc "$DR"
+chk "a stale Replaces line (old unit not stamped) is reported with file:line" 'has "WARN  stale mapping .agents/skills/mvp-mode/routes.md:$n_stale: \`gone-skill\`"'
+chk "a Replaces line whose baseline differs from the stamp digest is reported as drift" 'has "WARN  drift .agents/skills/mvp-mode/routes.md:$n_drift: \`grilling\` changed upstream"'
+printf -- '- Replaces `teach` with `no-such-new` (baseline %s)\n' "$Z" >> "$RT"; doc "$DR"; rc=$?
+chk "a Replaces line whose new unit is missing fails" '[ "$rc" -ne 0 ] && has "but no-such-new is not installed"'
+cp -p "$WORK/routes.keep" "$RT"
+own_skill "$DR" own-dead 'Then run `/no-such-skill` now.'
+doc "$DR"; rc=$?
+if [ "$HAVE_YAML" -eq 1 ]; then
+  chk "a dead /x in a repo skill fails naming file:line" '[ "$rc" -ne 0 ] && has "FAIL  broken pointer: dead slash pointer /no-such-skill at .agents/skills/own-dead/SKILL.md:6"'
+else printf '  SKIP  no PyYAML (dead /x)\n'; fi
+
+hdr "doctor: drift against the baseline after fork, then update (from U13)"
+K="$WORK/doctor-fork"; mkfix "$K"; adopt "$K"
+hs_in "$K" fork grilling as my-grill; frc=$?
+doc "$K"; rc=$?
+chk "after the fork: exit 0, grilling retired, no drift yet" '[ "$frc" -eq 0 ] && [ "$rc" -eq 0 ] && has "INFO  retired: grilling" && ! has "drift "'
+cp -rp "$PC/template/agents/skills/grilling" "$WORK/grilling.tpl"
+echo "UPSTREAM-AFTER-FORK" >> "$PC/template/agents/skills/grilling/SKILL.md"; regen
+hs_in "$K" --update; urc=$?
+doc "$K"
+chk "a release that changes the replaced unit: drift reported against the fork's baseline" '[ "$urc" -eq 0 ] && has "WARN  drift .agents/skills/mvp-mode/routes.md:" && has "\`grilling\` changed upstream since the fork" && ! has "missing: .agents/skills/grilling"'
+mv "$PC/template/agents/skills/grilling" "$WORK/grilling.changed"; regen
+hs_in "$K" --update; urc=$?
+doc "$K"
+chk "a release that drops the replaced unit: the mapping is reported stale" '[ "$urc" -eq 0 ] && has "WARN  stale mapping .agents/skills/mvp-mode/routes.md:" && has "\`grilling\` is no longer in the stamp"'
+mv "$WORK/grilling.tpl" "$PC/template/agents/skills/grilling"; regen
+
+hdr "doctor: a release renames a skill a repo-owned unit calls (from U13)"
+N="$WORK/doctor-rename"; mkfix "$N"; adopt "$N"
+own_skill "$N" own-caller 'First run `/teach` on it.'
+mv "$PC/template/agents/skills/teach" "$PC/template/agents/skills/teach-next"
+sed -i 's/^name: teach$/name: teach-next/' "$PC/template/agents/skills/teach-next/SKILL.md"; regen
+hs_in "$N" --update; urc=$?
+doc "$N"; rc=$?
+if [ "$HAVE_YAML" -eq 1 ]; then
+  chk "the repo-owned caller of the renamed skill is named file:line" '[ "$urc" -eq 0 ] && [ "$rc" -ne 0 ] && has "FAIL  broken pointer: dead slash pointer /teach at .agents/skills/own-caller/SKILL.md:6"'
+else printf '  SKIP  no PyYAML (renamed callee)\n'; fi
+sed -i 's/^name: teach-next$/name: teach/' "$PC/template/agents/skills/teach-next/SKILL.md"
+mv "$PC/template/agents/skills/teach-next" "$PC/template/agents/skills/teach"; regen
+
+hdr "doctor: the workshop is not checked"
+doc "$W"; rc=$?
+chk "the workshop: exit 2, says it cannot run there" '[ "$rc" -eq 2 ] && has "is the workshop"'
 
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

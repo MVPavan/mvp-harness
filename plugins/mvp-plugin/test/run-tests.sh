@@ -72,9 +72,10 @@ chk "local edit to a core file survives re-adopt (update)" 'grep -q "LOCAL-EDIT-
 chk "update kept the local edit (0 core updated)" 'grep -q "0 core updated" $LOGS/update.log'
 
 hdr "doctor"
-# doctor.sh still checks the pre-model-B layout (.claude/rules, .claude/project,
-# .codex links); its model-B rewrite is a later unit, which restores these checks.
-printf '  SKIP  doctor on an adopted repo (doctor.sh not yet moved to model B)\n'
+DHOME="$(mktemp -d)"   # HOME for the doctor: no ~/.claude of this machine
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/doctor.sh" >$LOGS/doctor.log 2>&1; rc_doctor=$?
+chk "doctor on the adopted repo: exit 0, no FAIL" '[ "$rc_doctor" -eq 0 ] && ! grep -q "  FAIL  " $LOGS/doctor.log'
+chk "doctor lists the locally edited shipped file" 'grep -q "WARN  edited: .agents/skills/grilling/SKILL.md" $LOGS/doctor.log'
 
 hdr "idempotency (re-adopt)"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install2.log 2>&1
@@ -164,14 +165,19 @@ else
   printf '  SKIP  bd not present\n'
 fi
 
-hdr "doctor honesty: dangling symlinks, absent overlay, beads wording"
+hdr "doctor honesty: dangling view link, absent overlay, beads wording"
 FIX4="$(mktemp -d)"; git -C "$FIX4" init -q; git -C "$FIX4" config user.email t@example.com; git -C "$FIX4" config user.name t; git -C "$FIX4" remote add origin https://github.com/example/fix4.git; git -C "$FIX4" commit --allow-empty -qm init
-mkdir -p "$FIX4/.codex/rules"; ln -s ../.claude/project "$FIX4/.codex/project"; ln -s ../../.claude/rules/core "$FIX4/.codex/rules/core"; ln -s ../../.claude/rules/python "$FIX4/.codex/rules/python"
-CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/doctor.sh" >$LOGS/doctor4.log 2>&1 || true
-chk "dangling symlink reported as FAIL, not PASS" 'grep -q "FAIL  dangling symlink: .codex/project" $LOGS/doctor4.log && ! grep -q "PASS  symlink: .codex/project" $LOGS/doctor4.log'
+LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$PLUGIN/scripts/skill-layout.txt" | head -n1 | tr -d '[:space:]')"
+if [ "$LAYOUT" = per-skill ]; then
+  mkdir -p "$FIX4/.claude/skills" "$FIX4/.agents/skills"; ln -s ../../.agents/skills/gone "$FIX4/.claude/skills/gone"; dangling=".claude/skills/gone"
+else
+  mkdir -p "$FIX4/.claude"; ln -s ../.agents/skills "$FIX4/.claude/skills"; dangling=".claude/skills"
+fi
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX4" bash "$PLUGIN/scripts/doctor.sh" >$LOGS/doctor4.log 2>&1; rc4=$?
+chk "a dangling view link is a FAIL, not a PASS" '[ "$rc4" -ne 0 ] && grep -q "FAIL  dangling link: $dangling" $LOGS/doctor4.log && ! grep -q "PASS  Claude view" $LOGS/doctor4.log'
 chk "absent overlay is not reported as filled" '! grep -q "project overlay filled" $LOGS/doctor4.log && grep -q "project overlay absent" $LOGS/doctor4.log'
 chk "uninitialised beads does not blame a missing origin" '! grep -q "no git origin" $LOGS/doctor4.log'
-rm -rf "$FIX4"
+rm -rf "$FIX4" "$DHOME"
 
 hdr "template settings.json is stable under claude plugin install (no hook descriptions)"
 chk "no description keys in template hooks" '! grep -q "\"description\"" "$PLUGIN/template/claude/settings.json"'
