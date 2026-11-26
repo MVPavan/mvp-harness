@@ -350,8 +350,9 @@ def check_wiring(T: Path, stamped: bool) -> None:
         kind, path, val = r[0], r[1], r[2]
         event, _, cmd = path.partition(" ")[2].partition(" ")
         if (kind != "link" and not re.fullmatch(r"[0-9a-f]{64}", val)) \
-                or (kind == "settings-hook" and not (event and cmd)) \
-                or (kind == "settings-key" and not path.partition(" ")[2]):
+                or (kind == "settings-hook" and not (event.strip() and cmd.strip())) \
+                or (kind == "settings-key" and not path.partition(" ")[2].strip()) \
+                or (kind == "gitignore-block" and path != "-"):
             out("F", f"{at}: malformed {kind} row {line!r}")
             bad += 1
             continue
@@ -424,39 +425,43 @@ def check_wiring(T: Path, stamped: bool) -> None:
             bad += 1
             continue
         p = T / path
-        if kind == "link":
-            above = linked_part(T, path.rsplit("/", 1)[0]) if "/" in path else None
-            if above is not None:
-                out("F", f"wiring: link {path} sits below the link {above}; not checked")
-                bad += 1
-            elif not p.is_symlink():
-                out("F", f"wiring: link {path} -> {val} is gone{' (a real entry is there)' if p.exists() else ''}: run update")
-                bad += 1
-            elif os.readlink(p) != val:
-                out("F", f"wiring: link {path} -> {os.readlink(p)}, recorded -> {val}")
-                bad += 1
-            else:
-                good += 1
-        elif kind == "created":
-            link = linked_part(T, path)
-            if link is not None:
-                out("F", f"wiring: {path} is reached through the link {link}; not hashed")
-                bad += 1
-            elif not p.is_file():
-                out("W", f"wiring: {path} (written by the installer) is gone")
-                bad += 1
-            else:
-                try:
-                    same = sha(p) == val
-                except OSError as e:
-                    incomplete("wiring record", f"wiring: {path} cannot be read ({e}); not hashed")
+        try:
+            if kind == "link":
+                above = linked_part(T, path.rsplit("/", 1)[0]) if "/" in path else None
+                if above is not None:
+                    out("F", f"wiring: link {path} sits below the link {above}; not checked")
                     bad += 1
-                    continue
-                if not same:
-                    out("W", f"wiring: {path} changed since the installer wrote it")
+                elif not p.is_symlink():
+                    out("F", f"wiring: link {path} -> {val} is gone{' (a real entry is there)' if p.exists() else ''}: run update")
+                    bad += 1
+                elif os.readlink(p) != val:
+                    out("F", f"wiring: link {path} -> {os.readlink(p)}, recorded -> {val}")
                     bad += 1
                 else:
                     good += 1
+            elif kind == "created":
+                link = linked_part(T, path)
+                if link is not None:
+                    out("F", f"wiring: {path} is reached through the link {link}; not hashed")
+                    bad += 1
+                elif not p.is_file():
+                    out("W", f"wiring: {path} (written by the installer) is gone")
+                    bad += 1
+                else:
+                    try:
+                        same = sha(p) == val
+                    except OSError as e:
+                        incomplete("wiring record", f"wiring: {path} cannot be read ({e}); not hashed")
+                        bad += 1
+                        continue
+                    if not same:
+                        out("W", f"wiring: {path} changed since the installer wrote it")
+                        bad += 1
+                    else:
+                        good += 1
+        except OSError as e:   # an entry on the way that cannot be inspected: not absent, not checked
+            incomplete("wiring record", f"wiring: {path} cannot be inspected ({e}); not checked")
+            bad += 1
     out("P" if not bad else "I", f"wiring record: {good} entr{'y' if good == 1 else 'ies'} present as recorded"
         + (f", {bad} not (above)" if bad else ""))
 

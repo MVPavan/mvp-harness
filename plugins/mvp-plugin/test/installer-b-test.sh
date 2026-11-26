@@ -514,11 +514,15 @@ ln -s "$WORK/sibling-dir" "$D2/.repo-context/example.md"
 # opens <dir> <cmd...>: run <cmd> while inotify watches <dir>; print how many times it was opened (Linux only).
 opens(){ python3 -I - "$@" <<'PY'
 import ctypes, os, select, subprocess, sys
-libc = ctypes.CDLL(None, use_errno=True)
-fd = libc.inotify_init1(os.O_NONBLOCK)
-if fd < 0 or libc.inotify_add_watch(fd, sys.argv[1].encode(), 0x20) < 0:   # IN_OPEN
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK)
+    ok = fd >= 0 and libc.inotify_add_watch(fd, sys.argv[1].encode(), 0x20) >= 0   # IN_OPEN
+except (AttributeError, OSError):
+    ok = False
+subprocess.run(sys.argv[2:])          # the command runs either way; only the count needs inotify
+if not ok:
     print("unavailable"); sys.exit(0)
-subprocess.run(sys.argv[2:])
 n = 0
 while select.select([fd], [], [], 0.2)[0]:
     try:
@@ -571,7 +575,17 @@ cp -p "$WORK/settings.real2" "$CS"
 cp -p "$WR" "$WORK/wiring.real3"; printf 'settings-hook\t.claude/settings.json\t%064d\n' 0 >> "$WR"; nw="$(wc -l < "$WR")"; doc "$D2"; rc=$?
 chk "a settings-hook row with no event or command exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nw: malformed settings-hook row"'
 cp -p "$WORK/wiring.real3" "$WR"
+GFP="$(awk -F'\t' '$1 == "gitignore-block" {print $3}' "$WR")"
+for row in "settings-hook	.claude/settings.json SessionStart   	$(printf '%064d' 0)" \
+           "settings-key	.claude/settings.json   	$(printf '%064d' 0)" \
+           "gitignore-block	../outside	$GFP"; do
+  cp -p "$WORK/wiring.real3" "$WR"; printf '%s\n' "$row" >> "$WR"; nw="$(wc -l < "$WR")"; doc "$D2"; rc=$?
+  chk "a blank or wrong identity (${row%%	*}) exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nw: malformed ${row%%	*} row"'
+done
+cp -p "$WORK/wiring.real3" "$WR"
 if [ "$(id -u)" -ne 0 ]; then
+  PD="$D2/.agents/plugins"; chmod 000 "$PD"; doc "$D2"; rc=$?; chmod 755 "$PD"
+  chk "an inaccessible folder on a recorded path: exit 3, INCOMPLETE naming it, the mirror still checked" '[ "$rc" -eq 3 ] && has "INCOMPLETE  wiring: .agents/plugins/marketplace.json cannot be inspected" && has "bead mirror" && ! has "Traceback"'
   chmod 000 "$WR"; doc "$D2"; rc=$?; chmod 644 "$WR"
   chk "an unreadable wiring record: exit 3, INCOMPLETE, later checks still run" '[ "$rc" -eq 3 ] && has "INCOMPLETE  .harness-wiring.txt cannot be read" && has "bead mirror" && ! has "Traceback"'
   MJ="$D2/.agents/plugins/marketplace.json"; chmod 000 "$MJ"; doc "$D2"; rc=$?; chmod 644 "$MJ"
