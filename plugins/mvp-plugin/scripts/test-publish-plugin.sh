@@ -232,31 +232,52 @@ printf 'Ask fixture-private-name.\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; co
 run "$C" --allow-dirty
 check "a leak rule's string fails the publish" has "$OUT" "LEAK (private name)"
 
-# --- Case 4c: a playbook's metadata block stays in the workshop. ---------------
+# --- Case 4c: a playbook's metadata lives in the registry, never in the file. ---
 C="$T/meta"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"; K="$C/ws/.agents/skills"; PL="$P/template/agents/skills"
 # The body also carries a rewrite-rule string: publish and --check both scrub
 # the stage before comparing or laying it, so --check stays clean after a publish.
-printf -- '---\ntrigger: Planning.\nsteps:\n  - id: plan#1\n---\n\n# plan\n\nBody.\n\n---\n\nAfter a rule.\nLogs under /home/fixture-user/x.\n' > "$K/mvp-mode/playbooks/plan.md"
+printf '# plan\n\nBody.\n\n---\n\nAfter a rule.\nLogs under /home/fixture-user/x.\n' > "$K/mvp-mode/playbooks/plan.md"
 printf '# plan\n\nBody.\n\n---\n\nAfter a rule.\nLogs under $HOME/x.\n' > "$C/want-plan"
 printf '# feature\n\nNo block.\n' > "$K/mvp-mode/playbooks/feature.md"
 sed -i 's#^- `playbooks/plan.md`: planning.$#&\n- `playbooks/feature.md`: features.#' "$K/mvp-mode/SKILL.md"
 mkdir -p "$K/mvp-mode/playbooks/plan"; printf -- '---\nkept: yes\n---\n\n# companion\n' > "$K/mvp-mode/playbooks/plan/notes.md"
 python3 "$C/ws/.claude/scripts/skill-catalog.py" --root "$C/ws" --write >/dev/null; commit_ws "$C" meta
 run "$C"
-echo "-- playbooks with and without a leading metadata block"
+echo "-- playbooks with no metadata block ship; one with a block is refused"
 check "publish exits 0" rc_is 0
-check "a playbook's block is stripped, its body byte-identical" cmp -s "$PL/mvp-mode/playbooks/plan.md" "$C/want-plan"
-check "a playbook without a block ships unchanged" cmp -s "$PL/mvp-mode/playbooks/feature.md" "$K/mvp-mode/playbooks/feature.md"
-check "a companion file under a playbook folder is left alone" cmp -s "$PL/mvp-mode/playbooks/plan/notes.md" "$K/mvp-mode/playbooks/plan/notes.md"
+check "a playbook ships with its body scrubbed and nothing else changed" cmp -s "$PL/mvp-mode/playbooks/plan.md" "$C/want-plan"
+check "a clean playbook ships byte-identical" cmp -s "$PL/mvp-mode/playbooks/feature.md" "$K/mvp-mode/playbooks/feature.md"
+check "a companion file under a playbook folder is left alone, its block too" cmp -s "$PL/mvp-mode/playbooks/plan/notes.md" "$K/mvp-mode/playbooks/plan/notes.md"
 check "a SKILL.md keeps its frontmatter" test "$(head -n1 "$PL/mvp-mode/SKILL.md")$(sed -n 2p "$PL/mvp-mode/SKILL.md")" = "---name: mvp-mode"
-check "the workshop keeps the block" test "$(head -n1 "$K/mvp-mode/playbooks/plan.md")" = "---"
 run "$C" --check --allow-dirty   # the publish is uncommitted
 check "--check after the publish exits 0" rc_is 0
 check "--check after the publish reports no payload change" has "$OUT" "template/agents/skills: 0 file change(s)"
-printf -- '---\ntrigger: never closed\n\n# plan\n' > "$K/mvp-mode/playbooks/plan.md"; commit_ws "$C" open
+printf -- '---\ntrigger: Planning.\n---\n\n# feature\n\nNo block.\n' > "$K/mvp-mode/playbooks/feature.md"; commit_ws "$C" block
 B="$(snap "$P")"; run "$C" --check --allow-dirty
-check "an unclosed block fails --check naming the playbook" has "$OUT" "playbooks/plan.md: metadata block opened by"
+check "--check refuses a playbook that opens with a block, naming it" has "$OUT" "metadata block, which belongs in the registry's traits/ours.yaml: mvp-mode/playbooks/feature.md"
+check "--check exits non-zero" rc_fail
+run "$C" --allow-dirty
+check "the publish refuses it too" has "$OUT" "open with a \`---\` metadata block"
+check "the publish exits non-zero" rc_fail
 check "the plugin is unchanged" test "$(snap "$P")" = "$B"
+# The registry's first-line rule (steps.opens_with_metadata): an opening `---`
+# with trailing whitespace is a block, and a dotfile playbook is a playbook.
+printf '# feature\n\nNo block.\n' > "$K/mvp-mode/playbooks/feature.md"
+printf -- '--- \t\ntrigger: Planning.\n---\n\n# plan\n' > "$K/mvp-mode/playbooks/plan.md"; commit_ws "$C" spaces
+B="$(snap "$P")"; run "$C" --check --allow-dirty
+check "--check refuses an opening delimiter with trailing whitespace, naming it" has "$OUT" "traits/ours.yaml: mvp-mode/playbooks/plan.md"
+check "--check exits non-zero on it" rc_fail
+run "$C" --allow-dirty
+check "the publish refuses the trailing-whitespace delimiter too" has "$OUT" "traits/ours.yaml: mvp-mode/playbooks/plan.md"
+check "the plugin is unchanged by it" test "$(snap "$P")" = "$B"
+cp "$C/want-plan" "$K/mvp-mode/playbooks/plan.md"
+printf -- '---\ntrigger: Hidden.\n---\n\n# extra\n' > "$K/mvp-mode/playbooks/.extra.md"; commit_ws "$C" dotfile
+B="$(snap "$P")"; run "$C" --check --allow-dirty
+check "--check refuses a dotfile playbook with a block, naming it" has "$OUT" "traits/ours.yaml: mvp-mode/playbooks/.extra.md"
+check "--check exits non-zero on the dotfile" rc_fail
+run "$C" --allow-dirty
+check "the publish refuses the dotfile too" has "$OUT" "traits/ours.yaml: mvp-mode/playbooks/.extra.md"
+check "the plugin is unchanged by the dotfile" test "$(snap "$P")" = "$B"
 
 # --- Case 4d: the generated catalog is swept too. ------------------------------
 # The catalog generator reflows a description, which can spell a rewrite rule's

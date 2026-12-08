@@ -10,7 +10,7 @@
 #      untracked or Git-ignored file), never a `repo-owned` path of the
 #      workshop's .repo-context/harness-settings.txt, asserts no repo-owned path
 #      reached the stage and that every skill directory has its SKILL.md, then
-#      drops each top-level playbook's leading metadata block (workshop-only);
+#      refuses a top-level playbook that opens with a `---` metadata block;
 #   2. regenerates the payload's router catalog and agents/openai.yaml sidecars,
 #      genericises it, and proves it and the plugin-owned skills provider- and
 #      project-neutral;
@@ -238,48 +238,40 @@ while IFS= read -r -d '' e; do
 done < <(find "$PAYLOAD" -mindepth 1 -maxdepth 1 -print0)
 ok "staged $SRC_REL: $SKILL_COUNT skill dirs, each with its SKILL.md, no repo-owned path"
 
-# A playbook's leading metadata block (a first line `---` to the next `---`, and
-# one blank line after it) feeds only the workshop's curation registry; nothing in
-# an adopted repo reads it, so the staged copy drops it. Only the top-level
-# playbook files: a skill's SKILL.md frontmatter is how it loads and stays. The
-# strip runs on the stage, so --check and the publish compare the same bytes.
+# A playbook's trigger, traits and steps live in the workshop's curation registry
+# (harness_lifecycle/registry/traits/ours.yaml), never in the playbook file, and
+# nothing in an adopted repo reads them. So a staged top-level playbook that opens
+# with a `---` metadata block is refused, by --check as by the publish, before
+# anything is laid. Only the top-level playbook files: a skill's SKILL.md
+# frontmatter is how it loads, and a companion file under playbooks/<name>/ is the
+# playbook's own.
 PLAYBOOKS_REL="mvp-mode/playbooks"
-strip_playbook_meta() {  # $1 = a staged payload; prints how many files it stripped
-  python3 - "$1/$PLAYBOOKS_REL" <<'PY'
+# Every direct regular *.md file, dotfiles included, by the registry's own
+# first-line rule (curation/registry/steps.py opens_with_metadata): the text read
+# with universal newlines, its first line right-stripped, equal to `---`.
+meta_playbooks=()
+while IFS= read -r -d '' f; do
+  meta_playbooks+=("$PLAYBOOKS_REL/$f")
+done < <(python3 - "$PAYLOAD/$PLAYBOOKS_REL" <<'PY'
 import os, sys
-d = sys.argv[1]
-n = 0
-if os.path.isdir(d):
-    for name in sorted(os.listdir(d)):
-        f = os.path.join(d, name)
-        if not name.endswith(".md") or os.path.islink(f) or not os.path.isfile(f):
-            continue
-        with open(f, "rb") as fh:
-            lines = fh.read().splitlines(keepends=True)
-        if not lines or lines[0].rstrip(b"\r\n") != b"---":
-            continue
-        end = next((i for i in range(1, len(lines)) if lines[i].rstrip(b"\r\n") == b"---"), None)
-        if end is None:
-            sys.exit(f"{os.path.basename(d)}/{name}: metadata block opened by `---` is never closed")
-        rest = lines[end + 1:]
-        if rest and rest[0] in (b"\n", b"\r\n"):
-            rest = rest[1:]
-        st = os.stat(f)
-        with open(f, "wb") as fh:
-            fh.write(b"".join(rest))
-        # Keep the source's mtime, as for every other staged file, so an
-        # unchanged playbook is no change to --check or to the laid payload.
-        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-        n += 1
-print(n)
+folder = sys.argv[1]
+names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+for name in names:
+    path = os.path.join(folder, name)
+    if not name.endswith(".md") or os.path.islink(path) or not os.path.isfile(path):
+        continue
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+        text = fh.read()
+    if text.split("\n", 1)[0].rstrip() == "---":
+        sys.stdout.write(name + "\0")
 PY
-}
-stripped="$(strip_playbook_meta "$PAYLOAD")" || die "cannot strip the playbook metadata (see above)"
-ok "playbook metadata dropped from $stripped staged $PLAYBOOKS_REL file(s)"
+)
+[ "${#meta_playbooks[@]}" -eq 0 ] || die "staged playbook(s) open with a \`---\` metadata block, which belongs in the registry's traits/ours.yaml: ${meta_playbooks[*]}"
+ok "no staged $PLAYBOOKS_REL file opens with a metadata block"
 # Genericise the stage here, before --check compares it, so --check and the
 # publish compare and lay the same bytes. The catalog --write below reads this
 # swept stage, and the leak check after it proves nothing it generates leaks.
-# Each file keeps its source mtime, as the strip above does, so a rewritten but
+# Each file keeps its source mtime, as every staged file does, so a rewritten but
 # unchanged file is no change to --check or to the laid payload.
 stage_mtimes() {  # $1 = save|restore: the staged files' mtimes, to or from $STAGE/mtimes
   python3 - "$1" "$PAYLOAD" "$STAGE/mtimes" <<'PY'
