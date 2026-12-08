@@ -31,7 +31,7 @@ hp_read_repo_owned() {
 # <payload-dir>, one per line; returns 1 when any is, 0 when none is.
 hp_repo_owned_leaks() {
   local dir="$1" p found=0
-  for p in "${HP_REPO_OWNED[@]}"; do
+  for p in ${HP_REPO_OWNED[@]+"${HP_REPO_OWNED[@]}"}; do
     if [ -e "$dir/${p%/}" ] || [ -L "$dir/${p%/}" ]; then printf '%s\n' "$p"; found=1; fi
   done
   [ "$found" -eq 0 ]
@@ -41,7 +41,7 @@ hp_repo_owned_leaks() {
 # HP_REPO_OWNED path or lies beneath one.
 hp_is_repo_owned() {
   local p q
-  for p in "${HP_REPO_OWNED[@]}"; do
+  for p in ${HP_REPO_OWNED[@]+"${HP_REPO_OWNED[@]}"}; do
     q="${p%/}"
     case "$1" in "$q"|"$q"/*) return 0 ;; esac
   done

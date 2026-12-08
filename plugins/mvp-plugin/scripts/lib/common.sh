@@ -103,6 +103,34 @@ hp_is_digest() {
   [ "${#1}" -eq 64 ]
 }
 
+# Case-insensitive name tables, written for the bash 3.2 that stock macOS ships
+# (no associative arrays, no case-changing expansion). A table is a string of lines
+# "<lower-case key>/<spelling>": a file name cannot hold "/", so both fields come
+# back whole (a name holding a newline is not supported). A later line for a key
+# wins. Add a name with: T+="$(hp_lc "$n")/$n"$'\n'
+# hp_lc <s>: <s> in lower case. Plain ASCII names go through tr; any other name
+# goes through python3, which lowers non-ASCII letters (É -> é) as ${s,,} did.
+hp_lc() {
+  case "$1" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*)
+      python3 -c 'import os, sys; sys.stdout.buffer.write(os.fsencode(sys.argv[1].lower()))' "$1" ;;
+    *) printf '%s' "$1" | tr '[:upper:]' '[:lower:]' ;;
+  esac
+}
+# hp_ci_get <table> <name>: prints the spelling stored for <name> ignoring case;
+# false when the table has none.
+hp_ci_get() {
+  local k line hit="" found=1
+  k="$(hp_lc "$2")"
+  while IFS= read -r line; do
+    [ -n "$line" ] && [ "${line%%/*}" = "$k" ] && { hit="${line#*/}"; found=0; }
+  done <<EOF
+$1
+EOF
+  [ "$found" -eq 0 ] && printf '%s' "$hit"
+  return "$found"
+}
+
 # hp_index_flagged <repo> <pathspec...>: prints each tracked path under the
 # pathspecs whose index flag hides a working-tree change from `git status`
 # (git ls-files -v: lowercase tag = assume-unchanged, S = skip-worktree), one

@@ -3,7 +3,8 @@
 # with the Claude view of scripts/skill-layout.txt, the stubs of --list-stubs, the
 # wiring record (only what the installer created), the legacy-layout moves, the
 # settings append, and the preflight refusals (workshop, skill name clash ignoring
-# case, linked .claude), and the doctor's model-B checks. The update path is
+# case, linked .claude), the doctor's model-B checks, and test/bash32-guard.sh
+# (no bash 4+ construct in the scripts a user runs). The update path is
 # update-merge-test.sh. Standalone; no Claude account; every fixture lives in one
 # mktemp directory.
 #
@@ -34,6 +35,9 @@ view_ok(){
   else [ "$(readlink "$1/.claude/skills")" = ../.agents/skills ]; fi && [ -f "$1/.claude/skills/$2/SKILL.md" ]
 }
 STUBS="$(bash "$PC/scripts/install-harness.sh" --list-stubs)"
+
+hdr "bash 3.2 (stock macOS): no bash 4+ construct in the user-facing scripts"
+if bash "$PC/test/bash32-guard.sh" "$PC" >"$WORK/guard" 2>&1; then ok "bash32-guard"; else cat "$WORK/guard"; no "bash32-guard"; fi
 
 hdr "fresh adopt"
 F="$WORK/fresh"; mkfix "$F"; adopt "$F"; rc=$?
@@ -122,6 +126,15 @@ K="$WORK/case2"; mkfix "$K"; mkdir -p "$K/.claude/skills/OWN-X" "$K/.agents/skil
 printf 'x\n' > "$K/.claude/skills/OWN-X/SKILL.md"; printf 'y\n' > "$K/.agents/skills/own-x/SKILL.md"
 before="$(snap "$K")"; adopt "$K"; rc=$?
 chk "legacy OWN-X vs .agents/skills/own-x refused, tree unchanged" '[ "$rc" -ne 0 ] && grep -q "OWN-X and .agents/skills/own-x" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+# Non-ASCII letters fold too, and a tab inside a name is not a field separator.
+K="$WORK/case3"; mkfix "$K"; mkdir -p "$K/.claude/skills/Équipe" "$K/.agents/skills/équipe"
+printf 'x\n' > "$K/.claude/skills/Équipe/SKILL.md"; printf 'y\n' > "$K/.agents/skills/équipe/SKILL.md"
+before="$(snap "$K")"; LC_ALL=C.UTF-8 adopt "$K"; rc=$?
+chk "legacy Équipe vs .agents/skills/équipe refused, tree unchanged" '[ "$rc" -ne 0 ] && grep -q "Équipe and .agents/skills/équipe" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+K="$WORK/case4"; mkfix "$K"; tn="Release$(printf '\t')check"; mkdir -p "$K/.claude/skills/$tn" "$K/.agents/skills/release$(printf '\t')check"
+printf 'x\n' > "$K/.claude/skills/$tn/SKILL.md"; printf 'y\n' > "$K/.agents/skills/release$(printf '\t')check/SKILL.md"
+before="$(snap "$K")"; adopt "$K"; rc=$?
+chk "legacy Release<TAB>check vs .agents/skills/release<TAB>check refused, tree unchanged" '[ "$rc" -ne 0 ] && grep -qF "$tn and .agents/skills/release" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
 
 hdr "a linked .claude is refused before any write"
 K="$WORK/linked-claude"; mkfix "$K"; mkdir -p "$K/config/claude/skills/own-y"; printf 'y\n' > "$K/config/claude/skills/own-y/SKILL.md"

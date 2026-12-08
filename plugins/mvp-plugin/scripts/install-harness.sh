@@ -158,20 +158,23 @@ hp_retired() {
 stamped_skill() {
   [ -f "$STAMP" ] && awk -F'\t' -v p="agents/skills/$1/" 'index($1, p) == 1 {f=1; exit} END {exit !f}' "$STAMP"
 }
-# Payload skill names (tombstoned ones excluded: they will not be laid), keyed by
-# their lower-case form so a case-only difference still counts as a clash.
-declare -A PAYLOAD_LC=()
+# Payload skill names (tombstoned ones excluded: they will not be laid), in a
+# case-insensitive table (lib/common.sh hp_ci_get) so a case-only difference
+# still counts as a clash. Bash 3.2 (stock macOS): no associative arrays here.
+PAYLOAD_CI=""
 for d in "$TPL/agents/skills"/*/; do
   n="${d%/}"; n="${n##*/}"
-  hp_retired "$n" || PAYLOAD_LC["${n,,}"]="$n"
+  hp_retired "$n" || PAYLOAD_CI+="$(hp_lc "$n")/$n"$'\n'
 done
 # in_payload <name>: true (and prints the payload spelling) when <name> matches a
 # payload skill ignoring case.
-in_payload() { [ -n "${PAYLOAD_LC[${1,,}]+x}" ] && printf '%s' "${PAYLOAD_LC[${1,,}]}"; }
+in_payload() { hp_ci_get "$PAYLOAD_CI" "$1"; }
 # Skill names the stamp lists (files under agents/skills/<n>/), exact spelling.
 STAMP_NAMES=()
-[ -f "$STAMP" ] && mapfile -t STAMP_NAMES < <(awk -F'\t' 'index($1, "agents/skills/") == 1 {
-  n = substr($1, 15); i = index(n, "/"); if (i > 1) print substr(n, 1, i - 1) }' "$STAMP" | LC_ALL=C sort -u)
+if [ -f "$STAMP" ]; then
+  while IFS= read -r n; do STAMP_NAMES+=("$n"); done < <(awk -F'\t' 'index($1, "agents/skills/") == 1 {
+    n = substr($1, 15); i = index(n, "/"); if (i > 1) print substr(n, 1, i - 1) }' "$STAMP" | LC_ALL=C sort -u)
+fi
 
 CS="$TARGET/.claude/skills"; AS="$TARGET/$SKILLS_REL"
 LEGACY=()       # real entries of a real .claude/skills (not view links) to move
@@ -209,10 +212,16 @@ if [ -d "$AS" ] && [ ! -L "$AS" ]; then
   done
   # Update writes into incoming skills and retires files of stamped ones: a link
   # there, or anywhere inside, would redirect those writes and deletions.
-  declare -A seen_link=()
-  for n in "${!PAYLOAD_LC[@]}" ${STAMP_NAMES[@]+"${STAMP_NAMES[@]}"}; do
-    n="${PAYLOAD_LC[$n]:-$n}"
-    [ -n "${seen_link[$n]+x}" ] && continue; seen_link["$n"]=1
+  # The payload spellings (one per lower-case key, as in_payload sees them), then
+  # the stamped names, each checked once.
+  PAYLOAD_NAMES=()
+  while IFS= read -r n; do [ -n "$n" ] && PAYLOAD_NAMES+=("$n"); done < <(
+    printf '%s' "$PAYLOAD_CI" | awk -F/ '{ s[$1] = $2; if (!($1 in o)) { o[$1] = ++k; key[k] = $1 } }
+      END { for (i = 1; i <= k; i++) print s[key[i]] }')
+  seen_link=$'\n'
+  for n in ${PAYLOAD_NAMES[@]+"${PAYLOAD_NAMES[@]}"} ${STAMP_NAMES[@]+"${STAMP_NAMES[@]}"}; do
+    case "$seen_link" in *$'\n'"$n"$'\n'*) continue ;; esac
+    seen_link+="$n"$'\n'
     if [ -L "$AS/$n" ]; then
       problems+=(".agents/skills/$n is a link to $(readlink "$AS/$n"); a harness skill path must be a real directory")
     elif [ -d "$AS/$n" ]; then
@@ -222,15 +231,14 @@ if [ -d "$AS" ] && [ ! -L "$AS" ]; then
   done
 fi
 # Case-insensitive clashes; diagnostics keep the original spellings.
-declare -A AGENTS_LC=() LEGACY_LC=()
-for n in ${AGENTS_ALL[@]+"${AGENTS_ALL[@]}"}; do AGENTS_LC["${n,,}"]="$n"; done
+AGENTS_CI=""; LEGACY_CI=""
+for n in ${AGENTS_ALL[@]+"${AGENTS_ALL[@]}"}; do AGENTS_CI+="$(hp_lc "$n")/$n"$'\n'; done
 for n in ${LEGACY[@]+"${LEGACY[@]}"}; do
-  if [ -n "${LEGACY_LC[${n,,}]+x}" ]; then
-    problems+=(".claude/skills holds $n and ${LEGACY_LC[${n,,}]}, which differ only in case")
+  if o="$(hp_ci_get "$LEGACY_CI" "$n")"; then
+    problems+=(".claude/skills holds $n and $o, which differ only in case")
   fi
-  LEGACY_LC["${n,,}"]="$n"
-  if [ -n "${AGENTS_LC[${n,,}]+x}" ]; then
-    a="${AGENTS_LC[${n,,}]}"
+  LEGACY_CI+="$(hp_lc "$n")/$n"$'\n'
+  if a="$(hp_ci_get "$AGENTS_CI" "$n")"; then
     if [ "$n" = "$a" ]; then problems+=("$n is in both .claude/skills and .agents/skills")
     else problems+=(".claude/skills/$n and .agents/skills/$a name the same skill (they differ only in case)"); fi
   elif p="$(in_payload "$n")"; then

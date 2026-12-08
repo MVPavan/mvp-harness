@@ -107,7 +107,7 @@ if [ -d "$HOME/.claude/skills" ] && [ -d "$AS" ] && ! linked_at .agents/skills >
     n="${u##*/}"
     for r in "$AS"/*; do
       [ -d "$r" ] || continue
-      if [ "${n,,}" = "$(basename "$r" | tr '[:upper:]' '[:lower:]')" ]; then
+      if [ "$(hp_lc "$n")" = "$(hp_lc "${r##*/}")" ]; then
         W "DUPLICATE: ~/.claude/skills/$n shadows the repo's .agents/skills/${r##*/} (personal skills outrank project ones in Claude Code); rename or remove one (this machine only)"
         shadow=$((shadow+1))
       fi
@@ -157,10 +157,11 @@ fi
 
 # 4. Codex hook trust (read-only). The settings files and launchers are
 # checked in step 2.
-if [ -f "$TARGET/.codex/hooks.json" ] && [ "$PY_OK" -eq 1 ] && command -v codex >/dev/null 2>&1 && readable .codex/hooks.json; then
-  # Codex runs repo hooks only once the user has reviewed and trusted them; the
-  # trust record lives in the user's codex config. Best-effort detection.
-  trust="$(python3 - "$TARGET" "${CODEX_HOME:-$HOME/.codex}/config.toml" <<'PY' 2>/dev/null || echo unknown
+# codex_trust <target> <codex-config>: prints "<trust_level> <approved> <hooks>"
+# or "unknown". Defined outside the $(...) that calls it: bash 3.2 (stock macOS)
+# misparses a here-document inside a command substitution.
+codex_trust() {
+  python3 - "$@" <<'PY'
 import sys, tomllib, pathlib
 target, cfg = sys.argv[1], pathlib.Path(sys.argv[2])
 try:
@@ -184,7 +185,11 @@ roots = {target, str(pathlib.Path(target).resolve())}
 approved = sum(1 for x in idents if any(f"{r}/.codex/hooks.json:{x}" in state for r in roots))
 print(entry.get("trust_level", "unset"), approved, len(idents))
 PY
-)"
+}
+if [ -f "$TARGET/.codex/hooks.json" ] && [ "$PY_OK" -eq 1 ] && command -v codex >/dev/null 2>&1 && readable .codex/hooks.json; then
+  # Codex runs repo hooks only once the user has reviewed and trusted them; the
+  # trust record lives in the user's codex config. Best-effort detection.
+  trust="$(codex_trust "$TARGET" "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null || echo unknown)"
   read -r trust_level trust_hooks n_hooks <<< "$trust"; trust_hooks="${trust_hooks:-0}"; n_hooks="${n_hooks:-?}"
   case "$trust_level" in
     trusted) P "codex: project trust_level=trusted" ;;
