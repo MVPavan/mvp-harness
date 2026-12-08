@@ -9,7 +9,8 @@
 #   1. stages the payload from the tracked files of .agents/skills (never an
 #      untracked or Git-ignored file), never a `repo-owned` path of the
 #      workshop's .repo-context/harness-settings.txt, asserts no repo-owned path
-#      reached the stage and that every skill directory has its SKILL.md;
+#      reached the stage and that every skill directory has its SKILL.md, then
+#      drops each top-level playbook's leading metadata block (workshop-only);
 #   2. regenerates the payload's router catalog and agents/openai.yaml sidecars,
 #      genericises it, and proves it and the plugin-owned skills provider- and
 #      project-neutral;
@@ -60,7 +61,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || die "--version needs X.Y.Z"
       printf '%s' "$2" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "--version must be X.Y.Z (got '$2')"; NEWVER="$2"; shift ;;
     --smoke) SMOKE=1 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -112,6 +113,8 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 CATALOG="$REPO/.claude/scripts/skill-catalog.py"
 [ -f "$CATALOG" ] || die "missing $CATALOG (skill-catalog generator)"
 SETTINGS="$REPO/.repo-context/harness-settings.txt"
+# The strings genericising scrubs live in the workshop (lib/genericize.sh); no list, no publish.
+hp_load_scrub "$REPO" || die "cannot scrub without the workshop's scrub list (see above)"
 # Git decides which source files are ignored (__pycache__, *.pyc, …); without it
 # they would ship silently.
 [ "$(git -C "$REPO" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || \
@@ -235,6 +238,73 @@ while IFS= read -r -d '' e; do
 done < <(find "$PAYLOAD" -mindepth 1 -maxdepth 1 -print0)
 ok "staged $SRC_REL: $SKILL_COUNT skill dirs, each with its SKILL.md, no repo-owned path"
 
+# A playbook's leading metadata block (a first line `---` to the next `---`, and
+# one blank line after it) feeds only the workshop's curation registry; nothing in
+# an adopted repo reads it, so the staged copy drops it. Only the top-level
+# playbook files: a skill's SKILL.md frontmatter is how it loads and stays. The
+# strip runs on the stage, so --check and the publish compare the same bytes.
+PLAYBOOKS_REL="mvp-mode/playbooks"
+strip_playbook_meta() {  # $1 = a staged payload; prints how many files it stripped
+  python3 - "$1/$PLAYBOOKS_REL" <<'PY'
+import os, sys
+d = sys.argv[1]
+n = 0
+if os.path.isdir(d):
+    for name in sorted(os.listdir(d)):
+        f = os.path.join(d, name)
+        if not name.endswith(".md") or os.path.islink(f) or not os.path.isfile(f):
+            continue
+        with open(f, "rb") as fh:
+            lines = fh.read().splitlines(keepends=True)
+        if not lines or lines[0].rstrip(b"\r\n") != b"---":
+            continue
+        end = next((i for i in range(1, len(lines)) if lines[i].rstrip(b"\r\n") == b"---"), None)
+        if end is None:
+            sys.exit(f"{os.path.basename(d)}/{name}: metadata block opened by `---` is never closed")
+        rest = lines[end + 1:]
+        if rest and rest[0] in (b"\n", b"\r\n"):
+            rest = rest[1:]
+        st = os.stat(f)
+        with open(f, "wb") as fh:
+            fh.write(b"".join(rest))
+        # Keep the source's mtime, as for every other staged file, so an
+        # unchanged playbook is no change to --check or to the laid payload.
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        n += 1
+print(n)
+PY
+}
+stripped="$(strip_playbook_meta "$PAYLOAD")" || die "cannot strip the playbook metadata (see above)"
+ok "playbook metadata dropped from $stripped staged $PLAYBOOKS_REL file(s)"
+# Genericise the stage here, before --check compares it, so --check and the
+# publish compare and lay the same bytes. The catalog --write below reads this
+# swept stage, and the leak check after it proves nothing it generates leaks.
+# Each file keeps its source mtime, as the strip above does, so a rewritten but
+# unchanged file is no change to --check or to the laid payload.
+stage_mtimes() {  # $1 = save|restore: the staged files' mtimes, to or from $STAGE/mtimes
+  python3 - "$1" "$PAYLOAD" "$STAGE/mtimes" <<'PY'
+import json, os, sys
+mode, root, store = sys.argv[1:4]
+if mode == "save":
+    times = {}
+    for d, _, files in os.walk(root):
+        for n in files:
+            f = os.path.join(d, n)
+            if not os.path.islink(f):
+                st = os.stat(f)
+                times[f] = [st.st_atime_ns, st.st_mtime_ns]
+    with open(store, "w") as fh:
+        json.dump(times, fh)
+else:
+    with open(store) as fh:
+        for f, ns in json.load(fh).items():
+            os.utime(f, ns=tuple(ns))
+PY
+}
+stage_mtimes save || die "cannot record the staged files' mtimes"
+hp_sweep_tree "$PAYLOAD" || die "genericising the staged payload failed"
+stage_mtimes restore || die "cannot restore the staged files' mtimes"
+
 # --- 3. Provider-neutrality audit. -------------------------------------------
 # Every shipped text line matching an audit pattern must also match a neutral
 # pattern (an explicit "Claude Code: … / Codex: …" two-branch phrase) — a bare
@@ -298,12 +368,20 @@ if [ $CHECK -eq 1 ]; then
   exit 0
 fi
 
-# --- 4. Payload router catalog + sidecars, genericise, audits, leak check. -----
+# --- 4. Payload router catalog + sidecars, audits, leak check. ----------------
 # The generated section lists only shipped skills (the source router also lists
 # the repo-owned ones), and every payload skill needs its Codex policy sidecar.
 python3 "$CATALOG" --root "$REPO" --skills-dir "$PAYLOAD" --write | sed 's/^/  /' \
   || die "skill-catalog --write failed on the staged payload"
-hp_sweep_tree "$PAYLOAD"
+# The catalog and sidecars just generated can spell a rewrite rule's string the
+# source did not (the generator reflows a description). Rewriting them would
+# leave them out of step with the catalog check below, so such a stage fails
+# here, before anything is laid: a sweep must change nothing.
+stage_sum() { (cd "$PAYLOAD" && find . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum; }
+before_sweep="$(stage_sum)"
+hp_sweep_tree "$PAYLOAD" || die "genericising the generated catalog and sidecars failed"
+[ "$(stage_sum)" = "$before_sweep" ] \
+  || die "the generated catalog or sidecars spell a rewrite rule's string the source does not; reword that source text"
 audit_all "" || die "provider-neutrality audit failed — two-branch the lines above (Claude Code: … / Codex: …) in the source, then re-publish"
 ok "provider-neutrality audit clean (staged payload and the plugin-owned skills)"
 hp_leak_check "$PAYLOAD" || die "project/machine-specific strings in the payload (see LEAK lines)"

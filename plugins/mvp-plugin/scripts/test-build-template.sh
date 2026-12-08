@@ -31,6 +31,12 @@ git -C "$SRC" ls-files -z -- .agents .claude .codex AGENTS.md CLAUDE.md \
 git -C "$PLUG" ls-files -z --cached --others --exclude-standard \
   | { grep -zv '^template/agents/' || true; } \
   | rsync -a --from0 --files-from=- "$PLUG/" "$FP/" || { echo "FAIL: fixture copy (plugin)"; exit 1; }
+# The scrub list the builders read lives in the source: its real rules, plus a
+# probe token the payload case below plants (a rewrite rule and a leak rule).
+SCRUB="$FX/harness_lifecycle/publish-scrub.txt"
+mkdir -p "$FX/harness_lifecycle"
+cp "$SRC/harness_lifecycle/publish-scrub.txt" "$SCRUB" || { echo "FAIL: fixture copy (scrub list)"; exit 1; }
+printf 'rewrite\tleak-probe-token\t<probe>\nleak\tleak-probe-token\ttest probe\n' >> "$SCRUB"
 printf '__pycache__/\n.claude/worktrees/\n.claude/settings.local.json\n/mvp-harness/\n' > "$FX/.gitignore"
 G init -q && G add -A && G commit -qm fixture || { echo "FAIL: fixture commit"; exit 1; }
 # Planted ignored files: never tracked, so they must never reach the template.
@@ -131,7 +137,7 @@ run_build --payload-list "$PL"; rc=$?
 chk "a payload file with another hard link refused" '[ "$rc" -ne 0 ] && grep -q "hard links" "$TMP/out"'
 rm -f -- "$TMP/demo-alias"
 chk "the manifest keeps the listed payload digest" '[ "$(grep "^agents/skills/demo/SKILL.md	" "$M" | cut -f2)" = "$(cut -f2 "$PL")" ]'
-printf 'see /data/codes/coding-ritual/x\n' > "$SK/demo/SKILL.md"
+printf 'see leak-probe-token/x\n' > "$SK/demo/SKILL.md"
 printf 'agents/skills/demo/SKILL.md\t%s\n' "$(sha "$SK/demo/SKILL.md")" > "$PL"; before_demo="$(sha "$SK/demo/SKILL.md")"
 run_build --payload-list "$PL"; rc=$?
 chk "a listed payload is never rewritten; a leak in it fails the build" '[ "$rc" -ne 0 ] && [ "$(sha "$SK/demo/SKILL.md")" = "$before_demo" ]'
@@ -191,6 +197,26 @@ chk "manifest writer refuses an unexpected file" '! mrun'
 printf 'a/extra\na/gone\n' >> "$MT/want"
 chk "manifest writer refuses a missing file" '! mrun'
 chk "manifest writer leaves no temp file" '[ -z "$(find "$MT" -name "tpl.manifest.*")" ]'
+
+# --- 3b. The sweep applies the list's rewrites literally and writes only changed files.
+SW="$TMP/sweep"; mkdir -p "$SW/src/harness_lifecycle" "$SW/t"
+printf 'rewrite\tprobe-(path)\t$HOME\\1\nrewrite\tcaseprobe\tX\ti\nleak\tprobe-path\tprobe\n' > "$SW/src/harness_lifecycle/publish-scrub.txt"
+printf 'a probe-path and CaseProbe\n' > "$SW/t/a.md"; printf 'untouched\n' > "$SW/t/b.md"; touch -d '2000-01-01' "$SW/t/b.md"
+(. "$FP/scripts/lib/genericize.sh"; hp_load_scrub "$SW/src" && hp_sweep_tree "$SW/t" && hp_leak_check "$SW/t") >"$TMP/out" 2>&1; rc=$?
+chk "sweep rewrites by the list, replacement literal, case-blind on i" '[ "$rc" -eq 0 ] && [ "$(cat "$SW/t/a.md")" = "a \$HOME\\1 and X" ]'
+chk "sweep leaves an unchanged file's mtime alone" '[ "$(stat -c %Y "$SW/t/b.md")" = "$(date -d 2000-01-01 +%s)" ]'
+(. "$FP/scripts/lib/genericize.sh"; hp_sweep_tree "$SW/t") >"$TMP/out" 2>&1; rc=$?
+chk "sweep refuses to run with no list loaded" '[ "$rc" -ne 0 ] && grep -q "no scrub list loaded" "$TMP/out"'
+
+# --- 4a. No scrub list in the source: the build fails before writing anything.
+mv -- "$SCRUB" "$TMP/scrub.saved"
+before_m="$(sha "$M" 2>/dev/null)"
+run_build; rc=$?
+chk "a source without its scrub list fails the build, template untouched" '[ "$rc" -ne 0 ] && grep -q "scrub list" "$TMP/out" && [ "$(sha "$M" 2>/dev/null)" = "$before_m" ]'
+printf 'rewrite\tx\ty\n' > "$SCRUB"
+run_build; rc=$?
+chk "a scrub list with no leak rule fails the build" '[ "$rc" -ne 0 ] && grep -q "no leak rule" "$TMP/out"'
+mv -- "$TMP/scrub.saved" "$SCRUB"
 
 # --- 4. A source whose .agents/skills is a link is not a source harness.
 L="$TMP/linked"; mkdir -p "$L/.codex" "$L/.agents" "$L/real/skills"; ln -s ../real/skills "$L/.agents/skills"

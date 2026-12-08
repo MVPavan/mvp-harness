@@ -17,7 +17,8 @@
 #   - copies CLAUDE.md / AGENTS.md, dropping the blocks marked
 #     <!-- workshop-only --> ... <!-- /workshop-only --> (an opening marker may
 #     carry `generic: <text>`, which replaces the block);
-#   - sweeps machine-local paths out of the payload and fails if any survived;
+#   - sweeps machine-local paths out of the payload and fails if any survived
+#     (the strings: the source harness's harness_lifecycle/publish-scrub.txt);
 #   - writes the per-file hash manifest /mvp-plugin:update merges against
 #     (lib/manifest.sh), failing unless it lists exactly the expected files.
 #
@@ -89,6 +90,8 @@ command -v rsync >/dev/null 2>&1 || die "rsync is required"
   die "source harness not found (needs a real .agents/skills directory and .codex) — run from a checkout of the source harness, or set HARNESS_SRC=/path/to/harness"
 [ "$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$REPO" && pwd -P)" ] || \
   die "source harness $REPO is not the top of a git work tree; only its tracked files ship"
+# The strings genericising scrubs live in the source harness (lib/genericize.sh).
+hp_load_scrub "$REPO" || die "cannot scrub without the source harness's scrub list (see above)"
 
 # Before anything is written: the inputs are what Git records.
 # a. The root guides are tracked regular files (not links, not untracked copies).
@@ -328,7 +331,7 @@ note "copied CLAUDE.md, AGENTS.md without their $WORKSHOP_BLOCKS workshop-only b
 #    payload is the publisher's: it is checked here, never rewritten, so its bytes
 #    stay those --payload-list names.
 for t in "$TPL/claude" "$TPL/codex" "$TPL/CLAUDE.md" "$TPL/AGENTS.md"; do
-  [ -e "$t" ] && hp_sweep_tree "$t"
+  [ ! -e "$t" ] || hp_sweep_tree "$t" || die "genericising $t failed"
 done
 note "swept machine-local paths + example tokens"
 hp_leak_check "$TPL" || die "project/machine-specific strings leaked into template/ (see LEAK lines above)"

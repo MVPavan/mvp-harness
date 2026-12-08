@@ -85,6 +85,10 @@ make_ws() {
     printf 'repo-owned\t%s\n' "$n" >> "$w/.repo-context/harness-settings.txt"
   done
   printf '# unit kinds\n' > "$w/.repo-context/unit-kinds.md"
+  # The scrub list genericising reads (a synthetic one: the real list stays in the workshop).
+  mkdir -p "$w/harness_lifecycle"
+  printf 'rewrite\t/home/fixture-user\t$HOME\nleak\tfixture-private-name\tprivate name\n' \
+    > "$w/harness_lifecycle/publish-scrub.txt"
   # Skills.
   skill "$k" demo; mkdir -p "$k/demo/scripts/__pycache__"
   printf 'print(1)\n' > "$k/demo/scripts/run.py"
@@ -104,7 +108,7 @@ make_ws() {
   printf '# routes\n\n## Playbooks\n\n- `playbooks/skill-curation.md`: curating skills.\n' > "$k/mvp-mode/routes.md"
   python3 "$w/.claude/scripts/skill-catalog.py" --root "$w" --write >/dev/null || return 1
   git -C "$w" init -q
-  git -C "$w" add .gitignore .agents .claude .codex .repo-context AGENTS.md CLAUDE.md
+  git -C "$w" add .gitignore .agents .claude .codex .repo-context harness_lifecycle AGENTS.md CLAUDE.md
   git -C "$w" add -f "$k/demo/keep.pyc"
   git -C "$w" commit -qm workshop
   # The marketplace: its own checkout, holding the plugin scripts under test, the
@@ -208,6 +212,66 @@ check "publish fails naming the path" has "$OUT" "repo-owned path 'harness-gone'
 check "the plugin is unchanged" test "$(snap "$P")" = "$B"
 run "$C" --check
 check "--check fails too" has "$OUT" "repo-owned path 'harness-gone' not found"
+
+# --- Case 4b: the scrub list lives in the workshop; without it nothing publishes.
+C="$T/noscrub"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+git -C "$C/ws" rm -q harness_lifecycle/publish-scrub.txt; git -C "$C/ws" commit -qm noscrub
+B="$(snap "$P")"; run "$C"
+echo "-- the workshop has no harness_lifecycle/publish-scrub.txt"
+check "publish fails naming the scrub list" has "$OUT" "publish-scrub.txt not found"
+check "the plugin is unchanged" test "$(snap "$P")" = "$B"
+run "$C" --check
+check "--check fails too" has "$OUT" "publish-scrub.txt not found"
+C="$T/scrub"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+printf 'Logs under /home/fixture-user/x.\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" rewrite
+run "$C"
+echo "-- the workshop list drives the sweep and the leak check"
+check "publish exits 0" rc_is 0
+check "a rewrite rule genericises the payload" has "$P/template/agents/skills/demo/SKILL.md" 'Logs under $HOME/x.'
+printf 'Ask fixture-private-name.\n' >> "$C/ws/.agents/skills/demo/SKILL.md"; commit_ws "$C" leak
+run "$C" --allow-dirty
+check "a leak rule's string fails the publish" has "$OUT" "LEAK (private name)"
+
+# --- Case 4c: a playbook's metadata block stays in the workshop. ---------------
+C="$T/meta"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"; K="$C/ws/.agents/skills"; PL="$P/template/agents/skills"
+# The body also carries a rewrite-rule string: publish and --check both scrub
+# the stage before comparing or laying it, so --check stays clean after a publish.
+printf -- '---\ntrigger: Planning.\nsteps:\n  - id: plan#1\n---\n\n# plan\n\nBody.\n\n---\n\nAfter a rule.\nLogs under /home/fixture-user/x.\n' > "$K/mvp-mode/playbooks/plan.md"
+printf '# plan\n\nBody.\n\n---\n\nAfter a rule.\nLogs under $HOME/x.\n' > "$C/want-plan"
+printf '# feature\n\nNo block.\n' > "$K/mvp-mode/playbooks/feature.md"
+sed -i 's#^- `playbooks/plan.md`: planning.$#&\n- `playbooks/feature.md`: features.#' "$K/mvp-mode/SKILL.md"
+mkdir -p "$K/mvp-mode/playbooks/plan"; printf -- '---\nkept: yes\n---\n\n# companion\n' > "$K/mvp-mode/playbooks/plan/notes.md"
+python3 "$C/ws/.claude/scripts/skill-catalog.py" --root "$C/ws" --write >/dev/null; commit_ws "$C" meta
+run "$C"
+echo "-- playbooks with and without a leading metadata block"
+check "publish exits 0" rc_is 0
+check "a playbook's block is stripped, its body byte-identical" cmp -s "$PL/mvp-mode/playbooks/plan.md" "$C/want-plan"
+check "a playbook without a block ships unchanged" cmp -s "$PL/mvp-mode/playbooks/feature.md" "$K/mvp-mode/playbooks/feature.md"
+check "a companion file under a playbook folder is left alone" cmp -s "$PL/mvp-mode/playbooks/plan/notes.md" "$K/mvp-mode/playbooks/plan/notes.md"
+check "a SKILL.md keeps its frontmatter" test "$(head -n1 "$PL/mvp-mode/SKILL.md")$(sed -n 2p "$PL/mvp-mode/SKILL.md")" = "---name: mvp-mode"
+check "the workshop keeps the block" test "$(head -n1 "$K/mvp-mode/playbooks/plan.md")" = "---"
+run "$C" --check --allow-dirty   # the publish is uncommitted
+check "--check after the publish exits 0" rc_is 0
+check "--check after the publish reports no payload change" has "$OUT" "template/agents/skills: 0 file change(s)"
+printf -- '---\ntrigger: never closed\n\n# plan\n' > "$K/mvp-mode/playbooks/plan.md"; commit_ws "$C" open
+B="$(snap "$P")"; run "$C" --check --allow-dirty
+check "an unclosed block fails --check naming the playbook" has "$OUT" "playbooks/plan.md: metadata block opened by"
+check "the plugin is unchanged" test "$(snap "$P")" = "$B"
+
+# --- Case 4d: the generated catalog is swept too. ------------------------------
+# The catalog generator reflows a description, which can spell a rewrite rule's
+# string the source text did not (two spaces collapse to one).
+C="$T/regen"; make_ws "$C/ws"; P="$C/ws/mvp-harness/plugins/mvp-plugin"
+printf 'rewrite\tfixture wording\tgeneric wording\n' >> "$C/ws/harness_lifecycle/publish-scrub.txt"
+# Slash-only, so the catalog lists its description.
+sed -i 's/^description: .*/description: Use fixture  wording for demos.\ndisable-model-invocation: true/' "$C/ws/.agents/skills/demo/SKILL.md"
+python3 "$C/ws/.claude/scripts/skill-catalog.py" --root "$C/ws" --write >/dev/null
+git -C "$C/ws" add -A harness_lifecycle; commit_ws "$C" regen
+B="$(snap "$P")"; run "$C"
+echo "-- a rewrite rule matches text only the catalog generator writes"
+check "publish fails naming the generated text" has "$OUT" "spell a rewrite rule's string the source does not"
+check "publish exits non-zero" test "$RC" != 0
+check "nothing is laid" test "$(snap "$P")" = "$B"
 
 # --- Case 5 (R4): no canonical path resolves against the workshop. -------------
 C="$T/r4"; make_ws "$C/ws"

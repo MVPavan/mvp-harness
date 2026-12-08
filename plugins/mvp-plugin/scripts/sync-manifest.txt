@@ -1,7 +1,8 @@
 # sync-manifest — how check-sync.sh reconciles template/claude vs template/codex.
 #
-# template/ carries only the per-repo RESIDUE (skills and agents ship as plugin
-# components — see publish-manifest.txt). The two residue trees diverge by design
+# template/claude and template/codex carry only the per-repo RESIDUE (the skills
+# are the separate payload template/agents/skills, see publish-manifest.txt; no
+# agents ship). The two residue trees diverge by design
 # in most places; this file declares those INTENTIONAL divergences so the drift
 # report flags only genuine drift.
 #
@@ -23,17 +24,14 @@
 pair  hooks/block-generated-edits.sh  hooks/block-generated-edits.py
 pair  hooks/autopilot-branch-guard.sh  hooks/autopilot-branch-guard.py
 
-# --- Claude-only: rules ship once; adopt symlinks .codex/rules/{core,python} to them.
-#     settings.json is Claude's hook wiring; Codex expresses it via config.toml + hooks.json.
-claude  rules/
+# --- Claude-only: settings.json is Claude's hook wiring; Codex expresses it via
+#     config.toml + hooks.json.
 claude  settings.json
 # The bead mirror command lives once, under .claude; the Codex launcher
 # (hooks/bead-mirror-session.sh, body-compared) calls it there.
 claude  hooks/bead-mirror.py
 
-# --- Codex-only: provider-native residue. The agent TOMLs are the hand-maintained
-#     twins of the plugin's agents/*.md (Codex plugins cannot carry agents).
-codex  agents/
+# --- Codex-only: provider-native residue.
 codex  config.toml
 codex  hooks.json
 codex  rules/default.rules

@@ -22,7 +22,7 @@ Never auto-enable anything.
 2. Scan the target repo:
    - root instruction/config files, `README`, design docs;
    - manifests and lock files (`pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, `pom.xml`, …), CI (`.github/workflows`, etc.), and test config;
-   - `.gitmodules` (real submodules — update the genericised "External Submodules" note in CLAUDE.md/AGENTS.md if the repo has any);
+   - `.gitmodules` (real submodules: if the repo has any, name them in the "Submodules, if any, are read-only" line of `AGENTS.md`'s Repository section);
    - relevant source and test directories.
 3. Authority order when facts conflict: **repo reality → current config/CI → maintained docs → older docs → explicit assumptions**. Verify claims against the repo; never copy unverifiable design-doc claims into project facts.
 4. Fill these in `.repo-context/`:
@@ -55,8 +55,9 @@ Never auto-enable anything.
 
    For each suggestion give a one-line **why** tied to a concrete repo signal,
    and the opt-in step. Note that the harness already ships generic hooks
-   (dangerous-command block, generated-edit block, bd-prime) and core subagents,
-   so only recommend what those don't already cover.
+   (dangerous-command block, generated-edit block, autopilot branch guard,
+   bd-prime, bead mirror) but no subagent definitions, so only recommend what
+   those hooks don't already cover.
 7. For `standard` or `deep` work, have a spawned critic subagent (a fresh
    agent, separate from the one that filled the overlay; the user chooses the
    model) challenge the major assumptions before finalizing. Best-effort: if no

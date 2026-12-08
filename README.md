@@ -7,7 +7,7 @@ installable from both **Claude Code** and **Codex**.
 
 | Plugin | What it does | Tools |
 | --- | --- | --- |
-| [`mvp-plugin`](plugins/mvp-plugin/) | One curated agent-coding harness: 43 skills (brainstorming, planning, execution, code review, debugging, TDD, research, security, …) read in place from the plugin by both tools, plus 4 agents (Claude Code only; their Codex twins ship as TOML in the residue). `adopt` lays the per-repo residue (rules, hooks, `CLAUDE.md`/`AGENTS.md`, project overlay, beads); `update` re-syncs it non-destructively; `doctor` verifies the wiring. | Claude Code + Codex |
+| [`mvp-plugin`](plugins/mvp-plugin/) | One curated agent-coding harness: 62 skills (brainstorming, planning, execution, code review, debugging, TDD, research, security, …) that `adopt` lays into a repository's `.agents/skills`, which both tools read. The plugin's own `skills/` holds `adopt`, `update` and `doctor`. `adopt` lays the skills and the per-repo residue (hooks, `CLAUDE.md`/`AGENTS.md`, project overlay, beads); `update` re-syncs it non-destructively; `doctor` verifies the wiring. | Claude Code + Codex |
 | [`code-intel`](plugins/code-intel/) | Graph-first code intelligence: serena & CBM MCP servers + ast-grep. Query the symbol graph before reading files to cut tokens on large repos. | Claude Code |
 | [`codex-adapter`](plugins/codex-adapter/) | Call OpenAI Codex (gpt-5.x) from Claude Code via `codex exec` — roles, native review, flag pass-through, agent-quiet output, true concurrency, no broker. | Claude Code |
 
@@ -39,11 +39,11 @@ codex plugin add mvp-plugin@mvp-harness          # start a new session afterward
 ## Use (mvp-plugin quickstart)
 
 ```text
-1. Install the plugin (above) — skills are now available in every repo (user
-   scope) or in that repo (project scope):
-     Claude Code: /mvp-plugin:<skill>        Codex: $<skill>
+1. Install the plugin (above) — its adopt, update and doctor skills are now
+   available in every repo (user scope) or in that repo (project scope).
 2. In a repo you want wired up:
-     /mvp-plugin:adopt        ($adopt)       # lay rules, hooks, CLAUDE.md/AGENTS.md, overlay, beads
+     /mvp-plugin:adopt        ($adopt)       # lay the skills into .agents/skills, hooks, CLAUDE.md/AGENTS.md, overlay, beads
+   The adopted skills then answer as /<skill> (Claude Code) or $<skill> (Codex).
 3. Verify:
      /mvp-plugin:doctor       ($doctor)      # PASS/WARN/FAIL per check, with the fix
 4. Commit the residue — that is how teammates get it; they install the plugin
@@ -52,7 +52,7 @@ codex plugin add mvp-plugin@mvp-harness          # start a new session afterward
    the two install commands once).
 ```
 
-Details — scopes, `update`, `--fork-skills`, the residue model, publish workflow,
+Details — scopes, `update`, the residue model, publish workflow,
 tests: [`plugins/mvp-plugin/README.md`](plugins/mvp-plugin/README.md).
 
 ## Layout
@@ -62,7 +62,7 @@ mvp-harness/
 ├── .claude-plugin/marketplace.json      # Claude Code catalog: all three plugins
 ├── .agents/plugins/marketplace.json     # Codex catalog: mvp-plugin
 └── plugins/
-    ├── mvp-plugin/                      # .claude-plugin/ + .codex-plugin/ manifests, one skills/ dir
+    ├── mvp-plugin/                      # .claude-plugin/ + .codex-plugin/ manifests, skills/ (adopt, update, doctor), template/ (what adopt lays)
     ├── code-intel/                      # .claude-plugin/plugin.json
     └── codex-adapter/                   # .claude-plugin/plugin.json
 ```
