@@ -68,7 +68,26 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
    overlay skeletons in `.repo-context/` with facts derived from THIS repo and
    to append report-only automation recommendations.
 
-3. **Review.** Present `.repo-context/adoption-report.md` and stop. Do not
+3. **Roster (with the user).** Delegated work does not start without
+   `.delegation/roster.toml`. When it is absent, write it with the user from
+   the `delegation` skill's `roster.example.toml`: ask which vendor, model and
+   settings each role uses, never choosing one yourself. Before asking, list
+   what each vendor offers as its own `vendors/<vendor>/dispatch.md` in that
+   skill says: Codex CLI, run `models.py refresh codex-cli` first, then
+   `models.py list codex-cli`; Claude CLI, `models.py list claude-cli` (its
+   reviewed seed); T3 Code, its live catalog (`orchestrator_capabilities`).
+   Add `same_family_review = "accepted"` only on the user's word, as that
+   skill's Review eligibility says. Check the roster with `models.py roster`.
+   It is committed with the repository and never holds credentials (keys,
+   tokens, secrets, private endpoints); a per-machine
+   `.delegation/roster.local.toml` replaces it whole and must stay untracked.
+   A repository adopted with an older plugin keeps its older `.gitignore`
+   block, which may not ignore that file: before using an override, check
+   with `git check-ignore .delegation/roster.local.toml` and, if it is not
+   ignored, add the line below the block, leaving the block as it is. If the
+   user defers, say that delegated work stays stopped until the roster exists.
+
+4. **Review.** Present `.repo-context/adoption-report.md` and stop. Do not
    commit or `git add`; let the user review first. Remind them to commit the
    whole result including `.harness-manifest.txt` (the merge base for
    `update`) and `.harness-wiring.txt`: **teammates get the skills, hooks and

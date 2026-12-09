@@ -72,5 +72,17 @@ Checks worth knowing about:
   and trusts them; an untrusted `hooks.json` is a WARN with the fix. Only
   approvals of the hooks the file holds now count; their hashes are not
   verified.
+- **Delegation roster** — no committed `.delegation/roster.toml` is a WARN
+  (write it with the user from the delegation skill's `roster.example.toml`,
+  as adopt's roster step does); a roster, or its git-ignored
+  `roster.local.toml` override, that the plugin's `models.py roster --shape`
+  rejects (a credential, a bad `same_family_review`, a malformed row, a link,
+  a directory or a file that is not UTF-8) is a FAIL
+  naming the problem. A local override alone is not a roster (the WARN). Model
+  lists are not checked here. A repository adopted with an older plugin keeps
+  its older `.gitignore` block, which may not ignore `roster.local.toml`; the
+  doctor does not check this. Before using an override, run `git check-ignore
+  .delegation/roster.local.toml` and, if it is not ignored, add the line below
+  the block, leaving the block as it is.
 - **Residue version** — `.harness-manifest.txt` vs the plugin's template
   manifest; behind means `update` is available.

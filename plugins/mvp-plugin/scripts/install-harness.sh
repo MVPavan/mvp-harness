@@ -527,7 +527,12 @@ fi
 
 # --- 6. Gitignore block and the repo-discoverable Codex marketplace. -----------
 GI="$TARGET/.gitignore"; MARKER="# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
-GI_LINES=("$MARKER" "scratchpad/" "**/scratchpad/*" ".serena/" ".codebase-memory/")
+# The delegation roster (.delegation/roster.toml) is committed; its per-machine
+# override and generated model lists are not. A repo whose block predates these
+# lines keeps its block as it is: the marker alone decides, so it is never
+# rewritten or duplicated.
+GI_LINES=("$MARKER" "scratchpad/" "**/scratchpad/*" ".serena/" ".codebase-memory/"
+  ".delegation/roster.local.toml" ".delegation/models/")
 # Fingerprint: sha256 of the sorted-key, whitespace-free JSON of the value (the lines).
 json_fp() { python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(sys.argv[1:],sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$@"; }
 GI_FP="$(json_fp "${GI_LINES[@]}")"

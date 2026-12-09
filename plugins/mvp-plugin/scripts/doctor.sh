@@ -23,7 +23,8 @@
 # hook commands), hook launchers (executable; an edited one still parses), the
 # wiring record and the bead mirror (lib/doctor-check.py); every broken skill
 # pointer in .agents/skills (skill-catalog.py --pointers-only, naming file:line);
-# Codex hook trust; beads; the overlay filled; update available.
+# Codex hook trust; beads; the overlay filled; the delegation roster; update
+# available.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -240,6 +241,34 @@ else
   if [ "$found" -eq 0 ]; then W "project overlay absent (.repo-context has no *.md) — run adopt, which lays and fills it"
   elif [ "$skeletons" -eq 0 ]; then P "project overlay filled (no skeletons left in .repo-context)"
   else W "$skeletons overlay file(s) in .repo-context still skeletons — run adopt to fill them (its references/fill-overlay.md)"; fi
+fi
+
+# 6b. Delegation roster: no committed one (a local override alone included) is
+# a WARN with the fix; a link anywhere on the path, or an invalid committed or
+# local file, FAILs, judged by the plugin's own shipped models.py (`roster
+# --shape`: no model lists, which go stale by design). Output it cannot read,
+# or no Python to run it, is INCOMPLETE.
+MODELS_PY="$HP_PLUGIN_DIR/template/agents/skills/delegation/scripts/models.py"
+ROSTER_FIX="write .delegation/roster.toml with the owner from .agents/skills/delegation/roster.example.toml and commit it (never credentials)"
+if ! readable .delegation/roster.toml || ! readable .delegation/roster.local.toml; then :
+elif [ -d "$TARGET/.delegation" ] && { [ ! -x "$TARGET/.delegation" ] || [ ! -r "$TARGET/.delegation" ]; }; then
+  F "delegation roster: .delegation cannot be inspected (no read or search permission); fix its permissions"
+elif [ ! -e "$TARGET/.delegation/roster.toml" ]; then
+  r_alone=""; [ -e "$TARGET/.delegation/roster.local.toml" ] && r_alone=" (.delegation/roster.local.toml alone is not one)"
+  W "no committed delegation roster$r_alone: delegated work cannot start; $ROSTER_FIX"
+elif [ "$PY_OK" -ne 1 ]; then
+  N "delegation roster" "delegation roster not validated: python3 not found"
+elif [ ! -f "$MODELS_PY" ]; then
+  N "delegation roster" "delegation roster not validated: this plugin build ships no delegation/scripts/models.py"
+else
+  r_out="$(python3 "$MODELS_PY" --root "$TARGET" roster --shape 2>&1)"; r_rc=$?
+  r_bad="$(printf '%s\n' "$r_out" | grep -E '^[^#].*: FAIL: |^error: ' || true)"
+  if [ "$r_rc" -eq 0 ]; then P "delegation roster valid ($(printf '%s\n' "$r_out" | grep -c ': ok: ') row(s) ok; models.py roster --shape)"
+  elif [ "$r_rc" -eq 1 ] && [ -n "$r_bad" ]; then
+    while IFS= read -r line; do F "delegation roster: ${line#error: }"; done <<< "$r_bad"
+  else
+    N "delegation roster" "delegation roster not validated: models.py roster --shape exited $r_rc: $(printf '%s' "$r_out" | tail -n1)"
+  fi
 fi
 
 # 7. Update available.

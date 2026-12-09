@@ -62,6 +62,8 @@ else
 fi
 chk "wiring records the marketplace file" 'grep -qxF "created	.agents/plugins/marketplace.json	$(sha256sum < "$F/.agents/plugins/marketplace.json" | cut -d" " -f1)" "$F/.harness-wiring.txt"'
 chk "wiring records the gitignore block" 'grep -q "^gitignore-block	-	[0-9a-f]\{64\}$" "$F/.harness-wiring.txt"'
+chk ".gitignore ignores the local roster and model lists, not the committed roster" \
+  'git -C "$F" check-ignore -q .delegation/roster.local.toml && git -C "$F" check-ignore -q .delegation/models/x.json && ! git -C "$F" check-ignore -q .delegation/roster.toml'
 CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$F" bash "$PC/scripts/install-harness.sh" --fork-skills >/dev/null 2>&1; rc=$?
 chk "--fork-skills is gone (unknown option, exit 2)" '[ "$rc" -eq 2 ]'
 
@@ -355,6 +357,65 @@ chk "the Claude view matches skill-layout.txt ($LAYOUT)" 'has "PASS  Claude view
 chk "doctor wrote nothing in the fixture (.git included)" '[ "$(fullsnap "$DR")" = "$before" ]'
 no_writes "doctor made no transient write in the fixture (.git included)"
 if [ "$HAVE_YAML" -eq 1 ]; then chk "skill pointers checked and resolving" 'has "PASS  skill pointers in .agents/skills resolve"'; else printf '  SKIP  no PyYAML (skill pointers)\n'; fi
+
+hdr "doctor: the delegation roster (missing WARN with the fix, invalid FAIL)"
+doc "$DR"; rc=$?
+chk "no roster: WARN naming the fix, exit 0" '[ "$rc" -eq 0 ] && has "WARN  no committed delegation roster" && has "roster.example.toml"'
+# The doctor judges with its plugin's shipped models.py, which only a publish
+# refreshes. These cases run against a scratch plugin whose template carries the
+# current one: the workshop's copy when this plugin sits in a workshop, else the
+# template's own. The stale-template outcome has its own plugin below.
+WS="$(git -C "$SRC" rev-parse --show-superproject-working-tree 2>/dev/null)"
+CUR="$WS/.agents/skills/delegation/scripts/models.py"
+[ -n "$WS" ] && [ -f "$CUR" ] || CUR="$PC/template/agents/skills/delegation/scripts/models.py"
+PCR="$WORK/plugin-roster"; cp -r "$PC" "$PCR"
+cp "$CUR" "$PCR/template/agents/skills/delegation/scripts/models.py"
+docr(){ HOME="$DHOME" CLAUDE_PLUGIN_ROOT="${2:-$PCR}" CLAUDE_PROJECT_DIR="$1" bash "${2:-$PCR}/scripts/doctor.sh" >"$WORK/dlog" 2>&1; }
+ROW='[roles.implementer]\nvendor = "t3"\nmodel = "m"\n'
+RD="$DR/.delegation"
+# roster <committed> [<local>]: printf formats for the two files; empty writes none.
+roster(){ rm -rf -- "$RD"; mkdir -p "$RD"
+  if [ -n "$1" ]; then printf "$1" > "$RD/roster.toml"; fi
+  if [ -n "${2:-}" ]; then printf "$2" > "$RD/roster.local.toml"; fi; }
+chk "the current models.py supports roster --shape" 'grep -q -- "--shape" "$CUR"'
+roster "$ROW"; docr "$DR"; rc=$?
+chk "valid roster: PASS, exit 0" '[ "$rc" -eq 0 ] && has "PASS  delegation roster valid"'
+roster "${ROW}api_key = \"x\"\n"; docr "$DR"; rc=$?
+chk "credential in the roster: FAIL naming it, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  delegation roster: " && has "credential-like key"'
+roster "$ROW" "same_family_review = \"yes\"\n$ROW"; docr "$DR"; rc=$?
+chk "invalid local override: FAIL, exit 1" '[ "$rc" -eq 1 ] && has "same_family_review must be"'
+roster "" "$ROW"; docr "$DR"; rc=$?
+chk "local override alone: the missing-roster WARN, no PASS" '[ "$rc" -eq 0 ] && has "WARN  no committed delegation roster (.delegation/roster.local.toml alone is not one)" && ! has "PASS  delegation roster"'
+roster '[roles.implementer]\nvendor = "t3"\nmodel = false\n' "$ROW"; docr "$DR"; rc=$?
+chk "broken committed roster behind a valid local one: FAIL, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  delegation roster: implementer (in .delegation/roster.toml): FAIL: "'
+roster ""; mkdir "$RD/roster.toml"; docr "$DR"; rc=$?
+chk "roster.toml a directory: FAIL naming it, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  delegation roster: .delegation/roster.toml is not a regular file"'
+roster '[roles.x]\nvendor = "\377"\n'; docr "$DR"; rc=$?
+chk "non-UTF-8 roster: FAIL naming it, exit 1, no traceback" '[ "$rc" -eq 1 ] && has "is not valid UTF-8" && ! has "Traceback"'
+roster '[roles."bad:role"]\nvendor = "t3"\nmodel = "m"\n'; docr "$DR"; rc=$?
+chk "a role name holding a colon: FAIL, not INCOMPLETE, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  delegation roster: bad:role: FAIL: " && ! has "INCOMPLETE"'
+if [ "$(id -u)" -ne 0 ]; then
+  roster "$ROW"; chmod 000 "$RD"; docr "$DR"; rc=$?; chmod 755 "$RD"
+  chk "an unsearchable .delegation: FAIL naming it, not the missing WARN, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  delegation roster: .delegation cannot be inspected" && ! has "no committed delegation roster"'
+else printf '  SKIP  unsearchable .delegation (running as root)\n'; fi
+rm -rf -- "$RD"; mkdir -p "$WORK/roster-elsewhere"; ln -s "$WORK/roster-elsewhere" "$RD"; docr "$DR"; rc=$?
+chk ".delegation a link with no roster in it: FAIL naming the link, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  .delegation/roster.toml is reached through the link .delegation "'
+rm -f -- "$RD"
+# A plugin build from before `roster --shape`: INCOMPLETE, never PASS or FAIL.
+PCS="$WORK/plugin-stale"; cp -r "$PC" "$PCS"
+printf 'import sys\nsys.exit("models.py: error: unrecognized arguments: --shape")\n' > "$PCS/template/agents/skills/delegation/scripts/models.py"
+roster "$ROW"; docr "$DR" "$PCS"; rc=$?
+chk "stale template models.py: INCOMPLETE, exit 3" '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation roster not validated: models.py roster --shape exited 1"'
+# No python3 on PATH, roster present: the roster is among the skipped checks.
+NOPY="$WORK/nopy"; mkdir -p "$NOPY"
+IFS=: read -r -a pdirs <<< "$PATH"
+for d in "${pdirs[@]}"; do for f in "$d"/*; do
+  n="${f##*/}"; case "$n" in python*) continue ;; esac
+  if [ -x "$f" ] && [ ! -e "$NOPY/$n" ]; then ln -s "$f" "$NOPY/$n"; fi
+done; done
+( PATH="$NOPY"; docr "$DR" ); rc=$?
+chk "no python3, roster present: INCOMPLETE lists the roster, exit 3" '[ "$rc" -eq 3 ] && grep -q "^#### INCOMPLETE: .*delegation roster" "$WORK/dlog"'
+rm -rf -- "$RD"
 
 hdr "doctor: deleted, edited, conflicted and tombstoned files"
 rm "$DR/.codex/rules/default.rules"; doc "$DR"; rc=$?

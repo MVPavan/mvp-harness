@@ -452,6 +452,21 @@ for nm in playbooks principles; do
     && ok "fork grilling as $nm: refused, nothing written" || no "fork grilling as $nm not refused (rc=$rc)"
 done
 
+printf '\n== .gitignore block: the local roster is ignored; an older block is never rewritten ==\n'
+K12="$WORK/gitignore"; mkfix "$K12"; hs "$K12"
+git -C "$K12" check-ignore -q .delegation/roster.local.toml && ! git -C "$K12" check-ignore -q .delegation/roster.toml \
+  && ok "adopt ignores .delegation/roster.local.toml, not the committed roster" || no "adopt's .gitignore block mis-ignores the roster"
+K13="$WORK/gitignore-old"; mkfix "$K13"; hs "$K13"
+python3 - "$K13/.gitignore" <<'PY'
+import sys
+p = sys.argv[1]
+old = [l for l in open(p).read().split("\n") if not l.startswith(".delegation/")]
+open(p, "w").write("\n".join(old))
+PY
+cp "$K13/.gitignore" "$WORK/gi.old"; hs "$K13" --update; rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$K13/.gitignore" "$WORK/gi.old" \
+  && ok "update keeps an older .gitignore block byte for byte (no rewrite, no second block)" || no "update rewrote or duplicated an older .gitignore block (rc=$rc)"
+
 printf '\n== update --all over three repos, one broken ==\n'
 A1="$WORK/all1"; A2="$WORK/all2"; A3="$WORK/all3"
 for a in "$A1" "$A2" "$A3"; do mkfix "$a"; hs "$a"; done
