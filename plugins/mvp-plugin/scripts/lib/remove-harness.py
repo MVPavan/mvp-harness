@@ -2,6 +2,14 @@
 """Remove what the harness installed from a repo, keeping everything else.
 
     remove-harness.py <target-repo>
+    remove-harness.py --retained-hooks <target-repo> <new-manifest>
+
+The second form writes nothing: it prints, one per line, every stamped hook
+file a config the update keeps still calls (step 2's rule, below). A config
+the update keeps is every present .claude/settings.json and .agents/hooks.json
+(merged files, never retired), and .codex/hooks.json unless it still matches its
+stamp and is absent from <new-manifest> (then it is retired with the hooks). The installer
+uses it to leave a dropped hook file in place while a kept config calls it.
 
 Preflight, before anything is written, refuses: the workshop (the installer's
 own detector, hp_is_workshop in common.sh); a repo with no
@@ -9,24 +17,44 @@ own detector, hp_is_workshop in common.sh); a repo with no
 file, or a link at or above a stamped path; a wiring destination that is not
 repository-relative, holds `..` or sits below a linked folder (a view link may
 itself be the link: it is unlinked, never followed); an invalid `repo-owned`
-line (the installer's rules, hp_read_repo_owned in repo-owned.sh); and a
-settings file that is not a JSON object (the merge's own reader decides).
+line (the installer's rules, hp_read_repo_owned in repo-owned.sh); a settings
+file that is not a regular file (a FIFO is never read) or not a JSON object
+(the merge's own reader decides) or an .agents/hooks.json that fails the
+merge's validate_ag_doc; and an .agents/hooks.json wiring row that does not
+decode (ms.decode_ag_hook_ident / decode_ag_key / decode_ag_owner), has extra
+fields or repeats another row's kind and identity, or a settings-owner row for
+any other file.
 
 Then, in order:
-1. Settings: from .claude/settings.json and an edited .codex/hooks.json (one the
-   stamp no longer matches; a matching one is an ordinary file, step 3) it
+1. Settings: from .claude/settings.json, .agents/hooks.json and an edited
+   .codex/hooks.json (one the stamp no longer matches; a matching one is an
+   ordinary file, step 3) it
    removes only the hook entries and keys whose current fingerprint equals their
    settings-hook / settings-key row in .harness-wiring.txt (the merge's
    fingerprint: a hook as a one-hook group with its matcher, a key by its
    value). An entry whose fingerprint differs is kept and reported; the repo's
    own entries are never touched. A .claude/settings.json left as {} is deleted.
-2. Hooks still called: every stamped .claude/hooks/ or .codex/hooks/ file a
+   In .agents/hooks.json a grouped handler matches only inside a group of its
+   recorded matcher; a matcher group or event the removal empties goes too, but
+   an emptied named hook, and a file left as {}, only when a settings-owner row
+   says the installer created it. Its stamp row never counts: a file the repo
+   owned before adopt stays.
+2. Hooks still called: every stamped .claude/hooks/, .codex/hooks/ or
+   .agents/hooks/ file a
    remaining command of a retained config names by file name is kept, however
    the command reaches it: `.claude/hooks/<name>` keeps that file; another
    spelling (`cd .claude && bash hooks/<name>`, a bare name) keeps every
    managed file of that name, since it cannot be resolved statically. Every
    stamped hook file a kept one names is kept in turn (both
-   bead-mirror-session.sh launchers name bead-mirror.py); each is reported.
+   bead-mirror-session.sh launchers name bead-mirror.py), and one that names
+   ag-hook.py keeps every hook the adapter can run; each is reported.
+   An Antigravity command that runs ag-hook.py directly, once, with a known
+   operand (`ag-hook.py <name>`, .claude/hooks/<name>.sh stamped) and no shell
+   syntax that could hide another call (; & | ` $( <( >( newline) keeps
+   ag-hook.py and that hook, which the adapter runs; one that names ag-hook.py
+   any other way (`sh -c "... ag-hook.py ..."`, a variable, a wrapper, a second
+   mention) keeps ag-hook.py and every hook the adapter can run
+   (AG_ADAPTER_HOOKS). A hook file is never read through a link.
 3. Files: every stamped file whose bytes still match the stamp is deleted
    (folders it empties go too), except user-owned paths, tombstoned units,
    declared `repo-owned` units and what lies beneath them, and the kept hooks;
@@ -48,6 +76,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -58,7 +87,15 @@ _spec = importlib.util.spec_from_file_location("merge_settings", HERE / "merge-s
 ms = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ms)
 
-LABELS = (".claude/settings.json", ".codex/hooks.json")
+LABELS = (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json")
+AG = ".agents/hooks.json"
+SETTINGS_KINDS = ("settings-hook", "settings-key", "settings-owner")
+AG_ADAPTER = ".agents/hooks/ag-hook.py"
+# The Claude hooks .agents/hooks/ag-hook.py delegates to (its SESSION_START_HANDLERS
+# and PRE_TOOL_HANDLERS): `ag-hook.py <name>` runs .claude/hooks/<name>.sh.
+AG_ADAPTER_HOOKS = (".claude/hooks/bd-prime.sh", ".claude/hooks/bead-mirror-session.sh",
+                    ".claude/hooks/block-dangerous-commands.sh", ".claude/hooks/block-generated-edits.sh",
+                    ".claude/hooks/autopilot-branch-guard.sh")
 
 
 class Refuse(Exception):
@@ -80,7 +117,9 @@ def user_owned(drel: str) -> bool:
 
 
 def read_lines(p: Path) -> list[str]:
-    return p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []
+    """Lines split on "\n" only (ms.read_rows: never str.splitlines, which
+    also splits inside a command on U+2028 and the like)."""
+    return ms.read_rows(str(p)) if p.is_file() else []
 
 
 def shell(script: str, *args) -> subprocess.CompletedProcess:
@@ -127,23 +166,45 @@ def mentions(text: str, managed: set[str]) -> set[str]:
     return out
 
 
-def template_owners(managed: set[str]) -> dict[str, str]:
+def template_owners(managed: set[str], template_dir: Path | None = None) -> dict[str, str]:
     """Each command of the plugin's own template configs, character for
     character, mapped to the one managed hook file of its own side it names:
-    such a command is known to run that file. Empty when the template is not
-    beside this script (every retained command then keeps by file name)."""
+    such a command is known to run that file. A template config that is absent,
+    reached through a link, not a regular file or invalid is skipped (its
+    commands then keep by file name), and so are all of them when the template
+    folder is a link, lies below one inside the plugin, or is not a folder."""
     out = {}
-    tpl = HERE.parent.parent / "template"
-    for rel, side in (("claude/settings.json", ".claude/hooks/"), ("codex/hooks.json", ".codex/hooks/")):
+    plugin = HERE.parent.parent
+    tpl = template_dir or plugin / "template"
+    below = plugin in tpl.parents and linked_ancestor(plugin, str(tpl.relative_to(plugin)))
+    if below or tpl.is_symlink() or not tpl.is_dir():
+        return out
+    for rel, side in (("claude/settings.json", ".claude/hooks/"), ("codex/hooks.json", ".codex/hooks/"),
+                      ("agents/hooks.json", ".agents/hooks/")):
+        if not readable_file(tpl, rel):
+            continue  # never opened: a FIFO would hang, a link would leave the template
         try:
-            doc = json.loads((tpl / rel).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            doc = ms.load(tpl / rel)
+        except Exception:
             continue
-        for c in commands(doc):
+        if ms.validate_ag_doc(doc) if "." + rel == AG else not hooks_doc_ok(doc):
+            continue
+        for c in commands(doc, "." + rel):
             own = {m for m in mentions(c, managed) if m.startswith(side)}
             if len(own) == 1:
                 out[c] = own.pop()
     return out
+
+
+def hooks_doc_ok(doc) -> bool:
+    """<doc> has the shape of a Claude or Codex hooks document: "hooks" maps each
+    event to a list of groups, each holding a "hooks" list of objects."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
+        return False
+    return all(isinstance(groups, list)
+               and all(isinstance(g, dict) and isinstance(g.get("hooks"), list)
+                       and all(isinstance(h, dict) for h in g["hooks"]) for g in groups)
+               for groups in doc.get("hooks", {}).values())
 
 
 def linked_ancestor(t: Path, drel: str, leaf: bool = True) -> str | None:
@@ -158,13 +219,141 @@ def linked_ancestor(t: Path, drel: str, leaf: bool = True) -> str | None:
     return None
 
 
+AG_HIDES = re.compile(r"[;&|`\n]|\$\(|<\(|>\(")
+
+
+def ag_single_hook(c: str, label: str, managed: set[str]) -> str | None:
+    """The one Claude hook <c> runs through the adapter, when that is certain:
+    no shell syntax that can hide another command (; & | ` $( <( >( or a
+    newline), ag-hook.py named exactly once (raw and with quotes dropped), and
+    that one name a direct call (not inside sh -c) with an operand <name>
+    whose .claude/hooks/<name>.sh is managed. None otherwise."""
+    if AG_HIDES.search(c):
+        return None
+    if c.count("ag-hook.py") != 1 or re.sub(r"[\"'\\]", "", c).count("ag-hook.py") != 1:
+        return None
+    calls = [sub for s, sub in ms.script_calls(c, ".agents" if label == AG else None, unwrap_shell=False)
+             if s == AG_ADAPTER]
+    if len(calls) != 1 or not calls[0]:
+        return None
+    hook = f".claude/hooks/{calls[0]}.sh"
+    return hook if hook in managed else None
+
+
+def readable_file(t: Path, rel: str) -> bool:
+    """<rel> is a regular file below <t> reached through no link (lstat: a
+    FIFO, socket, device or folder is not)."""
+    if linked_ancestor(t, rel):
+        return False
+    try:
+        return stat.S_ISREG(os.lstat(t / rel).st_mode)
+    except OSError:
+        return False
+
+
+def retained_hook_files(target: Path, retained_cmds: list[tuple[str, str]], managed: set[str],
+                        template_dir: Path | None = None, unresolved: bool = False) -> set[str]:
+    """Managed hook files a retained command still calls, and what those name
+    in turn. <retained_cmds> is (config label, command) pairs. <unresolved>: a
+    retained config could not be inspected (linked, not a regular file,
+    unreadable or invalid), so every managed hook file is kept."""
+    owners = template_owners(managed, template_dir)
+    todo: list[str] = sorted(managed) if unresolved else []
+    for label, c in retained_cmds:
+        named = mentions(c, managed)
+        todo += [owners[c]] if c in owners else sorted(named)
+        if owners.get(c) != AG_ADAPTER and AG_ADAPTER not in named:
+            continue
+        hook = ag_single_hook(c, label, managed)
+        if hook:
+            todo += [AG_ADAPTER, hook]
+        else:  # reached some other way, or more than once: keep everything the adapter can run
+            todo += [AG_ADAPTER] + [h for h in AG_ADAPTER_HOOKS if h in managed]
+    keep: set[str] = set()
+    while todo:
+        m = todo.pop()
+        if m in keep or m not in managed:
+            continue
+        keep.add(m)
+        if not readable_file(target, m):
+            continue  # never read through a link, nor a FIFO or folder
+        try:
+            text = (target / m).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        named = mentions(text, managed)
+        todo += named
+        if AG_ADAPTER in named and m != AG_ADAPTER:
+            # A wrapper's call is not resolved to one operand: keep all it can run,
+            # whether or not a direct command already kept the adapter.
+            todo += [h for h in AG_ADAPTER_HOOKS if h in managed]
+    return keep
+
+
 def unsafe_rel(rel: str) -> bool:
     return not rel or rel.startswith("/") or any(x in ("", ".", "..") for x in rel.split("/"))
+
+
+def _drop(lst: list, item) -> None:
+    """Remove <item> itself (not an equal one) from <lst>."""
+    del lst[next(i for i, x in enumerate(lst) if x is item)]
+
+
+def strip_ag(doc: dict, label: str, rows: list[tuple[str, str, str]]):
+    """strip_settings for Antigravity's named hook objects: identities are
+    ms.encode_ag_hook_ident and ms.encode_ag_key; handlers are matched one to
+    one (ms.ag_match_rows), a grouped one only in a group of its matcher. A named
+    hook it empties goes only when a settings-owner row records it as created."""
+    removed, changed = [], []
+    hook_rows = []
+    own_groups = {ms.decode_ag_owner(ident[len(label) + 1:]) for kind, ident, _ in rows if kind == "settings-owner"}
+    for kind, ident, want in rows:
+        rest = ident[len(label) + 1:]
+        if kind == "settings-owner":
+            continue
+        if kind == "settings-key":
+            name, ev = ms.decode_ag_key(rest)
+            obj = doc.get(name)
+            if not isinstance(obj, dict) or ev not in obj:
+                continue
+            if ms.fp(obj[ev]) == want:
+                del obj[ev]
+                removed.append(ident)
+                if not obj and name in own_groups:
+                    del doc[name]
+            else:
+                changed.append(ident)
+        else:
+            hook_rows.append((ident, rest, want))
+    results = ms.ag_match_rows(doc, [(rest, want) for _, rest, want in hook_rows])
+    for (ident, rest, _), (state, group, h) in zip(hook_rows, results):
+        if state == "edited":
+            changed.append(ident)
+            continue
+        if state != "ok":
+            continue
+        name, ev, matcher, _cmd, _occ = ms.decode_ag_hook_ident(rest)
+        obj = doc[name]
+        entries = obj[ev]
+        if group is None:
+            _drop(entries, h)
+        else:
+            _drop(group["hooks"], h)
+            if not group["hooks"]:
+                _drop(entries, group)
+        removed.append(ident)
+        if not entries:
+            del obj[ev]
+            if not obj and name in own_groups:
+                del doc[name]
+    return removed, changed
 
 
 def strip_settings(doc: dict, label: str, rows: list[tuple[str, str, str]]):
     """Remove recorded entries whose fingerprint still matches. Returns
     (removed, kept_changed) lists of row identities."""
+    if label == AG:
+        return strip_ag(doc, label, rows)
     removed, changed = [], []
     hooks = doc.get("hooks") if isinstance(doc.get("hooks"), dict) else None
     for kind, ident, want in rows:
@@ -219,13 +408,23 @@ def strip_settings(doc: dict, label: str, rows: list[tuple[str, str, str]]):
     return removed, changed
 
 
-def commands(doc) -> list[str]:
+def commands(doc, label: str | None = None) -> list[str]:
     out = []
+    if label == AG:
+        for obj in doc.values() if isinstance(doc, dict) else []:
+            for ev, entries in obj.items() if isinstance(obj, dict) else []:
+                if ev not in ms.AG_FLAT_EVENTS | ms.AG_GROUPED_EVENTS or not isinstance(entries, list):
+                    continue
+                for e in entries:
+                    hs = (e["hooks"] if isinstance(e, dict) and isinstance(e.get("hooks"), list) else []) \
+                        if ev in ms.AG_GROUPED_EVENTS else [e]
+                    out += [h["command"] for h in hs if isinstance(h, dict) and isinstance(h.get("command"), str)]
+        return out
     hooks = doc.get("hooks") if isinstance(doc, dict) else None
     if isinstance(hooks, dict):
         for groups in hooks.values():
             for g in groups if isinstance(groups, list) else []:
-                for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
+                for h in g["hooks"] if isinstance(g, dict) and isinstance(g.get("hooks"), list) else []:
                     if isinstance(h, dict) and isinstance(h.get("command"), str):
                         out.append(h["command"])
     return out
@@ -261,6 +460,30 @@ def main(target: str) -> int:
             if t and not t.startswith("#") and not t.startswith("/") and ".." not in t:
                 tombs.append(t)
         wiring = [line.split("\t") for line in read_lines(WIRING)]
+        # Every .agents/hooks.json row must decode (ms.decode_ag_hook_ident /
+        # decode_ag_key) and be the only one of its identity (the installer
+        # replaces a row, never repeats it): else refused, never dropped.
+        seen_ag_rows: set[tuple[str, str]] = set()
+        for r in wiring:
+            if r[0] not in SETTINGS_KINDS or (r[0] != "settings-owner" and (len(r) < 2 or r[1].split(" ", 1)[0] != AG)):
+                continue
+            try:
+                if len(r) != 3 or not re.fullmatch(r"[0-9a-f]{64}", r[2]):
+                    raise ValueError("want <kind><TAB><identity><TAB><sha256>")
+                rest = r[1][len(AG) + 1:]
+                if r[0] == "settings-owner":
+                    if not r[1].startswith(AG + " "):
+                        raise ValueError(f"only {AG} has settings-owner rows")
+                    ms.validate_ag_owner(rest, r[2])
+                elif r[0] == "settings-key":
+                    ms.decode_ag_key(rest)
+                else:
+                    ms.decode_ag_hook_ident(rest)
+            except ValueError as e:
+                raise Refuse(f"wiring row {r[0]} {r[1:2]} is malformed ({e}); repair .harness-wiring.txt")
+            if (r[0], r[1]) in seen_ag_rows:
+                raise Refuse(f"duplicate wiring row {r[0]} {r[1]!r}; repair .harness-wiring.txt")
+            seen_ag_rows.add((r[0], r[1]))
         wiring = [r for r in wiring if len(r) >= 3]
         # Every destination a wiring row lets --remove touch stays in the repo:
         # repository-relative, no `..`, no linked folder on the way; a view link
@@ -283,14 +506,20 @@ def main(target: str) -> int:
                 continue
             if p.is_symlink():
                 raise Refuse(f"{label} is a link; --remove writes no file through a link")
-            if label == ".codex/hooks.json" and stamp.get("codex/hooks.json") == sha(p):
+            if not stat.S_ISREG(os.lstat(p).st_mode):
+                raise Refuse(f"{label} is not a regular file; --remove reads and writes only regular files")
+            if label == ".codex/hooks.json" and stamp.get(label[1:]) == sha(p):
                 continue  # untouched copy: an ordinary stamped file (step 3)
             try:
                 doc = ms.load(p)
             except Exception:
                 doc = None
             if not isinstance(doc, dict):
-                raise Refuse(f"{label} is not a JSON object (or has duplicate members or NaN/Infinity); fix it, then re-run")
+                raise Refuse(f"{label} is not a JSON object (or has duplicate members, NaN/Infinity or an "
+                             "overflowing number); fix it, then re-run")
+            errs = ms.validate_ag_doc(doc) if label == AG else []
+            if errs:
+                raise Refuse(f"{label} is not a valid Antigravity hooks file ({'; '.join(errs[:3])}); fix it, then re-run")
             docs[label] = doc
     except Refuse as e:
         print(f"harness FAIL: --remove refused; nothing was changed: {e}", file=sys.stderr)
@@ -302,13 +531,15 @@ def main(target: str) -> int:
     retained_cmds = []
     for label, doc in docs.items():
         before = json.dumps(doc, sort_keys=True)
-        rows = [(r[0], r[1], r[2]) for r in wiring if r[0] in ("settings-hook", "settings-key") and r[1].startswith(label + " ")]
+        rows = [(r[0], r[1], r[2]) for r in wiring if r[0] in SETTINGS_KINDS and r[1].startswith(label + " ")]
         removed, changed = strip_settings(doc, label, rows)
         for ident in changed:
-            print(f"  KEPT {ident[len(label) + 1:]} in {label} (edited since the installer added it)")
+            what = ident[len(label) + 1:]
+            print(f"  KEPT {ms.describe_ag_ident(what) if label == AG else what} in {label} (edited since the installer added it)")
             kept += 1
         p = T / label
-        if label == ".claude/settings.json" and doc == {}:
+        own_file = any(r[0] == "settings-owner" and r[1] == f"{AG} file" for r in rows)
+        if (label == ".claude/settings.json" or (label == AG and removed and own_file)) and doc == {}:
             p.unlink()
             print(f"  OK   {label} removed (nothing of the repo's own was left in it)")
             continue
@@ -316,24 +547,14 @@ def main(target: str) -> int:
             ms.write_atomic(str(p), doc)
         if removed:
             print(f"  OK   {label}: {len(removed)} harness entr{'y' if len(removed) == 1 else 'ies'} removed, the rest kept")
-        if label == ".codex/hooks.json":
-            print(f"  KEPT {label} (edited by the repo; its own entries stay)")
+        if label in (".codex/hooks.json", AG):
+            print(f"  KEPT {label} " + ("(the repo's own entries stay)" if label == AG
+                                        else "(edited by the repo; its own entries stay)"))
             kept += 1
-        retained_cmds += commands(doc)
+        retained_cmds += [(label, c) for c in commands(doc, label)]
 
     # Hooks a retained config still calls, and what those name in turn.
-    managed = {dotted(r) for r in stamp if r.startswith(("claude/hooks/", "codex/hooks/"))}
-    keep = set()
-    owners = template_owners(managed)
-    todo = [m for c in retained_cmds for m in ({owners[c]} if c in owners else mentions(c, managed))]
-    while todo:
-        m = todo.pop()
-        if m in keep:
-            continue
-        keep.add(m)
-        f = T / m
-        if f.is_file():
-            todo += mentions(f.read_text(encoding="utf-8", errors="replace"), managed)
+    keep = retained_hook_files(T, retained_cmds, managed_hooks(stamp))
     for m in sorted(keep):
         if (T / m).is_file():
             print(f"  KEPT {m} (a remaining hook entry calls it)")
@@ -441,6 +662,61 @@ def main(target: str) -> int:
     return 0
 
 
+def managed_hooks(stamp) -> set[str]:
+    return {dotted(r) for r in stamp if r.startswith(("claude/hooks/", "codex/hooks/", "agents/hooks/"))}
+
+
+def read_stamp(p: Path) -> dict[str, str]:
+    out = {}
+    for line in read_lines(p):
+        if line and not line.startswith("#") and "\t" in line:
+            rel, digest = line.split("\t", 1)
+            if not unsafe_rel(rel):
+                out[rel] = digest
+    return out
+
+
+def retained_hooks_main(target: str, new_manifest: str) -> int:
+    """--retained-hooks: the stamped hook files a config the update keeps still
+    calls, one per line. Writes nothing and reads through no link. A config
+    that cannot be inspected (linked, not a regular file, unreadable, invalid)
+    keeps every stamped hook file."""
+    T = Path(target)
+    stamp = read_stamp(T / ".harness-manifest.txt")
+    new = read_stamp(Path(new_manifest))
+    managed = managed_hooks(stamp)
+    cmds: list[tuple[str, str]] = []
+    unresolved = False
+    for label in LABELS:
+        p = T / label
+        if linked_ancestor(T, label):
+            unresolved = True
+            continue
+        if not os.path.lexists(p):
+            continue
+        try:
+            regular = stat.S_ISREG(os.lstat(p).st_mode)
+        except OSError:
+            regular = False
+        if not regular:
+            unresolved = True
+            continue
+        rel = label[1:]
+        try:
+            if label == ".codex/hooks.json" and rel in stamp and rel not in new and sha(p) == stamp[rel]:
+                continue  # retired together with the hooks
+            doc = ms.load(p)
+        except Exception:
+            doc = None
+        if not isinstance(doc, dict) or (label == AG and ms.validate_ag_doc(doc)):
+            unresolved = True
+            continue
+        cmds += [(label, c) for c in commands(doc, label)]
+    for m in sorted(retained_hook_files(T, cmds, managed, unresolved=unresolved)):
+        print(m)
+    return 0
+
+
 def write_text_atomic(path: Path, text: str) -> None:
     import stat
     import tempfile
@@ -460,6 +736,8 @@ def write_text_atomic(path: Path, text: str) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--retained-hooks":
+        raise SystemExit(retained_hooks_main(sys.argv[2], sys.argv[3]))
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         raise SystemExit(2)

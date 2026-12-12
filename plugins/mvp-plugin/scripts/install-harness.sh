@@ -23,7 +23,10 @@
 # or stamped skill path (.agents/skills/<n> or inside it; only the exact Claude
 # view links are allowed); a skill name, compared case-insensitively, found in
 # both a real .claude/skills and .agents/skills, or in either and the incoming
-# payload (move or rename one copy first). Otherwise each legacy .claude/skills/<n> moves into .agents/skills and
+# payload (move or rename one copy first); a link at or above an incoming or
+# stamped Antigravity hook path (.agents/hooks.json, .agents/hooks/<f>) or its
+# .template-new, or one of them that is not a regular file (or an ancestor that
+# is not a directory). Otherwise each legacy .claude/skills/<n> moves into .agents/skills and
 # is listed `repo-owned` in .repo-context/harness-settings.txt.
 #
 # Repo files the installer never overwrites: .repo-context/* (with
@@ -31,8 +34,12 @@
 # Units listed in .harness-retired.txt (paths relative to .agents/skills, one per
 # line) are never laid again and never retired. Every link, the marketplace file
 # and the .gitignore block the installer creates, and every hook entry and key it
-# merges into .claude/settings.json or .codex/hooks.json, is recorded in
-# .harness-wiring.txt.
+# merges into .claude/settings.json, .codex/hooks.json or .agents/hooks.json
+# (Antigravity), is recorded in
+# .harness-wiring.txt, as is an .agents/hooks.json, or a named hook in it, that the
+# merge creates (settings-owner: --remove deletes only those). The merges are
+# computed before the first payload file is written (section 3b), so one that
+# fails leaves no unstamped skill behind for a re-run to refuse.
 #
 # Idempotent and non-destructive: identical files are skipped, nothing is
 # `git add`ed (bd init itself commits .beads/ + .gitignore on a first adopt — see
@@ -118,12 +125,18 @@ TARGET="$(hp_target)"
 STAMP="$TARGET/.harness-manifest.txt"     # this repo's record of the last-installed payload hashes
 NEW_MANIFEST="$TPL/harness-manifest.txt"  # the payload we are installing now
 WIRING="$TARGET/.harness-wiring.txt"      # what the installer created outside the stamp
+PENDING="$TARGET/.harness-pending.txt"    # interrupted update state until the stamp advances
+PENDING_MAGIC="# mvp-plugin pending state (removed once .harness-manifest.txt advances)"
 RETIRED="$TARGET/.harness-retired.txt"    # units this repo withdrew (user-owned)
 SETTINGS="$TARGET/$SETTINGS_REL"
 SKILLS_REL=".agents/skills"
 
 [ -d "$TPL/agents/skills" ] || hp_die "template payload missing at $TPL/agents/skills — run scripts/publish-plugin.sh"
+[ -f "$NEW_MANIFEST" ] && [ ! -L "$NEW_MANIFEST" ] || hp_die "template manifest missing at $NEW_MANIFEST — run scripts/publish-plugin.sh"
 [ -d "$TARGET" ]             || hp_die "target repo not found: $TARGET"
+valid_sha64() { [ "${#1}" -eq 64 ] && printf '%s\n' "$1" | LC_ALL=C grep -qE '^[0-9a-f]{64}$'; }
+NEW_MANIFEST_HASH="$(hp_hash "$NEW_MANIFEST")" && valid_sha64 "$NEW_MANIFEST_HASH" \
+  || hp_die "cannot hash template manifest: $NEW_MANIFEST"
 LAYOUT_FILE="$SCRIPT_DIR/skill-layout.txt"
 [ -f "$LAYOUT_FILE" ] || hp_die "missing $LAYOUT_FILE (the Claude view layout)"
 LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$LAYOUT_FILE" | head -n1 | tr -d '[:space:]')"
@@ -202,13 +215,113 @@ done
 if [ -L "$TARGET/.agents" ] || [ -L "$AS" ] || { [ -e "$AS" ] && [ ! -d "$AS" ]; }; then
   problems+=(".agents/skills must be a real directory (found a link or a file)")
 fi
+# Validate any pre-existing .harness-pending.txt before scanning skills or
+# writing anything: unrecognized content belongs to the repo and is never
+# overwritten or deleted.
+PENDING_CODEX_ROW=""
+PENDING_SKILL_ROWS=""
+PENDING_SKILLS=""
+parse_pending() {
+  python3 -B - "$1" "$2" <<'PY'
+import re, sys
+path, magic = sys.argv[1:3]
+sha = re.compile(r"^[0-9a-f]{64}$")
+try:
+    raw = open(path, "rb").read()
+except OSError as e:
+    print(f"unreadable: {e}", file=sys.stderr); sys.exit(1)
+if b"\x00" in raw or b"\r" in raw:
+    sys.exit(1)
+try:
+    text = raw.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(1)
+lines = text.splitlines()
+if not lines or lines[0] != magic:
+    sys.exit(1)
+codex_seen = False
+skills_seen = set()
+out = []
+for line in lines[1:]:
+    parts = line.split("\t")
+    if parts[0] == "codex/hooks.json":
+        if codex_seen or len(parts) != 5 or parts[1] not in ("skip", "conflict"):
+            sys.exit(1)
+        if not (parts[2] == "-" or sha.match(parts[2])) or not sha.match(parts[3]) or not sha.match(parts[4]):
+            sys.exit(1)
+        codex_seen = True
+        out.append("C\t" + line)
+    elif parts[0] == "skill":
+        if len(parts) != 3 or not parts[1] or parts[1] in (".", "..") or "/" in parts[1] or not sha.match(parts[2]):
+            sys.exit(1)
+        if parts[1] in skills_seen:
+            sys.exit(1)
+        skills_seen.add(parts[1])
+        out.append("S\t" + line)
+    else:
+        sys.exit(1)
+for row in out:
+    print(row)
+PY
+}
+if [ -L "$PENDING" ] || { [ -e "$PENDING" ] && [ ! -f "$PENDING" ]; }; then
+  problems+=(".harness-pending.txt must be a regular file (found a link or non-regular file)")
+elif [ -f "$PENDING" ]; then
+  if pending_out="$(parse_pending "$PENDING" "$PENDING_MAGIC")"; then
+    while IFS= read -r pline; do
+      case "$pline" in
+        C$'\t'*) PENDING_CODEX_ROW="${pline#C$'\t'}" ;;
+        S$'\t'*)
+          srow="${pline#S$'\t'}"
+          PENDING_SKILL_ROWS+="$srow"$'\n'
+          sname="${srow#skill$'\t'}"; sname="${sname%%$'\t'*}"
+          PENDING_SKILLS+="$sname"$'\n' ;;
+      esac
+    done <<< "$pending_out"
+  else
+    problems+=(".harness-pending.txt holds unrecognised content; move or remove it before running the installer")
+  fi
+fi
+# pending_skill_clean <name>: true iff <name> was recorded in a valid
+# .harness-pending.txt and every file/directory currently under .agents/skills/<name>
+# matches the incoming template byte-for-byte with no symlinks or extra entries.
+pending_skill_clean() {
+  local n="$1"
+  [ -n "$PENDING_SKILLS" ] || return 1
+  printf '%s' "$PENDING_SKILLS" | grep -qxF -- "$n" || return 1
+  [ -d "$AS/$n" ] && [ ! -L "$AS/$n" ] || return 1
+  [ -d "$TPL/agents/skills/$n" ] && [ ! -L "$TPL/agents/skills/$n" ] || return 1
+  python3 -B - "$AS/$n" "$TPL/agents/skills/$n" <<'PY'
+import hashlib, os, sys
+dst, src = sys.argv[1:3]
+def digest(p):
+    with open(p, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+for root, dirs, files in os.walk(dst, followlinks=False):
+    rel_dir = os.path.relpath(root, dst)
+    for d in dirs:
+        p = os.path.join(root, d)
+        rel = d if rel_dir == "." else os.path.join(rel_dir, d)
+        sp = os.path.join(src, rel)
+        if os.path.islink(p) or os.path.islink(sp) or not os.path.isdir(sp):
+            sys.exit(1)
+    for f in files:
+        p = os.path.join(root, f)
+        rel = f if rel_dir == "." else os.path.join(rel_dir, f)
+        sp = os.path.join(src, rel)
+        if os.path.islink(p) or not os.path.isfile(p) or os.path.islink(sp) or not os.path.isfile(sp):
+            sys.exit(1)
+        if digest(p) != digest(sp):
+            sys.exit(1)
+PY
+}
 AGENTS_ALL=()   # every pre-existing .agents/skills entry
 AGENTS_OWN=()   # those that are not the installer's
 if [ -d "$AS" ] && [ ! -L "$AS" ]; then
   for e in "$AS"/* "$AS"/.[!.]*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     n="${e##*/}"; AGENTS_ALL+=("$n")
-    stamped_skill "$n" || AGENTS_OWN+=("$n")
+    stamped_skill "$n" || pending_skill_clean "$n" || AGENTS_OWN+=("$n")
   done
   # Update writes into incoming skills and retires files of stamped ones: a link
   # there, or anywhere inside, would redirect those writes and deletions.
@@ -250,6 +363,59 @@ for n in ${AGENTS_OWN[@]+"${AGENTS_OWN[@]}"}; do
     problems+=(".agents/skills/$n (not installed by the harness) clashes with $p in the incoming payload")
   fi
 done
+# Antigravity hook destinations: every incoming and stamped .agents/hooks.json /
+# .agents/hooks/<f>, and the .template-new beside it, is written or deleted
+# below; a link at or above one would carry that write out of the repo, and a
+# wrong file type would make it fail half-way.
+seen_dest=$'\n'
+dest_problem() {  # dest_problem <msg>: record <msg> once
+  case "$seen_dest" in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  seen_dest+="$1"$'\n'; problems+=("$1")
+}
+unsafe_rel() {  # unsafe_rel <rel>: absolute, empty, or with an empty, "." or ".." segment
+  case "/$1/" in */../*|*/./*|*//*) return 0 ;; esac
+  return 1
+}
+check_dest() {  # check_dest <dotted-rel>: links and file types on the way to it
+  local rel="$1" acc="" part rest="$1"
+  while [ -n "$rest" ]; do
+    case "$rest" in */*) part="${rest%%/*}"; rest="${rest#*/}" ;; *) part="$rest"; rest="" ;; esac
+    acc="${acc:+$acc/}$part"
+    if [ -L "$TARGET/$acc" ]; then
+      dest_problem "$acc is a link (on the way to $rel); the installer writes no file through a link"; return
+    fi
+    if [ -n "$rest" ]; then
+      if [ -e "$TARGET/$acc" ] && [ ! -d "$TARGET/$acc" ]; then
+        dest_problem "$acc is not a directory (on the way to $rel)"; return
+      fi
+    elif [ -e "$TARGET/$acc" ] && [ ! -f "$TARGET/$acc" ]; then
+      dest_problem "$acc is not a regular file"
+    fi
+  done
+}
+AG_RELS=()
+[ -f "$TPL/agents/hooks.json" ] && AG_RELS+=("agents/hooks.json")
+if [ -d "$TPL/agents/hooks" ]; then
+  while IFS= read -r -d '' f; do AG_RELS+=("${f#"$TPL"/}"); done < <(find "$TPL/agents/hooks" -type f -print0)
+fi
+if [ -f "$STAMP" ]; then
+  while IFS= read -r f; do AG_RELS+=("$f"); done < <(awk -F'\t' '$1=="agents/hooks.json" || index($1, "agents/hooks/")==1 {print $1}' "$STAMP")
+fi
+for f in ${AG_RELS[@]+"${AG_RELS[@]}"}; do
+  # By segment, never by substring: agents/hooks/test..py is a legal name.
+  if unsafe_rel "$f"; then dest_problem "manifest or template path $f is not a clean relative path"; continue; fi
+  check_dest ".$f"; check_dest ".$f.template-new"
+done
+check_dest ".harness-pending.txt"
+check_dest ".harness-manifest.txt"
+# The template's .agents/hooks.json is merged and recorded entry by entry: an
+# invalid one (an overflowing number, a lone surrogate, a malformed hook) is
+# refused here, before anything is copied, merged or stamped.
+if [ -f "$TPL/agents/hooks.json" ]; then
+  if ! ag_err="$(python3 -B "$SCRIPT_DIR/lib/merge-settings.py" --validate "$TPL/agents/hooks.json" 2>&1)"; then
+    problems+=("the plugin template's agents/hooks.json is not a valid Antigravity hooks file (${ag_err:-unreadable}); reinstall or rebuild the plugin")
+  fi
+fi
 if [ "${#problems[@]}" -gt 0 ]; then
   {
     printf 'harness FAIL: preflight refused (skill name clash or linked path); nothing was changed.\n'
@@ -304,6 +470,15 @@ wiring_set() {
 # wiring_has_settings <label>: the record has a settings-hook or settings-key row for it.
 wiring_has_settings() {
   [ -f "$WIRING" ] && awk -F'\t' -v l="$1 " '($1=="settings-hook" || $1=="settings-key") && index($2, l)==1 {f=1; exit} END {exit !f}' "$WIRING"
+}
+# wiring_drop_settings <label>: drop every settings-hook / settings-key row for it.
+wiring_drop_settings() {
+  [ -f "$WIRING" ] || return 0
+  local tmp; tmp="$(mktemp "$WIRING.XXXXXX")" || return 1
+  if awk -F'\t' -v l="$1 " '!(($1=="settings-hook" || $1=="settings-key") && index($2, l)==1)' "$WIRING" > "$tmp"; then
+    publish_tmp "$tmp" "$WIRING"; return
+  fi
+  rm -f "$tmp"; return 1
 }
 wiring_drop() {
   [ -f "$WIRING" ] || return 0
@@ -449,21 +624,116 @@ if [ "${#LEGACY[@]}" -gt 0 ]; then
   done
 fi
 
-# --- 4. Copy the payload (skills, both harness trees, root instruction files). --
-# Three-way merge on re-run (/mvp-plugin:update) so a repo's local edits are never
-# silently overwritten: base = last-installed (stamp), local = what's in the repo
-# now, new = the current template. A tombstoned unit is never laid.
+# --- 3b. Stage the settings merges before any payload file is written. ---------
+# lib/merge-settings.py adds each template hook an event lacks (matched by its
+# command, or by the hook script it runs) and each absent template key, keeping the
+# repo's own entries, and prints a wiring row per addition. An entry already
+# recorded in .harness-wiring.txt but absent from the file was removed by the
+# repo: it is kept removed and its row stays. Nothing is published here: a merge
+# that fails stops the installer with no payload laid; section 3d publishes.
+MERGE_STAGE="$(mktemp -d)" || hp_die "cannot create a temporary directory"
+trap 'rm -rf -- "$MERGE_STAGE"' EXIT
+MERGE_RELS=()
+stage_merge() {  # stage_merge <repo-rel> <template-file>: <idx>.json (if anything is added) and <idx>.out
+  local i="${#MERGE_RELS[@]}"
+  python3 -B "$SCRIPT_DIR/lib/merge-settings.py" --stage "$MERGE_STAGE/$i.json" "$TARGET/$1" "$2" "$1" "$WIRING" > "$MERGE_STAGE/$i.out" \
+    || hp_die "$1: merging the harness entries failed (see above); no harness file was laid and the stamp is not written: fix the cause and re-run"
+  MERGE_RELS+=("$1")
+}
+# .claude/settings.json is outside the stamp (claude plugin install creates it
+# before adopt runs), so it is always merged and a file the installer creates is
+# recorded entry by entry. Antigravity's .agents/hooks.json is handled the same
+# way, and both are staged and published before .codex/hooks.json so a failure
+# publishing either one leaves .codex/hooks.json untouched for retry.
+stage_merge .claude/settings.json "$TPL/claude/settings.json"
+# A template without .agents/hooks.json (an older build) merges nothing. The
+# template's file passed validation in the preflight.
+if [ -f "$TPL/agents/hooks.json" ]; then stage_merge .agents/hooks.json "$TPL/agents/hooks.json"; fi
+# .codex/hooks.json is three-way merged in section 4; it is merged by entry only
+# when that keeps the repo's file (neither the template's bytes nor the stamp's)
+# and the template changed since the stamp (or there is no stamp entry), so a hook
+# the repo removed is not added back for nothing new, or when it is absent and the
+# record has settings rows for it (section 4 then skips its verbatim copy).
+# All three settings merges publish in section 3d before section 4 copies skills
+# (so a publish failure never leaves unstamped new skills behind); .harness-pending.txt
+# persists the Codex copy decision across a failure between section 3d and section 8.
+CH="$TARGET/.codex/hooks.json"
+CODEX_COPY_ACTION=normal
+CODEX_BASE="-"
+CODEX_NEW="-"
+if [ -f "$TPL/codex/hooks.json" ] && [ ! -L "$CH" ]; then
+  ch_new="$(hp_hash "$TPL/codex/hooks.json")" && valid_sha64 "$ch_new" || hp_die ".codex/hooks.json: cannot hash template"
+  ch_base="$(hp_base_hash codex/hooks.json)"
+  CODEX_BASE="${ch_base:--}"; CODEX_NEW="$ch_new"
+  pending_act=""
+  if [ -n "$PENDING_CODEX_ROW" ] && [ -f "$CH" ]; then
+    p_rel=""; p_act=""; p_base=""; p_new=""; p_hash=""
+    IFS=$'\t' read -r p_rel p_act p_base p_new p_hash <<< "$PENDING_CODEX_ROW"
+    ch_local="$(hp_hash "$CH")" && valid_sha64 "$ch_local" || hp_die ".codex/hooks.json: cannot hash local file"
+    if [ "$p_rel" = codex/hooks.json ] && [ "$p_base" = "$CODEX_BASE" ] && [ "$p_hash" = "$ch_local" ] \
+       && [ "$ch_local" != "$ch_new" ] && { [ -z "$ch_base" ] || [ "$ch_new" != "$ch_base" ]; }; then
+      case "$p_act" in skip|conflict) pending_act="$p_act" ;; esac
+    fi
+  fi
+  if [ -n "$pending_act" ]; then
+    stage_merge .codex/hooks.json "$TPL/codex/hooks.json"
+    CODEX_COPY_ACTION="$pending_act"
+  elif [ ! -e "$CH" ]; then
+    if wiring_has_settings .codex/hooks.json; then
+      stage_merge .codex/hooks.json "$TPL/codex/hooks.json"
+      CODEX_COPY_ACTION=skip
+    fi
+  elif [ -f "$CH" ]; then
+    ch_local="$(hp_hash "$CH")" && valid_sha64 "$ch_local" || hp_die ".codex/hooks.json: cannot hash local file"
+    if [ "$ch_local" != "$ch_new" ] && { [ -z "$ch_base" ] || { [ "$ch_new" != "$ch_base" ] && [ "$ch_local" != "$ch_base" ]; }; }; then
+      stage_merge .codex/hooks.json "$TPL/codex/hooks.json"
+      CODEX_COPY_ACTION=conflict
+    fi
+  fi
+fi
+# write_pending: atomically persist PENDING_CODEX_ROW and PENDING_SKILL_ROWS
+# (or remove $PENDING when empty). Preflight refused unrecognized $PENDING.
+write_pending() {
+  if [ -z "$PENDING_CODEX_ROW" ] && [ -z "$PENDING_SKILL_ROWS" ]; then
+    if [ -f "$PENDING" ] && [ ! -L "$PENDING" ]; then rm -f "$PENDING"; fi
+    return 0
+  fi
+  local ptmp; ptmp="$(mktemp "$PENDING.XXXXXX")" || return 1
+  if (
+    printf '%s\n' "$PENDING_MAGIC" || exit 1
+    if [ -n "$PENDING_CODEX_ROW" ]; then printf '%s\n' "$PENDING_CODEX_ROW" || exit 1; fi
+    if [ -n "$PENDING_SKILL_ROWS" ]; then printf '%s' "$PENDING_SKILL_ROWS" || exit 1; fi
+  ) > "$ptmp" && publish_tmp "$ptmp" "$PENDING"; then
+    return 0
+  fi
+  rm -f "$ptmp"; return 1
+}
+
+# Three-way merge helper used for hook scripts (section 3c) and the remaining
+# payload (section 4) so a repo's local edits are never silently overwritten:
+# base = last-installed (stamp), local = what's in the repo now, new = the
+# current template. A tombstoned unit is never laid.
 copy_one() {
   local rel="$1"                              # dot-less path within template/ (agents/…, claude/…, codex/…)
   local src="$TPL/$rel"
   case "$rel" in agents/skills/*) hp_retired "${rel#agents/skills/}" && return 0 ;; esac
   local drel; drel="$(hp_to_dotted "$rel")"   # dotted path the adopted repo needs (.agents/…)
   local dst="$TARGET/$drel"
+  if [ "$rel" = codex/hooks.json ]; then
+    case "$CODEX_COPY_ACTION" in
+      skip) return ;;
+      conflict)
+        # Pre-merge state (section 3b) had a local edit alongside a template
+        # change: keep the merged file and offer the template beside it even if
+        # the merge happened to restore the old stamp's bytes.
+        cp -p "$src" "$dst.template-new"
+        hp_warn "$drel (local edit kept; new version at ${drel}.template-new)"
+        conflicts=$((conflicts+1))
+        return ;;
+    esac
+  fi
   mkdir -p "$(dirname "$dst")"
   if [ ! -e "$dst" ]; then
-    # A removed .codex/hooks.json with recorded harness entries is recreated by
-    # the settings merge (section 7), which keeps the recorded removals out.
-    if [ "$rel" = codex/hooks.json ] && [ ! -L "$dst" ] && wiring_has_settings .codex/hooks.json; then return; fi
     cp -p "$src" "$dst"; copied=$((copied+1)); return
   fi
   if hp_is_user_owned "$drel"; then hp_skip "$drel (exists, preserved)"; preserved=$((preserved+1)); return; fi
@@ -473,7 +743,7 @@ copy_one() {
   if [ "$local_hash" = "$new_hash" ]; then return; fi                 # already up to date
   base_hash="$(hp_base_hash "$rel")"
   if [ -n "$base_hash" ] && [ "$local_hash" = "$base_hash" ]; then
-    cp -p "$src" "$dst"; overwritten=$((overwritten+1)); return       # untouched locally -> update
+    cp -p "$src" "$dst"; overwritten=$((overwritten+1)); return        # untouched locally -> update
   fi
   if [ -n "$base_hash" ] && [ "$new_hash" = "$base_hash" ]; then
     hp_skip "$drel (kept local edit; core unchanged)"; preserved=$((preserved+1)); return
@@ -482,17 +752,105 @@ copy_one() {
   hp_warn "$drel (local edit kept; new version at ${drel}.template-new)"
   conflicts=$((conflicts+1))
 }
+
+# --- 3c. Copy hook scripts before publishing settings merges. -----------------
+# Settings merges (section 3d) publish hook commands pointing at these scripts:
+# laying and marking them executable first ensures a partial failure during
+# settings publication never leaves a live hook config pointing at missing or
+# non-executable scripts, while keeping .agents/skills unwritten until after
+# every settings merge commits (so a retry on fresh adopt never hits unstamped
+# skill clashes).
 while IFS= read -r -d '' src; do
   copy_one "${src#"$TPL"/}"
-done < <(find "$TPL" -type f ! -name harness-manifest.txt ! -path "$TPL/claude/settings.json" -print0)
-# .claude/settings.json is merged as JSON (section 7), not copied: `claude plugin
-# install --scope project` creates it with enabledPlugins BEFORE adopt runs, and a
-# three-way file merge would treat that as a local edit and leave hooks unwired.
+done < <(for d in claude/hooks codex/hooks agents/hooks; do
+  [ -d "$TPL/$d" ] && find "$TPL/$d" -type f -print0; done)
+# Hook scripts must stay executable (settings.json / hooks.json invoke them
+# directly): the template's own, never a repo's other files in those folders.
+while IFS= read -r -d '' src; do
+  h="$TARGET/$(hp_to_dotted "${src#"$TPL"/}")"
+  if [ -f "$h" ] && [ ! -L "$h" ]; then chmod +x "$h"; fi
+done < <(for d in claude/hooks codex/hooks agents/hooks; do
+  [ -d "$TPL/$d" ] && find "$TPL/$d" -type f \( -name '*.sh' -o -name '*.py' \) -print0; done)
 
-# Hook scripts must stay executable (settings.json invokes them directly).
-for d in "$TARGET/.claude/hooks" "$TARGET/.codex/hooks"; do
-  [ -d "$d" ] && find "$d" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod +x {} +
+# --- 3d. Publish the staged settings merges before copying payload skills. ----
+# Each settings file and its wiring rows go in together (merge-settings.py
+# --commit): if publication fails, it rolls back before a single skill is laid
+# into .agents/skills, so a retry on a fresh adopt never hits unstamped clashes.
+publish_merge() {  # publish_merge <idx>
+  local rel="${MERGE_RELS[$1]}" out="$MERGE_STAGE/$1.out" line status="" added=0
+  while IFS= read -r line; do
+    case "$line" in
+      status$'\t'*) status="${line#status$'\t'}" ;;
+      row$'\t'settings-owner$'\t'*) ;;
+      row$'\t'*) added=$((added+1)) ;;
+      kept$'\t'*) line="${line#kept$'\t'}"; hp_skip "${line#*$'\t'} (removed by the repo; kept removed)" ;;
+      note$'\t'*) hp_warn "$rel: ${line#note$'\t'}" ;;
+    esac
+  done < "$out"
+  case "$status" in created|merged)
+    local prev_codex_row="$PENDING_CODEX_ROW" wrote_pending=0
+    if [ "$rel" = .codex/hooks.json ] && { [ "$CODEX_COPY_ACTION" = skip ] || [ "$CODEX_COPY_ACTION" = conflict ]; }; then
+      local staged_hash
+      staged_hash="$(hp_hash "$MERGE_STAGE/$1.json")" && valid_sha64 "$staged_hash" \
+        || hp_die "$rel: cannot hash staged merge; nothing was published"
+      valid_sha64 "$CODEX_NEW" || hp_die "$rel: invalid template digest; nothing was published"
+      [ "$CODEX_BASE" = "-" ] || valid_sha64 "$CODEX_BASE" || hp_die "$rel: invalid stamp digest; nothing was published"
+      PENDING_CODEX_ROW="codex/hooks.json	$CODEX_COPY_ACTION	$CODEX_BASE	$CODEX_NEW	$staged_hash"
+      if write_pending; then
+        wrote_pending=1
+      else
+        PENDING_CODEX_ROW="$prev_codex_row"
+        hp_die "$rel: cannot write $PENDING; nothing was published"
+      fi
+    fi
+    if ! python3 -B "$SCRIPT_DIR/lib/merge-settings.py" --commit "$MERGE_STAGE/$1.json" "$out" "$TARGET/$rel" "$WIRING"; then
+      if [ "$wrote_pending" -eq 1 ]; then
+        PENDING_CODEX_ROW="$prev_codex_row"
+        write_pending || true
+      fi
+      hp_die "$rel: publishing the harness entries failed (see above); it and .harness-wiring.txt are unchanged and the stamp is not written: fix the cause and re-run"
+    fi ;;
+  esac
+  case "$status" in
+    invalid) hp_warn "$rel: not a JSON object (or has duplicate members, NaN/Infinity or an overflowing number, or for .agents/hooks.json a malformed hook or a lone surrogate), left as is — repair it and re-run update, or merge the harness hooks and keys from the plugin template by hand" ;;
+    created) hp_ok "$rel (hooks + keys)"; copied=$((copied+1)) ;;
+    merged)  hp_ok "$rel: added $added harness entr$([ "$added" -eq 1 ] && echo y || echo ies) (recorded in .harness-wiring.txt)"; overwritten=$((overwritten+1)) ;;
+  esac
+}
+for ((i = 0; i < ${#MERGE_RELS[@]}; i++)); do publish_merge "$i"; done
+
+# --- 4. Copy the remaining payload (skills, harness trees, root guides). ------
+# Record newly added skills in .harness-pending.txt before laying them so a
+# failure before the manifest advances (section 8) never causes preflight on
+# retry to misclassify installer-laid skills as repo-owned clashes.
+new_skill_added=0
+for d in "$TPL/agents/skills"/*/; do
+  [ -d "$d" ] || continue
+  n="${d%/}"; n="${n##*/}"
+  hp_retired "$n" && continue
+  [ -e "$AS/$n" ] || [ -L "$AS/$n" ] && continue
+  stamped_skill "$n" && continue
+  case "$n" in *$'\n'*|*$'\t'*|*/*|.|..) continue ;; esac
+  if ! printf '%s' "$PENDING_SKILLS" | grep -qxF -- "$n"; then
+    PENDING_SKILL_ROWS+="skill	$n	$NEW_MANIFEST_HASH"$'\n'
+    PENDING_SKILLS+="$n"$'\n'
+    new_skill_added=1
+  fi
 done
+if [ "$new_skill_added" -eq 1 ]; then
+  write_pending || hp_die "cannot write $PENDING"
+fi
+while IFS= read -r -d '' src; do
+  copy_one "${src#"$TPL"/}"
+done < <(find "$TPL" -type f ! -name harness-manifest.txt ! -path "$TPL/claude/settings.json" \
+  ! -path "$TPL/agents/hooks.json" ! -path "$TPL/claude/hooks/*" \
+  ! -path "$TPL/codex/hooks/*" ! -path "$TPL/agents/hooks/*" -print0)
+# .claude/settings.json is merged as JSON (sections 3b and 3d), not copied:
+# `claude plugin install --scope project` creates it with enabledPlugins BEFORE
+# adopt runs, and a three-way file merge would treat that as a local edit and
+# leave hooks unwired. .agents/hooks.json is merged the same way: the stamp
+# cannot tell a file the repo owned before adopt from one the installer laid;
+# its recorded entries can.
 
 # --- 5. Stubs, each only when absent: structure now, facts filled by adopt. ----
 write_stub() {
@@ -513,16 +871,6 @@ done
 CSTYLE="$TARGET/.repo-context/coding-style.md"
 if [ ! -e "$CSTYLE" ] && [ ! -L "$CSTYLE" ]; then
   cp "$SCRIPT_DIR/overrides/python/coding-style.md" "$CSTYLE"; copied=$((copied+1))
-fi
-if [ -d "$AS/mvp-mode" ] && [ ! -e "$TARGET/$ROUTES" ] && [ ! -L "$TARGET/$ROUTES" ]; then
-  {
-    printf '# Routes\n\n'
-    printf 'This repository'"'"'s own routes for mvp-mode, read with its SKILL.md. Route lines use\n'
-    printf 'the router'"'"'s formats. A forked unit adds one line of the form\n'
-    printf '`- Replaces `<old unit or path>` with `<new unit or path>` (baseline <sha256>)`.\n'
-    printf 'update never changes this file.\n'
-  } > "$TARGET/$ROUTES"
-  copied=$((copied+1))
 fi
 
 # --- 6. Gitignore block and the repo-discoverable Codex marketplace. -----------
@@ -570,69 +918,62 @@ else
   hp_ok "wrote $MARKET (teammates: codex plugin add mvp-plugin@mvp-harness)"; copied=$((copied+1))
 fi
 
-# --- 7. Settings: harness hook entries and keys, merged by command. -----------
-# lib/merge-settings.py adds each template hook an event lacks (matched by its
-# command, or by the hook script it runs) and each absent template key, keeping the
-# repo's own entries, and prints a wiring row per addition. An entry already
-# recorded in .harness-wiring.txt but absent from the file was removed by the
-# repo: it is kept removed and its row stays. .claude/settings.json is outside the
-# stamp (claude plugin install creates it before adopt runs), so it is always
-# merged and a file the installer creates is recorded entry by entry.
-# .codex/hooks.json is three-way merged in section 4; it is merged here only when
-# that kept the repo's file and the template changed since the stamp (or there is
-# no stamp entry), so a hook the repo removed is not added back for nothing new,
-# or when it is absent and the record has settings rows for it (section 4 then
-# skips its verbatim copy).
-merge_settings() {  # merge_settings <repo-rel> <template-file>
-  local rel="$1" tpl="$2" res line kind ident val status="" added=0
-  res="$(python3 "$SCRIPT_DIR/lib/merge-settings.py" "$TARGET/$rel" "$tpl" "$rel" "$WIRING")" || res="status	invalid"
-  while IFS= read -r line; do
-    case "$line" in
-      status$'\t'*) status="${line#status$'\t'}" ;;
-      row$'\t'*)
-        line="${line#row$'\t'}"; kind="${line%%$'\t'*}"; line="${line#*$'\t'}"
-        ident="${line%$'\t'*}"; val="${line##*$'\t'}"
-        wiring_set "$kind" "$ident" "$val"; added=$((added+1)) ;;
-      kept$'\t'*) line="${line#kept$'\t'}"; hp_skip "${line#*$'\t'} (removed by the repo; kept removed)" ;;
-      note$'\t'*) hp_warn "$rel: ${line#note$'\t'}" ;;
-    esac
-  done <<< "$res"
-  case "$status" in
-    invalid) hp_warn "$rel: not a JSON object (or has duplicate members or NaN/Infinity), left as is — merge the harness hooks and keys from the plugin template by hand" ;;
-    created) hp_ok "$rel (hooks + keys)"; copied=$((copied+1)) ;;
-    merged)  hp_ok "$rel: added $added harness entr$([ "$added" -eq 1 ] && echo y || echo ies) (recorded in .harness-wiring.txt)"; overwritten=$((overwritten+1)) ;;
-  esac
-}
-merge_settings .claude/settings.json "$TPL/claude/settings.json"
-CH="$TARGET/.codex/hooks.json"
-if [ -f "$TPL/codex/hooks.json" ] && [ ! -e "$CH" ] && [ ! -L "$CH" ]; then
-  # Absent with recorded entries (section 4 left it): recreate it from an empty
-  # object, every recorded entry the repo removed kept out.
-  merge_settings .codex/hooks.json "$TPL/codex/hooks.json"
-elif [ -f "$TPL/codex/hooks.json" ] && [ -f "$CH" ] && [ ! -L "$CH" ]; then
-  ch_new="$(hp_hash "$TPL/codex/hooks.json")"; ch_base="$(hp_base_hash codex/hooks.json)"
-  if [ "$(hp_hash "$CH")" != "$ch_new" ] && { [ -z "$ch_base" ] || [ "$ch_new" != "$ch_base" ]; }; then
-    merge_settings .codex/hooks.json "$TPL/codex/hooks.json"
-  fi
-fi
+# --- 7. Settings merges were staged and published in sections 3b and 3d. ------
 
 # --- 8. Retire files removed from the template, then stamp the new manifest. ---
 # A file dropped from the payload should not linger in the adopted repo — but only
 # delete it if it is unmodified (local hash == old base); otherwise keep it + warn,
 # so a repo's own work is never destroyed. Tombstoned units are left alone. Stamp
 # last so all three-way reads above saw the OLD base.
+# linked_on_way <dotted-rel>: a component of it (the leaf too) is a link.
+linked_on_way() {
+  local acc="" part rest="$1"
+  while [ -n "$rest" ]; do
+    case "$rest" in */*) part="${rest%%/*}"; rest="${rest#*/}" ;; *) part="$rest"; rest="" ;; esac
+    acc="${acc:+$acc/}$part"
+    [ -L "$TARGET/$acc" ] && return 0
+  done
+  return 1
+}
+RETAINED_LOADED=0; RETAINED_HOOKS=""
 if [ -f "$STAMP" ] && [ -f "$NEW_MANIFEST" ]; then
   while IFS=$'\t' read -r orel ohash; do
     case "$orel" in ''|'#'*) continue ;; esac
-    case "$orel" in /*|*..*) hp_warn "manifest path skipped (unsafe: $orel)"; continue ;; esac  # no escape from $TARGET
+    if unsafe_rel "$orel"; then hp_warn "manifest path skipped (unsafe: $orel)"; continue; fi  # no escape from $TARGET
     case "$orel" in agents/skills/*) hp_retired "${orel#agents/skills/}" && continue ;; esac
     odrel="$(hp_to_dotted "$orel")"
     hp_is_user_owned "$odrel" && continue                    # never retire a user-owned file
     awk -F'\t' -v k="$orel" '$1==k{f=1} END{exit !f}' "$NEW_MANIFEST" && continue
     odst="$TARGET/$odrel"
+    # Merged files are never retired: bytes equal to the stamp do not make them
+    # the installer's, and every entry in them may be the repo's own.
+    case "$orel" in claude/settings.json|agents/hooks.json)
+      [ ! -e "$odst" ] || hp_warn "$odrel (no longer part of the harness; it is a merged file, left in place with its entries)"
+      continue ;;
+    esac
+    if linked_on_way "$odrel"; then
+      hp_warn "$odrel (removed from harness, but it is or lies under a link — left in place)"; continue
+    fi
     [ -e "$odst" ] || continue
+    if [ ! -f "$odst" ]; then
+      hp_warn "$odrel (removed from harness, but it is not a regular file — left in place)"; continue
+    fi
     if [ "$(hp_hash "$odst")" = "$ohash" ]; then
+      case "$odrel" in
+        .agents/hooks/*|.claude/hooks/*|.codex/hooks/*)
+          if [ "$RETAINED_LOADED" -eq 0 ]; then
+            RETAINED_HOOKS="$(python3 -B "$SCRIPT_DIR/lib/remove-harness.py" --retained-hooks "$TARGET" "$NEW_MANIFEST" </dev/null)" \
+              || RETAINED_HOOKS="-unknown-"
+            RETAINED_LOADED=1
+          fi
+          if [ "$RETAINED_HOOKS" = "-unknown-" ] || printf '%s\n' "$RETAINED_HOOKS" | grep -qxF -- "$odrel"; then
+            hp_warn "$odrel (removed from harness but still called by a retained hook config — left in place)"; continue
+          fi ;;
+      esac
       rm -f "$odst"; retired=$((retired+1)); hp_ok "$odrel (retired; removed from harness)"
+      # A retired settings file takes its entry rows along: they described its
+      # bytes, and left behind they would keep a later release's entries out.
+      [ "$orel" != codex/hooks.json ] || wiring_drop_settings "$odrel"
       # Drop directories the retirement emptied (rmdir never removes a non-empty one).
       d="$(dirname "$odst")"
       while [ "$d" != "$TARGET" ] && rmdir "$d" 2>/dev/null; do d="$(dirname "$d")"; done
@@ -641,7 +982,25 @@ if [ -f "$STAMP" ] && [ -f "$NEW_MANIFEST" ]; then
     fi
   done < "$STAMP"
 fi
-if [ -f "$NEW_MANIFEST" ]; then cp -p "$NEW_MANIFEST" "$STAMP"; fi
+stmp="$(mktemp "$STAMP.XXXXXX")" || hp_die "cannot stage $STAMP"
+if cp -p "$NEW_MANIFEST" "$stmp" && publish_tmp "$stmp" "$STAMP"; then
+  if [ -f "$PENDING" ] && [ ! -L "$PENDING" ]; then rm -f "$PENDING"; fi
+else
+  rm -f "$stmp"
+  hp_die "cannot update $STAMP; .harness-manifest.txt is unchanged and pending state is preserved for retry"
+fi
+# Write the routes.md stub only after $STAMP advances, so an interrupted fresh
+# adopt never leaves an extra untracked file inside .agents/skills/mvp-mode/.
+if [ -d "$AS/mvp-mode" ] && [ ! -e "$TARGET/$ROUTES" ] && [ ! -L "$TARGET/$ROUTES" ]; then
+  {
+    printf '# Routes\n\n'
+    printf 'This repository'"'"'s own routes for mvp-mode, read with its SKILL.md. Route lines use\n'
+    printf 'the router'"'"'s formats. A forked unit adds one line of the form\n'
+    printf '`- Replaces `<old unit or path>` with `<new unit or path>` (baseline <sha256>)`.\n'
+    printf 'update never changes this file.\n'
+  } > "$TARGET/$ROUTES"
+  copied=$((copied+1))
+fi
 
 # --- 9. Claude view of .agents/skills, per skill-layout.txt. -------------------
 mkdir -p "$AS"

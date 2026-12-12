@@ -66,7 +66,13 @@ def prefix_text(old_label: str) -> str:
 def read_lines(p: Path) -> list[str]:
     if not p.exists():
         return []
-    return p.read_text(encoding="utf-8", errors="replace").splitlines()
+    # Split on "\n" only: str.splitlines also splits on U+2028 and the like,
+    # which a wiring row's command may hold.
+    with open(p, encoding="utf-8", errors="replace", newline="") as fh:
+        lines = fh.read().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def stamp_entries(stamp: Path) -> dict[str, str]:

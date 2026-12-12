@@ -2,8 +2,9 @@
 # Regenerate the plugin's template/ RESIDUE from the source harness. The source
 # harness is the single source of truth. template/ carries the residue: Claude
 # hooks, settings.json and agents/*.md, Codex-native files (config.toml,
-# rules/default.rules, agents/*.toml, hooks.json + hook scripts), CLAUDE.md and
-# AGENTS.md. The skill tree is the publisher's payload (template/agents/skills).
+# rules/default.rules, agents/*.toml, hooks.json + hook scripts), Antigravity
+# hooks (agents/hooks.json + agents/hooks/), CLAUDE.md and AGENTS.md. The skill
+# tree is the publisher's payload (template/agents/skills).
 #
 # What it does:
 #   - finds the source harness by a real .agents/skills directory next to .codex;
@@ -11,9 +12,14 @@
 #     selected file under a symlinked directory, and refuses uncommitted changes
 #     to its tracked inputs, or index flags (assume-unchanged, skip-worktree) that
 #     hide them, unless --allow-dirty;
+#   - refuses, before writing anything, a link, or an entry of the wrong file
+#     type, at or inside any destination it writes in template/ (claude/, codex/,
+#     agents/hooks/, agents/hooks.json, AGENTS.md, CLAUDE.md, the manifest);
 #   - mirrors the TRACKED files of .claude/ and .codex/ (git ls-files; ignored and
 #     untracked files never ship) into template/, minus skills, commands, docs,
-#     scripts, the per-repo overlay and curation-only tooling;
+#     scripts, the per-repo overlay and curation-only tooling, and the tracked
+#     .agents/hooks.json and .agents/hooks/ into template/agents/ (never touching
+#     the skill payload beside them);
 #   - copies CLAUDE.md / AGENTS.md, dropping the blocks marked
 #     <!-- workshop-only --> ... <!-- /workshop-only --> (an opening marker may
 #     carry `generic: <text>`, which replaces the block);
@@ -43,14 +49,14 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { printf 'build-template FAIL: --payload-list needs a file\n' >&2; exit 2; }
       PAYLOAD_LIST="$2"; shift ;;
     --payload-list=*) PAYLOAD_LIST="${1#*=}" ;;
-    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
     *) printf 'build-template FAIL: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
 done
 # Blocks marked workshop-only in AGENTS.md (CLAUDE.md has none). A change to the
 # count is a deliberate edit here, so a lost or extra marker fails the build.
-WORKSHOP_BLOCKS=3
+WORKSHOP_BLOCKS=2
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -113,7 +119,7 @@ while IFS= read -r -d '' p; do
     [ ! -L "$REPO/$d" ] || die "$d is a symlink in $REPO; a selected file ($p) would be read through it"
     c="$d"; d="${d%/*}"
   done
-done < <(git -C "$REPO" ls-files -z -- .claude .codex)
+done < <(git -C "$REPO" ls-files -z -- .claude .codex .agents/hooks.json .agents/hooks)
 # c. Tracked inputs match HEAD, and no index flag hides a working-tree change from
 #    that check (git ls-files -v: lowercase tag = assume-unchanged, S = skip-worktree).
 dirty="$(git -C "$REPO" status --porcelain --untracked-files=no -- "${INPUTS[@]}")"
@@ -128,6 +134,28 @@ if [ -n "$dirty" ]; then
 $dirty"
   printf 'WARN: --allow-dirty: shipping working-tree bytes of modified tracked inputs:\n%s\n' "$dirty" >&2
 fi
+
+# e. The template destinations this build writes hold no link and have the
+#    right file types, so no write below lands outside template/ (a linked
+#    agents/hooks.json could point into the skill payload).
+for d in "$TPL" "$TPL/claude" "$TPL/codex" "$TPL/agents" "$TPL/agents/hooks"; do
+  [ ! -L "$d" ] || die "${d#"$PLUGIN_DIR"/} is a symlink; the builder writes nothing through a link"
+  [ ! -e "$d" ] || [ -d "$d" ] || die "${d#"$PLUGIN_DIR"/} exists and is not a directory"
+done
+for f in agents/hooks.json AGENTS.md CLAUDE.md harness-manifest.txt; do
+  [ ! -L "$TPL/$f" ] || die "template/$f is a symlink; the builder writes nothing through a link"
+  [ ! -e "$TPL/$f" ] || [ -f "$TPL/$f" ] || die "template/$f exists and is not a regular file"
+done
+# Every entry already under the mirrored trees is a regular file or a
+# directory: a link would carry a write out, and a FIFO, socket or device would
+# hang or break the mirror half-way.
+for d in claude codex agents/hooks; do
+  [ -d "$TPL/$d" ] || continue
+  l="$(find "$TPL/$d" -mindepth 1 -type l -print -quit)"
+  [ -z "$l" ] || die "${l#"$PLUGIN_DIR"/} is a symlink; the builder writes nothing through a link"
+  l="$(find "$TPL/$d" -mindepth 1 ! -type f ! -type d -print -quit)"
+  [ -z "$l" ] || die "${l#"$PLUGIN_DIR"/} is not a regular file or directory; the builder replaces only those"
+done
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf -- "$STAGE"' EXIT
@@ -215,38 +243,178 @@ mkdir -p "$TPL"
 #    filter selected into a second staging copy, plus the root instruction files
 #    and the listed skill payload.
 [ -f "$EXCLUDE_FILE" ] || die "template exclude list not found: $EXCLUDE_FILE"
-git -C "$REPO" ls-files -z -- .claude .codex \
-  | rsync -a --from0 --files-from=- "$REPO/" "$STAGE/src/" || die "could not stage the tracked .claude/.codex files"
+git -C "$REPO" ls-files -z -- .claude .codex .agents/hooks.json .agents/hooks \
+  | rsync -a --from0 --files-from=- "$REPO/" "$STAGE/src/" || die "could not stage the tracked .claude/.codex/.agents hook files"
 EXPECTED="$STAGE/expected"
 printf 'AGENTS.md\nCLAUDE.md\n' > "$EXPECTED"
 mkdir -p "$STAGE/sel"
-filter=(--no-links
+filter=(--no-links --prune-empty-dirs
   --exclude '/project' --exclude '/skills' --exclude '/commands' --exclude '/docs'
   --exclude '/README.md' --exclude '/settings.local.json' --exclude '/scripts'
   --exclude-from "$EXCLUDE_FILE")
 for tree in claude codex; do
-  if [ ! -d "$STAGE/src/.$tree" ]; then
-    rm -rf -- "${TPL:?}/$tree"; note "skip .$tree (no tracked files)"; continue
-  fi
+  [ -d "$STAGE/src/.$tree" ] || continue
   rsync -a "${filter[@]}" "$STAGE/src/.$tree/" "$STAGE/sel/$tree/"
+  if [ -d "$STAGE/sel/$tree/rules/python" ]; then
+    for ov in coding-style.md safety.md; do
+      if [ -L "$STAGE/src/.$tree/rules/python/$ov" ]; then
+        die ".$tree/rules/python/$ov is a symlink in the source; override cannot replace it"
+      fi
+      if [ -e "$STAGE/sel/$tree/rules/python/$ov" ] && [ ! -f "$STAGE/sel/$tree/rules/python/$ov" ]; then
+        die ".$tree/rules/python/$ov is not a regular file in the source; override cannot replace it"
+      fi
+      cp "$OVR/python/$ov" "$STAGE/sel/$tree/rules/python/$ov"
+    done
+    note "generic python rules -> $tree (staged)"
+  fi
   while IFS= read -r -d '' f; do
     case "$f" in *$'\n'*|*$'\t'*) die "a selected file name contains a newline or tab: .$tree/${f#./}" ;; esac
     printf '%s/%s\n' "$tree" "${f#./}" >> "$EXPECTED"
   done < <(cd "$STAGE/sel/$tree" && find . -type f -print0)
+done
+# Antigravity hooks: the tracked .agents/hooks.json and .agents/hooks/ only. The
+# skill payload beside them (template/agents/skills) is the publisher's and is
+# never touched here.
+if [ -d "$STAGE/src/.agents" ]; then
+  rsync -a --no-links --prune-empty-dirs --exclude '/skills' --exclude '/settings.json' --exclude '/settings.local.json' \
+    --exclude '/plugins' --exclude-from "$EXCLUDE_FILE" "$STAGE/src/.agents/" "$STAGE/sel/agents/"
+  while IFS= read -r -d '' f; do
+    case "$f" in *$'\n'*|*$'\t'*) die "a selected file name contains a newline or tab: .agents/${f#./}" ;; esac
+    printf 'agents/%s\n' "${f#./}" >> "$EXPECTED"
+  done < <(cd "$STAGE/sel/agents" && find . -type f -print0)
+fi
+# Curation-only Codex and Antigravity hooks are stripped (step 2b's rule) in the
+# staging copy, before anything is published.
+strip_curation() { # <staged hooks.json> <codex|agents>
+  PYTHONDONTWRITEBYTECODE=1 python3 -B - "$1" "$SCRIPT_DIR/lib/merge-settings.py" "$2" <<'PY'
+# Drop a harness-* named hook (Antigravity), and any handler whose invoked script
+# (parsed as the merge parses it, not a substring of its arguments) is a
+# harness-* file, pruning the matcher groups, events and named hooks that empties.
+import importlib.util, json, sys
+path, lib, side = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("merge_settings", lib)
+ms = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ms)
+data = ms.load(path)
+if side == "agents":
+    errs = ms.validate_ag_doc(data)
+else:
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    ok = isinstance(hooks, dict) and all(
+        isinstance(gs, list) and all(
+            isinstance(g, dict) and isinstance(g.get("hooks"), list)
+            and all(isinstance(h, dict) and isinstance(h.get("command"), str) for h in g["hooks"]) for g in gs)
+        for gs in hooks.values())
+    errs = [] if ok else ['"hooks" does not map events to lists of groups of command hooks']
+for e in errs:
+    print(f"  {side}/hooks.json: {e}", file=sys.stderr)
+if errs:
+    sys.exit(1)
+def curation(h):
+    # The invoked script (through env, a full-path launcher or sh -c too) is a
+    # harness-* file or sits in a harness-* folder below hooks/.
+    return any(any(seg.startswith("harness-") for seg in s.split("/")[2:])
+               for s, _ in ms.script_calls(h["command"], "." + side))
+changed = False
+def prune(obj):
+    """Drop the curation handlers of one events object; True when an event went."""
+    global changed
+    emptied = False
+    for ev in list(obj):
+        val = obj[ev]
+        if side == "codex" or ev in ms.AG_GROUPED_EVENTS:
+            kept = []
+            for g in val:
+                hs = [h for h in g["hooks"] if not curation(h)]
+                if len(hs) != len(g["hooks"]):
+                    changed = True
+                    if not hs:
+                        continue
+                    g = {**g, "hooks": hs}
+                kept.append(g)
+        elif ev in ms.AG_FLAT_EVENTS:
+            kept = [h for h in val if not curation(h)]
+            changed |= len(kept) != len(val)
+        else:
+            continue
+        if kept:
+            obj[ev] = kept
+        elif val:
+            del obj[ev]; emptied = True
+    return emptied
+if side == "codex":
+    prune(data.get("hooks", {}))
+else:
+    for name in list(data):
+        if name.startswith("harness-"):
+            del data[name]; changed = True
+        elif prune(data[name]) and not any(k in ms.AG_FLAT_EVENTS | ms.AG_GROUPED_EVENTS for k in data[name]):
+            del data[name]
+if changed:
+    with open(path, "w") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+PY
+}
+if [ -f "$STAGE/sel/codex/hooks.json" ]; then
+  strip_curation "$STAGE/sel/codex/hooks.json" codex \
+    || die "codex/hooks.json: curation hooks could not be stripped (see above)"
+fi
+# agents/hooks.json is also validated here, then published through a fresh sibling
+# temporary file renamed over the destination (never a copy onto it).
+if [ -f "$STAGE/sel/agents/hooks.json" ]; then
+  strip_curation "$STAGE/sel/agents/hooks.json" agents \
+    || die "agents/hooks.json: curation hooks could not be stripped or it is not a valid Antigravity hooks file (see above)"
+  # Genericise the staged copy, then reload it strictly: a scrub that folds
+  # two hook names into one would otherwise publish duplicate-key JSON.
+  hp_sweep_tree "$STAGE/sel/agents/hooks.json" || die "genericising agents/hooks.json failed"
+  PYTHONDONTWRITEBYTECODE=1 python3 -B "$SCRIPT_DIR/lib/merge-settings.py" --validate "$STAGE/sel/agents/hooks.json" \
+    || die "agents/hooks.json is not a valid Antigravity hooks file after genericising (see above)"
+fi
+# Every type conflict between an incoming path and what is already in
+# template/ is refused here, before the first write below, so a build rejected for
+# one leaves template/ and its manifest as they were. An incoming file never
+# replaces a directory (or anything but a regular file), nor an incoming
+# directory a non-directory.
+for rel in claude codex agents/hooks agents/hooks.json; do
+  [ -e "$STAGE/sel/$rel" ] || continue
+  while IFS= read -r -d '' f; do
+    f="${f#"$STAGE/sel/"}"; dst="$TPL/$f"
+    [ -e "$dst" ] || [ -L "$dst" ] || continue
+    if [ -d "$STAGE/sel/$f" ]; then
+      { [ -d "$dst" ] && [ ! -L "$dst" ]; } || die "template/$f exists and is not a directory; the incoming one is"
+    else
+      { [ -f "$dst" ] && [ ! -L "$dst" ]; } || die "template/$f exists and is not a regular file; the incoming one is"
+    fi
+  done < <(find "$STAGE/sel/$rel" -print0)
+done
+
+# Publish the selected trees into template/.
+for tree in claude codex; do
+  if [ ! -d "$STAGE/src/.$tree" ]; then
+    rm -rf -- "${TPL:?}/$tree"; note "skip .$tree (no tracked files)"; continue
+  fi
   rsync -a --delete "$STAGE/sel/$tree/" "$TPL/$tree/"
   note "mirrored tracked .$tree -> $tree"
 done
+if [ -f "$STAGE/sel/agents/hooks.json" ]; then
+  mkdir -p "$TPL/agents"
+  tmp="$(mktemp "$TPL/agents/.hooks.json.XXXXXX")" || die "cannot stage template/agents/hooks.json"
+  if ! { cp -p "$STAGE/sel/agents/hooks.json" "$tmp" && mv -f "$tmp" "$TPL/agents/hooks.json"; }; then
+    rm -f "$tmp"; die "cannot publish template/agents/hooks.json"
+  fi
+  note "stripped curation hooks in agents/hooks.json (validated)"
+else
+  rm -f "$TPL/agents/hooks.json"
+fi
+if [ -d "$STAGE/sel/agents/hooks" ]; then
+  mkdir -p "$TPL/agents"; rsync -a --delete "$STAGE/sel/agents/hooks/" "$TPL/agents/hooks/"
+else
+  rm -rf -- "${TPL:?}/agents/hooks"
+fi
+note "mirrored tracked .agents/hooks.json + .agents/hooks -> agents/"
 # Residue earlier releases wrote and this build no longer does.
 rm -rf -- "${TPL:?}/beads"
-
-# 2. Genericised python rules into whichever harness trees ship them.
-for tree in claude codex; do
-  if [ -d "$TPL/$tree/rules/python" ]; then
-    cp "$OVR/python/coding-style.md" "$TPL/$tree/rules/python/coding-style.md"
-    cp "$OVR/python/safety.md"       "$TPL/$tree/rules/python/safety.md"
-    note "generic python rules -> $tree"
-  fi
-done
 
 # 2b. Strip curation-only hooks (harness-*) from the template's settings.json so an
 #     adopted repo never references a hook that was deliberately excluded from the
@@ -284,7 +452,6 @@ with open(path, "w") as fh:
 PY
   note "stripped curation hooks + recommended marketplace in $tree/settings.json"
 done
-
 # 3-4. Root instruction files, minus their workshop-only blocks. A block runs from
 #    a line `<!-- workshop-only -->` to a line `<!-- /workshop-only -->` and is
 #    dropped whatever it says; an opening `<!-- workshop-only generic: TEXT -->`
@@ -330,7 +497,8 @@ note "copied CLAUDE.md, AGENTS.md without their $WORKSHOP_BLOCKS workshop-only b
 #    builder wrote, then prove nothing leaked anywhere in the template. The skill
 #    payload is the publisher's: it is checked here, never rewritten, so its bytes
 #    stay those --payload-list names.
-for t in "$TPL/claude" "$TPL/codex" "$TPL/CLAUDE.md" "$TPL/AGENTS.md"; do
+# agents/hooks.json was genericised and re-validated in staging (step 1).
+for t in "$TPL/claude" "$TPL/codex" "$TPL/agents/hooks" "$TPL/CLAUDE.md" "$TPL/AGENTS.md"; do
   [ ! -e "$t" ] || hp_sweep_tree "$t" || die "genericising $t failed"
 done
 note "swept machine-local paths + example tokens"
@@ -349,7 +517,8 @@ note "payload manifest: $(grep -vc '^#' "$MANIFEST") files -> ${MANIFEST#"$PLUGI
 # 7. Summary.
 n_claude=$(find "$TPL/claude" -type f 2>/dev/null | wc -l | tr -d ' ')
 n_codex=$(find "$TPL/codex" -type f 2>/dev/null | wc -l | tr -d ' ')
-printf '#### template/ (residue) regenerated: %s files under claude, %s under codex, plus CLAUDE.md/AGENTS.md\n' "$n_claude" "$n_codex"
+n_ag=$({ find "$TPL/agents/hooks.json" "$TPL/agents/hooks" -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
+printf '#### template/ (residue) regenerated: %s files under claude, %s under codex, %s Antigravity hook files under agents, plus CLAUDE.md/AGENTS.md\n' "$n_claude" "$n_codex" "$n_ag"
 printf 'OK: no project/machine-specific strings in payload.\n'
 
 # 8. Advisory drift check between the two payload trees. Never fails the build —

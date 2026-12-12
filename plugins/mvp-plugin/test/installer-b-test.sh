@@ -864,5 +864,873 @@ hdr "doctor: the workshop is not checked"
 doc "$W"; rc=$?
 chk "the workshop: exit 2, says it cannot run there" '[ "$rc" -eq 2 ] && has "is the workshop"'
 
+# --- Antigravity hooks: .agents/hooks.json + .agents/hooks/ag-hook.py --------------
+# Run against a plugin copy whose template carries them: the shipped template's
+# own when a publish has laid them, else the workshop's tracked copies (the
+# template gains them only at the next publish), else a self-contained inline
+# fixture, so these cases run in a clean room too.
+AGS=""
+if [ -f "$PC/template/agents/hooks.json" ] && [ -f "$PC/template/agents/hooks/ag-hook.py" ]; then AGS="$PC/template/agents"
+elif [ -n "$WS" ] && [ -f "$WS/.agents/hooks.json" ] && [ -f "$WS/.agents/hooks/ag-hook.py" ]; then AGS="$WS/.agents"
+else
+  AGS="$WORK/ag-inline"; mkdir -p "$AGS/hooks"
+  cat > "$AGS/hooks.json" <<'JSON'
+{
+  "mvp-harness": {
+    "SessionStart": [
+      {"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime", "timeout": 10},
+      {"type": "command", "command": "python3 ./hooks/ag-hook.py bead-mirror-session", "timeout": 10}
+    ],
+    "PreToolUse": [
+      {"matcher": "run_command", "hooks": [
+        {"type": "command", "command": "python3 ./hooks/ag-hook.py block-dangerous-commands", "timeout": 10}]},
+      {"matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content", "hooks": [
+        {"type": "command", "command": "python3 ./hooks/ag-hook.py block-generated-edits", "timeout": 10},
+        {"type": "command", "command": "python3 ./hooks/ag-hook.py autopilot-branch-guard", "timeout": 10}]}
+    ]
+  }
+}
+JSON
+  printf '#!/usr/bin/env python3\n"""Inline test stand-in for the Antigravity adapter."""\nprint("{}")\n' > "$AGS/hooks/ag-hook.py"
+  chmod +x "$AGS/hooks/ag-hook.py"
+fi
+PAG="$WORK/plugin-ag"; cp -r "$PC" "$PAG"; AT="$PAG/template/agents/hooks.json"
+if [ "$AGS" != "$PC/template/agents" ]; then
+  mkdir -p "$PAG/template/agents/hooks"; cp "$AGS/hooks.json" "$AT"; cp -p "$AGS/hooks/ag-hook.py" "$PAG/template/agents/hooks/ag-hook.py"
+fi
+PC="$PAG" regen
+agopt(){ CLAUDE_PLUGIN_ROOT="$PAG" CLAUDE_PROJECT_DIR="$1" bash "$PAG/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
+agdoc(){ HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PAG" CLAUDE_PROJECT_DIR="$1" bash "$PAG/scripts/doctor.sh" >"$WORK/dlog" 2>&1; }
+# ag_cmds <file>: every handler command, one per line, as "<name>.<event> <command>".
+ag_cmds(){ python3 - "$1" <<'PY'
+import json, sys
+for name, obj in json.load(open(sys.argv[1])).items():
+    for ev, entries in obj.items() if isinstance(obj, dict) else []:
+        if not isinstance(entries, list):
+            continue
+        for e in entries:
+            for h in (e.get("hooks", []) if ev in ("PreToolUse", "PostToolUse") else [e]):
+                print(f"{name}.{ev} {h['command']}")
+PY
+}
+ag_count(){ ag_cmds "$1" | grep -cxF -- "$2"; }
+ag_sub(){ printf 'python3 ./hooks/ag-hook.py %s' "$1"; }
+ag_edit(){ python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.dump(d,open(p,"w"),indent=2)' "$@"; }
+# agrows <fix>: its recorded handlers and keys (the settings-owner rows have their own cases).
+agrows(){ grep -E "^settings-(hook|key)	\.agents/hooks\.json " "$1/.harness-wiring.txt" | LC_ALL=C sort; }
+SUBS="bd-prime bead-mirror-session block-dangerous-commands block-generated-edits autopilot-branch-guard"
+# agid <name> <event> <matcher or ""> <command> [<occ>]: a settings-hook row's
+# identity after the label, as merge-settings encodes it.
+agid(){ python3 -B - "$PAG/scripts/lib/merge-settings.py" "$@" <<'PY'
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location("ms", sys.argv[1]); ms = importlib.util.module_from_spec(sp); sp.loader.exec_module(ms)
+a = sys.argv[2:]
+print(ms.encode_ag_hook_ident(a[0], a[1], a[2] or None, a[3], int(a[4]) if len(a) > 4 else 0))
+PY
+}
+# The template's write/edit matcher (block-generated-edits and autopilot-branch-guard).
+WM="$(python3 -c 'import json,sys; print(next(g["matcher"] for g in json.load(open(sys.argv[1]))["mvp-harness"]["PreToolUse"] if any(h["command"].endswith("autopilot-branch-guard") for h in g["hooks"])))' "$AT")"
+NH="$(ag_cmds "$AT" | wc -l | tr -d ' ')"   # handlers in the template
+
+hdr "Antigravity hooks: a fresh adopt lays, stamps and passes the doctor"
+A1="$WORK/ag-fresh"; mkfix "$A1"; agopt "$A1"; rc=$?
+same_json(){ python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' "$1" "$2"; }
+chk "exit 0; .agents/hooks.json holds the template's entries, .agents/hooks/ag-hook.py executable" \
+  '[ "$rc" -eq 0 ] && same_json "$A1/.agents/hooks.json" "$AT" && [ -x "$A1/.agents/hooks/ag-hook.py" ]'
+chk "both are stamped" 'grep -q "^agents/hooks.json	" "$A1/.harness-manifest.txt" && grep -q "^agents/hooks/ag-hook.py	" "$A1/.harness-manifest.txt"'
+chk "the file the merge creates is recorded entry by entry: one row per template handler ($NH)" \
+  '[ "$(agrows "$A1" | grep -c "^settings-hook")" = "$NH" ] && agrows "$A1" | grep -qF "settings-hook	.agents/hooks.json $(agid mvp-harness PreToolUse run_command "$(ag_sub block-dangerous-commands)")	"'
+agdoc "$A1"; rc=$?
+chk "doctor: exit 0, no FAIL, .agents/hooks.json commands portable, every wiring row present" \
+  '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && has "PASS  .agents/hooks.json hook commands are portable" && has "PASS  wiring record: " && ! has "wiring: settings-"'
+
+hdr "Antigravity hooks: a repo's own .agents/hooks.json is merged, not replaced"
+A2="$WORK/ag-own"; mkfix "$A2"; mkdir -p "$A2/.agents"
+cat > "$A2/.agents/hooks.json" <<'JSON'
+{
+  "my-lint": {
+    "enabled": true,
+    "PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "./my-lint.sh"}]}]
+  },
+  "mvp-harness": {
+    "SessionStart": [{"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime", "timeout": 10}]
+  }
+}
+JSON
+git -C "$A2" add -A; git -C "$A2" commit -qm own; agopt "$A2"; rc=$?; AJ="$A2/.agents/hooks.json"
+chk "exit 0; the repo's own named hook kept as it was" \
+  '[ "$rc" -eq 0 ] && [ "$(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[\"my-lint\"],sort_keys=True))" "$AJ")" = "{\"PreToolUse\": [{\"hooks\": [{\"command\": \"./my-lint.sh\", \"type\": \"command\"}], \"matcher\": \"run_command\"}], \"enabled\": true}" ]'
+miss=""; for s in $SUBS; do [ "$(ag_cmds "$AJ" | grep -c " $(ag_sub "$s")\$")" = 1 ] || miss="$miss $s"; done
+chk "every ag-hook.py subcommand present exactly once (none collapsed, bd-prime not duplicated)${miss:+ (wrong:$miss)}" '[ -z "$miss" ]'
+want_rows="$(printf 'settings-hook\t.agents/hooks.json %s\n' "$(agid mvp-harness SessionStart "" "$(ag_sub bead-mirror-session)")"
+  printf 'settings-hook\t.agents/hooks.json %s\n' "$(agid mvp-harness PreToolUse run_command "$(ag_sub block-dangerous-commands)")"
+  for s in block-generated-edits autopilot-branch-guard; do printf 'settings-hook\t.agents/hooks.json %s\n' "$(agid mvp-harness PreToolUse "$WM" "$(ag_sub "$s")")"; done)"
+chk "wiring rows are exactly the four added handlers" '[ "$(agrows "$A2" | cut -f1,2 | LC_ALL=C sort)" = "$(printf "%s\n" "$want_rows" | LC_ALL=C sort)" ]'
+agfp="$(python3 -c 'import hashlib,json,sys; t=json.load(open(sys.argv[1]))["mvp-harness"]; g=next(g for g in t["PreToolUse"] if any(h["command"]==sys.argv[2] for h in g["hooks"])); g={**g,"hooks":[h for h in g["hooks"] if h["command"]==sys.argv[2]]}; print(hashlib.sha256(json.dumps(g,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$AT" "$(ag_sub block-dangerous-commands)")"
+sfp="$(python3 -c 'import hashlib,json,sys; t=json.load(open(sys.argv[1]))["mvp-harness"]; h=next(h for h in t["SessionStart"] if h["command"]==sys.argv[2]); print(hashlib.sha256(json.dumps(h,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$AT" "$(ag_sub bead-mirror-session)")"
+chk "rows carry fingerprints: a grouped handler as its one-hook group, a flat one as itself" \
+  'grep -qxF "settings-hook	.agents/hooks.json $(agid mvp-harness PreToolUse run_command "$(ag_sub block-dangerous-commands)")	$agfp" "$A2/.harness-wiring.txt" && grep -qxF "settings-hook	.agents/hooks.json $(agid mvp-harness SessionStart "" "$(ag_sub bead-mirror-session)")	$sfp" "$A2/.harness-wiring.txt"'
+sb="$(sha256sum "$AJ")"; wb="$(cat "$A2/.harness-wiring.txt")"; agopt "$A2"; rc=$?
+chk "re-run: exit 0, .agents/hooks.json and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$AJ")" = "$sb" ] && [ "$(cat "$A2/.harness-wiring.txt")" = "$wb" ]'
+agdoc "$A2"
+chk "doctor: every recorded .agents/hooks.json row present as recorded" '! has "wiring: settings-hook" && ! grep -q "  FAIL  .agents/hooks.json" "$WORK/dlog"'
+
+hdr "Antigravity hooks: a removed .agents/hooks.json keeps its recorded removals"
+wb="$(agrows "$A2")"; rm "$AJ"; agopt "$A2"; rc=$?
+back=0; for s in bead-mirror-session block-dangerous-commands block-generated-edits autopilot-branch-guard; do
+  [ -f "$AJ" ] && [ "$(ag_cmds "$AJ" | grep -c " $(ag_sub "$s")\$")" != 0 ] && back=1; done
+chk "exit 0, no recorded handler brought back, its rows kept" \
+  '[ "$rc" -eq 0 ] && [ "$back" = 0 ] && [ -z "$(comm -23 <(printf "%s\n" "$wb") <(agrows "$A2"))" ]'
+rm -f "$AJ"; cp "$AT" "$WORK/ag-hooks.tpl"
+ag_edit "$AT" 'd["mvp-harness"]["SessionStart"].append({"type": "command", "command": "python3 ./hooks/ag-hook.py new-probe", "timeout": 10})'
+PC="$PAG" regen; agopt "$A2"; rc=$?
+chk "a handler new in the template recreates the file with only that handler, recorded" \
+  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$AJ")" = "mvp-harness.SessionStart $(ag_sub new-probe)" ] && grep -qF "settings-hook	.agents/hooks.json $(agid mvp-harness SessionStart "" "$(ag_sub new-probe)")	" "$A2/.harness-wiring.txt"'
+cp "$WORK/ag-hooks.tpl" "$AT"; PC="$PAG" regen
+
+hdr "Antigravity hooks: the doctor checks .agents/hooks.json and ag-hook.py"
+AH1="$A1/.agents/hooks.json"; AG1="$A1/.agents/hooks/ag-hook.py"; cp -p "$AH1" "$WORK/ah1.real"; cp -p "$AG1" "$WORK/ag1.real"
+printf '{"mvp-harness":\n' > "$AH1"; agdoc "$A1"; rc=$?
+chk "a malformed .agents/hooks.json fails, named" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks.json is malformed"'
+cp -p "$WORK/ah1.real" "$AH1"
+ag_edit "$AH1" 'd["mvp-harness"]["SessionStart"][0]["command"] = "python3 /home/someone/app/.agents/hooks/ag-hook.py bd-prime"'; agdoc "$A1"; rc=$?
+chk "a machine-local path in a command fails" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks.json: hook command" && has "machine-local absolute path"'
+cp -p "$WORK/ah1.real" "$AH1"
+ag_edit "$AH1" 'd["mvp-harness"]["enabled"] = "yes"; d["mvp-harness"]["Stop"] = {}; d["broken"] = []'; agdoc "$A1"; rc=$?
+chk "a non-object named hook, a non-boolean enabled and a non-list event fail" \
+  '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks.json: '"'"'broken'"'"' is [], not an object" && has "FAIL  .agents/hooks.json: mvp-harness.enabled is \"yes\"" && has "FAIL  .agents/hooks.json: mvp-harness.Stop is {}, not a list"'
+cp -p "$WORK/ah1.real" "$AH1"
+ag_edit "$AH1" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "python3 ./hooks/no-such-hook.py"}]'; agdoc "$A1"; rc=$?
+chk "a command running a missing script fails, resolved below .agents/" '[ "$rc" -eq 1 ] && has "runs .agents/hooks/no-such-hook.py, which does not exist"'
+cp -p "$WORK/ah1.real" "$AH1"
+chmod -x "$AG1"; agdoc "$A1"; rc=$?; chmod +x "$AG1"
+chk "a non-executable .agents/hooks/ag-hook.py fails" '[ "$rc" -eq 1 ] && has "FAIL  not executable: .agents/hooks/ag-hook.py"'
+printf 'x = (\n' >> "$AG1"; agdoc "$A1"; rc=$?
+chk "an edited ag-hook.py that no longer parses fails" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks/ag-hook.py was edited and no longer parses"'
+cp -p "$WORK/ag1.real" "$AG1"; agdoc "$A1"; rc=$?
+chk "control: restored, exit 0" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog"'
+# An unstamped script a command runs: it must parse, be a regular file and not be linked.
+ag_edit "$AH1" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "python3 ./hooks/local.py"}]'
+L1="$A1/.agents/hooks/local.py"
+printf 'x = (\n' > "$L1"; chmod +x "$L1"; agdoc "$A1"; rc=$?
+chk "an unstamped script that does not parse fails" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks/local.py does not parse"'
+rm -f "$L1"; mkdir "$L1"; agdoc "$A1"; rc=$?
+chk "a directory where the script goes fails" '[ "$rc" -eq 1 ] && has "runs .agents/hooks/local.py, which is not a regular file"'
+rmdir "$L1"; printf 'print(1)\n' > "$WORK/local-real.py"; chmod +x "$WORK/local-real.py"; ln -s "$WORK/local-real.py" "$L1"; agdoc "$A1"; rc=$?
+chk "a linked unstamped script fails, naming the link" '[ "$rc" -eq 1 ] && has "runs .agents/hooks/local.py, reached through the link .agents/hooks/local.py"'
+rm -f "$L1"; printf 'print(1)\n' > "$L1"; chmod +x "$L1"; agdoc "$A1"; rc=$?
+chk "control: an executable unstamped script that parses passes" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog"'
+rm -f "$L1"; cp -p "$WORK/ah1.real" "$AH1"
+
+hdr "Antigravity hooks: --remove"
+A3="$WORK/ag-rm"; mkfix "$A3"; agopt "$A3"; agopt "$A3" --remove; rc=$?
+chk "untouched .agents/hooks.json and ag-hook.py are deleted" '[ "$rc" -eq 0 ] && [ ! -e "$A3/.agents/hooks.json" ] && [ ! -e "$A3/.agents/hooks" ]'
+A4="$WORK/ag-rm-edited"; mkfix "$A4"; mkdir -p "$A4/.agents"
+printf '{"my-lint": {"Stop": [{"type": "command", "command": "./my-lint.sh"}]}}\n' > "$A4/.agents/hooks.json"
+git -C "$A4" add -A; git -C "$A4" commit -qm own; agopt "$A4"; AJ4="$A4/.agents/hooks.json"
+ag_edit "$AJ4" 'next(h for h in d["mvp-harness"]["SessionStart"] if h["command"].endswith("bead-mirror-session"))["timeout"] = 30'
+agopt "$A4" --remove; rc=$?
+chk "exit 0; the repo's own hook and the edited harness handler stay, unedited harness handlers go" \
+  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$AJ4" | LC_ALL=C sort)" = "$(printf "my-lint.Stop ./my-lint.sh\nmvp-harness.SessionStart %s\n" "$(ag_sub bead-mirror-session)" | LC_ALL=C sort)" ]'
+chk "the edited handler is reported kept" 'grep -qF "KEPT mvp-harness.SessionStart $(ag_sub bead-mirror-session) in .agents/hooks.json" "$WORK/log"'
+chk "the kept handler keeps ag-hook.py, .claude/hooks/bead-mirror-session.sh and bead-mirror.py" \
+  '[ -f "$A4/.agents/hooks/ag-hook.py" ] && [ -f "$A4/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$A4/.claude/hooks/bead-mirror.py" ]'
+chk "control: hooks no remaining command reaches are deleted" '[ ! -e "$A4/.claude/hooks/bd-prime.sh" ] && [ ! -e "$A4/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$A4/.harness-manifest.txt" ]'
+
+hdr "Antigravity hooks: --remove after a fresh adopt and one edited handler"
+A11="$WORK/ag-rm-one"; mkfix "$A11"; agopt "$A11"; AJ11="$A11/.agents/hooks.json"
+ag_edit "$AJ11" 'next(h for g in d["mvp-harness"]["PreToolUse"] for h in g["hooks"] if h["command"].endswith("block-dangerous-commands"))["timeout"] = 30'
+agopt "$A11" --remove; rc=$?
+chk "exit 0; the other harness handlers are stripped, only the edited one is left" \
+  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$AJ11")" = "mvp-harness.PreToolUse $(ag_sub block-dangerous-commands)" ]'
+chk "it keeps ag-hook.py and block-dangerous-commands.sh; the other adapter hooks go" \
+  '[ -f "$A11/.agents/hooks/ag-hook.py" ] && [ -f "$A11/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$A11/.claude/hooks/bd-prime.sh" ] && [ ! -e "$A11/.claude/hooks/bead-mirror-session.sh" ] && [ ! -e "$A11/.claude/hooks/block-generated-edits.sh" ] && [ ! -e "$A11/.claude/hooks/autopilot-branch-guard.sh" ]'
+
+hdr "Antigravity hooks: --remove keeps what an indirect ag-hook.py call may run"
+A6="$WORK/ag-indirect"; mkfix "$A6"; agopt "$A6"
+ag_edit "$A6/.agents/hooks.json" 'next(h for h in d["mvp-harness"]["SessionStart"] if h["command"].endswith("bead-mirror-session"))["command"] = "sh -c \"cd . && python3 ./hooks/ag-hook.py bead-mirror-session\""'
+agopt "$A6" --remove; rc=$?
+chk "exit 0; the edited sh -c handler keeps ag-hook.py, bead-mirror-session.sh and bead-mirror.py" \
+  '[ "$rc" -eq 0 ] && ag_cmds "$A6/.agents/hooks.json" | grep -qF "sh -c" && [ -f "$A6/.agents/hooks/ag-hook.py" ] && [ -f "$A6/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$A6/.claude/hooks/bead-mirror.py" ]'
+
+hdr "Antigravity hooks: preflight refuses a linked or mistyped hook destination before writing"
+OUTSIDE="$WORK/ag-outside"; mkdir -p "$OUTSIDE/d"; printf '{}\n' > "$OUTSIDE/f.json"
+outside(){ (cd "$OUTSIDE" && find . -printf '%p %y %s\n' | LC_ALL=C sort && cat f.json); }
+i=0
+for case in hooks.json-link hooks-link ag-hook.py-link template-new-link hooks.json-dir; do
+  i=$((i+1)); P="$WORK/ag-pre$i"; mkfix "$P"; mkdir -p "$P/.agents"
+  case "$case" in
+    hooks.json-link) ln -s "$OUTSIDE/f.json" "$P/.agents/hooks.json" ;;
+    hooks-link) ln -s "$OUTSIDE/d" "$P/.agents/hooks" ;;
+    ag-hook.py-link) mkdir -p "$P/.agents/hooks"; ln -s "$OUTSIDE/f.json" "$P/.agents/hooks/ag-hook.py" ;;
+    template-new-link) ln -s "$OUTSIDE/f.json" "$P/.agents/hooks.json.template-new" ;;
+    hooks.json-dir) mkdir -p "$P/.agents/hooks.json" ;;
+  esac
+  before="$(snap "$P")"; ob="$(outside)"
+  agopt "$P"; rc=$?
+  chk "$case: refused (exit 1) before any write, in the repo or through the link" \
+    '[ "$rc" -eq 1 ] && grep -q "preflight refused" "$WORK/log" && grep -qE "is a link|is not a regular file" "$WORK/log" && [ "$(snap "$P")" = "$before" ] && [ "$(outside)" = "$ob" ]'
+done
+
+hdr "Antigravity hooks: a handler under one matcher does not stand in for it under another"
+A5="$WORK/ag-matcher"; mkfix "$A5"; mkdir -p "$A5/.agents"
+cat > "$A5/.agents/hooks.json" <<'JSON'
+{"mvp-harness": {"PreToolUse": [{"matcher": "write_file", "hooks": [{"type": "command", "command": "python3 ./hooks/ag-hook.py autopilot-branch-guard", "timeout": 10}]}]}}
+JSON
+git -C "$A5" add -A; git -C "$A5" commit -qm own; agopt "$A5"; rc=$?
+in_matcher(){ python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["mvp-harness"]
+print(sum(h["command"] == sys.argv[3] for g in d.get("PreToolUse", []) if g["matcher"] == sys.argv[2] for h in g["hooks"]))
+PY
+}
+chk "autopilot-branch-guard added under the template's matcher, the repo's write_file one kept" \
+  '[ "$rc" -eq 0 ] && [ "$(in_matcher "$A5/.agents/hooks.json" "$WM" "$(ag_sub autopilot-branch-guard)")" = 1 ] && [ "$(in_matcher "$A5/.agents/hooks.json" write_file "$(ag_sub autopilot-branch-guard)")" = 1 ]'
+
+hdr "Antigravity hooks: an invalid .agents/hooks.json is refused by merge, doctor and --remove; repaired, it merges"
+i=0
+for bad in '{"mine": {"PreToolUse": [{"matcher": "x", "hooks": 3}]}}' '{"mine": {"Stop": [{"type": "command"}]}}' '{"mine": {"limit": 1e400}}'; do
+  i=$((i+1)); B="$WORK/ag-bad$i"; mkfix "$B"; mkdir -p "$B/.agents"; printf '%s\n' "$bad" > "$B/.agents/hooks.json"
+  git -C "$B" add -A; git -C "$B" commit -qm own; sb="$(sha256sum < "$B/.agents/hooks.json")"
+  agopt "$B"; rc=$?
+  chk "[$bad] adopt: exit 0, the file kept byte for byte, warned, nothing recorded" \
+    '[ "$rc" -eq 0 ] && [ "$(sha256sum < "$B/.agents/hooks.json")" = "$sb" ] && grep -q ".agents/hooks.json: not a JSON object" "$WORK/log" && [ -z "$(agrows "$B")" ]'
+  agdoc "$B"; rc=$?
+  chk "[$bad] doctor: exit 1, .agents/hooks.json fails, no PASS for it" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks.json" && ! has "PASS  .agents/hooks.json"'
+  agopt "$B" --remove; rc=$?
+  chk "[$bad] --remove refuses, nothing changed" \
+    '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && [ -f "$B/.harness-manifest.txt" ] && [ "$(sha256sum < "$B/.agents/hooks.json")" = "$sb" ]'
+  printf '{"mine": {"Stop": [{"type": "command", "command": "./mine.sh"}]}}\n' > "$B/.agents/hooks.json"
+  agopt "$B"; rc=$?
+  chk "[$bad] repaired: re-running the same release merges every harness handler in" \
+    '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$B/.agents/hooks.json" | grep -c "ag-hook.py")" = "$NH" ] && [ "$(agrows "$B" | wc -l | tr -d " ")" = "$NH" ]'
+done
+
+hdr "Antigravity hooks: an update that drops them keeps ag-hook.py while a kept config calls it"
+PNO="$WORK/plugin-noag"; cp -r "$PAG" "$PNO"; rm -r "$PNO/template/agents/hooks" "$PNO/template/agents/hooks.json"; PC="$PNO" regen
+nopt(){ CLAUDE_PLUGIN_ROOT="$PNO" CLAUDE_PROJECT_DIR="$1" bash "$PNO/scripts/install-harness.sh" --update >"$WORK/log" 2>&1; }
+A7="$WORK/ag-drop-merged"; mkfix "$A7"; mkdir -p "$A7/.agents"
+printf '{"my-lint": {"Stop": [{"type": "command", "command": "./my-lint.sh"}]}}\n' > "$A7/.agents/hooks.json"
+git -C "$A7" add -A; git -C "$A7" commit -qm own; agopt "$A7"; nopt "$A7"; rc=$?
+chk "a merged .agents/hooks.json: exit 0, ag-hook.py left in place and reported" \
+  '[ "$rc" -eq 0 ] && [ -f "$A7/.agents/hooks/ag-hook.py" ] && grep -qF ".agents/hooks/ag-hook.py (removed from harness but still called by a retained hook config" "$WORK/log"'
+A8="$WORK/ag-drop-untouched"; mkfix "$A8"; agopt "$A8"; cp "$A8/.agents/hooks.json" "$AT.a8"; rows8="$(agrows "$A8")"
+# Stamp digest equal to the file's bytes: still never retired by its hash.
+h="$(sha256sum < "$A8/.agents/hooks.json" | cut -d' ' -f1)"
+awk -F'\t' -v h="$h" 'BEGIN { OFS = "\t" } $1 == "agents/hooks.json" { $2 = h } { print }' "$A8/.harness-manifest.txt" > "$WORK/m8" && cp "$WORK/m8" "$A8/.harness-manifest.txt"
+nopt "$A8"; rc=$?
+chk "an untouched .agents/hooks.json is not retired: it, its rows and ag-hook.py stay, reported" \
+  '[ "$rc" -eq 0 ] && cmp -s "$A8/.agents/hooks.json" "$AT.a8" && [ -x "$A8/.agents/hooks/ag-hook.py" ] && [ "$(agrows "$A8")" = "$rows8" ] && grep -qF ".agents/hooks.json (no longer part of the harness" "$WORK/log"'
+rm -f "$AT.a8"
+A8B="$WORK/ag-drop-absent"; mkfix "$A8B"; agopt "$A8B"; rm "$A8B/.agents/hooks.json"; nopt "$A8B"; rc=$?
+chk "control: with no .agents/hooks.json calling it, ag-hook.py is retired" '[ "$rc" -eq 0 ] && [ ! -e "$A8B/.agents/hooks/ag-hook.py" ]'
+
+hdr "Antigravity hooks: hook names and matchers with spaces, tabs and dots round-trip"
+PNM="$WORK/plugin-names"; cp -r "$PAG" "$PNM"
+python3 - "$PNM/template/agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+h = d.pop("mvp-harness")
+for g in h["PreToolUse"]:
+    g["matcher"] = "run.command @50%\tx" if g["matcher"] == "run_command" else g["matcher"]
+d["mvp harness\tv1.2 @x%"] = {"enabled": True, **h}
+json.dump(d, open(p, "w"), indent=2)
+PY
+PC="$PNM" regen
+nmopt(){ CLAUDE_PLUGIN_ROOT="$PNM" CLAUDE_PROJECT_DIR="$1" bash "$PNM/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
+A9="$WORK/ag-names"; mkfix "$A9"; mkdir -p "$A9/.agents"
+printf '{"my-lint": {"Stop": [{"type": "command", "command": "./my-lint.sh"}]}}\n' > "$A9/.agents/hooks.json"
+git -C "$A9" add -A; git -C "$A9" commit -qm own; nmopt "$A9"; rc=$?
+names_ok(){ python3 -B - "$PNM/scripts/lib/merge-settings.py" "$A9/.harness-wiring.txt" <<'PY'
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location("ms", sys.argv[1]); ms = importlib.util.module_from_spec(sp); sp.loader.exec_module(ms)
+want = "mvp harness\tv1.2 @x%"
+seen = set()
+for line in open(sys.argv[2]):
+    r = line.rstrip("\n").split("\t")
+    if r[0] not in ("settings-hook", "settings-key") or not r[1].startswith(".agents/hooks.json "):
+        continue
+    assert len(r) == 3, r
+    tok = r[1].split(" ")[1]
+    name, *rest = ms.decode_ag_key(tok) if r[0] == "settings-key" else ms.decode_ag_hook_event(tok)[:3]
+    assert name == want, name
+    seen.add((r[0], tuple(rest)))
+assert ("settings-key", ("enabled",)) in seen, seen
+assert ("settings-hook", ("PreToolUse", "run.command @50%\tx")) in seen, seen
+PY
+}
+chk "merge: exit 0, every handler and the enabled key recorded under tokens that decode to the names" \
+  '[ "$rc" -eq 0 ] && [ "$(agrows "$A9" | wc -l | tr -d " ")" = "$((NH + 1))" ] && names_ok'
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PNM" CLAUDE_PROJECT_DIR="$A9" bash "$PNM/scripts/doctor.sh" >"$WORK/dlog" 2>&1; rc=$?
+chk "doctor: exit 0, every recorded row present" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && ! has "wiring: settings-" && has "PASS  wiring record: "'
+nmopt "$A9" --remove; rc=$?
+chk "--remove: exit 0, only the repo's own hook is left" \
+  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$A9/.agents/hooks.json")" = "my-lint.Stop ./my-lint.sh" ] && python3 -c "import json,sys; sys.exit(list(json.load(open(sys.argv[1]))) != [\"my-lint\"])" "$A9/.agents/hooks.json"'
+
+hdr "Antigravity hooks: a removed handler stays removed when the template respells it"
+A10="$WORK/ag-respell"; mkfix "$A10"; agopt "$A10"
+ag_edit "$A10/.agents/hooks.json" 'd["mvp-harness"]["SessionStart"] = [h for h in d["mvp-harness"]["SessionStart"] if not h["command"].endswith(" bd-prime")]'
+PRS="$WORK/plugin-respell"; cp -r "$PAG" "$PRS"
+ag_edit "$PRS/template/agents/hooks.json" 'next(h for h in d["mvp-harness"]["SessionStart"] if h["command"].endswith(" bd-prime"))["command"] = "python3 hooks/ag-hook.py bd-prime"'
+PC="$PRS" regen
+CLAUDE_PLUGIN_ROOT="$PRS" CLAUDE_PROJECT_DIR="$A10" bash "$PRS/scripts/install-harness.sh" --update >"$WORK/log" 2>&1; rc=$?
+chk "exit 0; bd-prime not brought back under the new spelling, reported kept removed" \
+  '[ "$rc" -eq 0 ] && ! ag_cmds "$A10/.agents/hooks.json" | grep -q "ag-hook.py bd-prime" && grep -q "removed by the repo; kept removed" "$WORK/log"'
+
+hdr "Antigravity hooks: a repo's own script in .agents/hooks keeps its mode"
+A12="$WORK/ag-mode"; mkfix "$A12"; mkdir -p "$A12/.agents/hooks"; printf 'print(1)\n' > "$A12/.agents/hooks/user.py"; chmod 644 "$A12/.agents/hooks/user.py"
+git -C "$A12" add -A; git -C "$A12" commit -qm own; agopt "$A12"; rc=$?
+chk "adopt: exit 0, ag-hook.py executable, the repo's user.py not" '[ "$rc" -eq 0 ] && [ -x "$A12/.agents/hooks/ag-hook.py" ] && [ ! -x "$A12/.agents/hooks/user.py" ]'
+agopt "$A12" --update; rc=$?
+chk "update: user.py still not executable" '[ "$rc" -eq 0 ] && [ ! -x "$A12/.agents/hooks/user.py" ]'
+
+hdr "Antigravity hooks: a legal name holding .. is checked, never skipped"
+PDD="$WORK/plugin-dotdot"; cp -r "$PAG" "$PDD"; printf 'print(1)\n' > "$PDD/template/agents/hooks/test..py"; PC="$PDD" regen
+for case in dir link; do
+  P="$WORK/ag-dotdot-$case"; mkfix "$P"; mkdir -p "$P/.agents/hooks"
+  if [ "$case" = dir ]; then mkdir "$P/.agents/hooks/test..py"; else ln -s "$OUTSIDE/f.json" "$P/.agents/hooks/test..py"; fi
+  before="$(snap "$P")"; ob="$(outside)"
+  CLAUDE_PLUGIN_ROOT="$PDD" CLAUDE_PROJECT_DIR="$P" bash "$PDD/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
+  chk "a $case at .agents/hooks/test..py (incoming test..py): preflight refuses before any write" \
+    '[ "$rc" -eq 1 ] && grep -q "preflight refused" "$WORK/log" && grep -q "test\.\.py" "$WORK/log" && [ "$(snap "$P")" = "$before" ] && [ "$(outside)" = "$ob" ]'
+done
+
+hdr "Antigravity hooks: an invalid template agents/hooks.json is refused before copying"
+P1E="$WORK/plugin-1e400"; cp -r "$PAG" "$P1E"
+python3 - "$P1E/template/agents/hooks.json" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+open(p, "w").write('{"x": {"limit": 1e400},' + t.lstrip()[1:])
+PY
+PC="$P1E" regen
+P="$WORK/ag-tpl-1e400"; mkfix "$P"; before="$(snap "$P")"
+CLAUDE_PLUGIN_ROOT="$P1E" CLAUDE_PROJECT_DIR="$P" bash "$P1E/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
+chk "refused in preflight (exit 1), nothing copied or stamped" \
+  '[ "$rc" -eq 1 ] && grep -q "template.s agents/hooks.json is not a valid Antigravity hooks file" "$WORK/log" && [ "$(snap "$P")" = "$before" ] && [ ! -e "$P/.harness-manifest.txt" ]'
+
+hdr "Antigravity hooks: --remove reads only a regular, valid .agents/hooks.json"
+A13="$WORK/ag-rm-fifo"; mkfix "$A13"; agopt "$A13"; cp -p "$A13/.agents/hooks.json" "$WORK/ah13.real"
+rm "$A13/.agents/hooks.json"; mkfifo "$A13/.agents/hooks.json"
+timeout 60 bash -c 'CLAUDE_PLUGIN_ROOT="$1" CLAUDE_PROJECT_DIR="$2" bash "$1/scripts/install-harness.sh" --remove' _ "$PAG" "$A13" >"$WORK/log" 2>&1; rc=$?
+chk "a FIFO at .agents/hooks.json: refused at once (no hang), nothing changed" \
+  '[ "$rc" -eq 1 ] && grep -q "not a regular file" "$WORK/log" && [ -p "$A13/.agents/hooks.json" ] && [ -f "$A13/.harness-manifest.txt" ]'
+rm "$A13/.agents/hooks.json"; python3 - "$WORK/ah13.real" "$A13/.agents/hooks.json" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write('{"x": {"limit": 1e400},' + t.lstrip()[1:])
+PY
+h="$(sha256sum < "$A13/.agents/hooks.json" | cut -d' ' -f1)"
+awk -F'\t' -v h="$h" 'BEGIN { OFS = "\t" } $1 == "agents/hooks.json" { $2 = h } { print }' "$A13/.harness-manifest.txt" > "$WORK/m13" && cp "$WORK/m13" "$A13/.harness-manifest.txt"
+agopt "$A13" --remove; rc=$?
+chk "a stamped .agents/hooks.json with 1e400 (stamp matching): refused, not deleted unread" \
+  '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && [ -f "$A13/.agents/hooks.json" ] && [ -f "$A13/.harness-manifest.txt" ]'
+
+hdr "Antigravity hooks: --remove keeps every hook a nested ag-hook.py call may run"
+A14="$WORK/ag-nested"; mkfix "$A14"; agopt "$A14"
+ag_edit "$A14/.agents/hooks.json" 'next(h for h in d["mvp-harness"]["SessionStart"] if h["command"].endswith(" bd-prime"))["command"] = "python3 ./hooks/ag-hook.py bd-prime \"$(python3 ./hooks/ag-hook.py bead-mirror-session)\""'
+agopt "$A14" --remove; rc=$?
+chk "exit 0; keeps ag-hook.py, bd-prime.sh, bead-mirror-session.sh and bead-mirror.py" \
+  '[ "$rc" -eq 0 ] && [ -f "$A14/.agents/hooks/ag-hook.py" ] && [ -f "$A14/.claude/hooks/bd-prime.sh" ] && [ -f "$A14/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$A14/.claude/hooks/bead-mirror.py" ]'
+
+hdr "Retirement keeps a dropped hook a linked or uninspectable config may call"
+PDROP="$WORK/plugin-drop"; cp -r "$PC" "$PDROP"; rm "$PDROP/template/claude/hooks/block-dangerous-commands.sh"; PC="$PDROP" regen
+R1="$WORK/drop-linked"; mkfix "$R1"; adopt "$R1"
+mv "$R1/.claude/settings.json" "$WORK/r1-settings.json"; ln -s "$WORK/r1-settings.json" "$R1/.claude/settings.json"
+CLAUDE_PLUGIN_ROOT="$PDROP" CLAUDE_PROJECT_DIR="$R1" bash "$PDROP/scripts/install-harness.sh" --update >"$WORK/log" 2>&1; rc=$?
+chk "a linked .claude/settings.json: the dropped block-dangerous-commands.sh stays, reported" \
+  '[ "$rc" -eq 0 ] && [ -f "$R1/.claude/hooks/block-dangerous-commands.sh" ] && grep -qF ".claude/hooks/block-dangerous-commands.sh (removed from harness but still called by a retained hook config" "$WORK/log"'
+R2="$WORK/retained-links"; mkdir -p "$R2/.claude/hooks" "$WORK/r2-out"
+printf 'claude/hooks/a.sh\t%s\nclaude/hooks/b.sh\t%s\n' "$(printf 0 | sha256sum | cut -d' ' -f1)" "$(printf 0 | sha256sum | cut -d' ' -f1)" > "$R2/.harness-manifest.txt"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bash .claude/hooks/a.sh"}]}]}}\n' > "$R2/.claude/settings.json"
+printf 'exec bash .claude/hooks/b.sh\n' > "$WORK/r2-out/a.sh"; printf 'x\n' > "$R2/.claude/hooks/b.sh"
+ln -s "$WORK/r2-out/a.sh" "$R2/.claude/hooks/a.sh"; : > "$WORK/r2-new"
+retained(){ python3 -B "$PC/scripts/lib/remove-harness.py" --retained-hooks "$R2" "$WORK/r2-new"; }
+chk "--retained-hooks: a linked hook script is not read (b.sh, named only behind the link, not kept)" '[ "$(retained)" = ".claude/hooks/a.sh" ]'
+rm "$R2/.claude/hooks/a.sh"; cp "$WORK/r2-out/a.sh" "$R2/.claude/hooks/a.sh"
+chk "control: the same script as a regular file keeps b.sh" '[ "$(retained | tr "\n" " ")" = ".claude/hooks/a.sh .claude/hooks/b.sh " ]'
+mv "$R2/.claude/hooks" "$WORK/r2-hooks"; ln -s "$WORK/r2-hooks" "$R2/.claude/hooks"
+chk "--retained-hooks: a linked .claude/hooks is not read through" '[ "$(retained)" = ".claude/hooks/a.sh" ]'
+
+hdr "Antigravity hooks: a command with U+2028 round-trips; a malformed row fails doctor and --remove"
+PLS="$WORK/plugin-lsep"; cp -r "$PAG" "$PLS"
+ag_edit "$PLS/template/agents/hooks.json" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime --note a b", "timeout": 10}]'
+PC="$PLS" regen
+A15="$WORK/ag-lsep"; mkfix "$A15"; mkdir -p "$A15/.agents"
+printf '{"my-lint": {"Stop": [{"type": "command", "command": "./my-lint.sh"}]}}\n' > "$A15/.agents/hooks.json"
+git -C "$A15" add -A; git -C "$A15" commit -qm own
+CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
+chk "merge: exit 0, the U+2028 handler recorded on one wiring line" \
+  '[ "$rc" -eq 0 ] && [ "$(grep -c "a%E2%80%A8b" "$A15/.harness-wiring.txt")" = 1 ] && [ "$(agrows "$A15" | wc -l | tr -d " ")" = "$((NH + 1))" ]'
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/doctor.sh" >"$WORK/dlog" 2>&1; rc=$?
+chk "doctor: exit 0, every recorded row present" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && ! has "wiring: settings-"'
+cp "$A15/.harness-wiring.txt" "$WORK/w15"
+printf 'settings-hook\t.agents/hooks.json mvp-harness.SessionStart\t%s\n' "$(printf x | sha256sum | cut -d' ' -f1)" >> "$A15/.harness-wiring.txt"
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/doctor.sh" >"$WORK/dlog" 2>&1; rc=$?
+chk "a row with an event token and no command: doctor fails" '[ "$rc" -eq 1 ] && grep -q "FAIL  .harness-wiring.txt:[0-9]*: malformed settings-hook row" "$WORK/dlog"'
+CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/install-harness.sh" --remove >"$WORK/log" 2>&1; rc=$?
+chk "the same row: --remove refuses, nothing changed" '[ "$rc" -eq 1 ] && grep -q "is malformed" "$WORK/log" && [ -f "$A15/.harness-manifest.txt" ]'
+cp "$WORK/w15" "$A15/.harness-wiring.txt"
+CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/install-harness.sh" --remove >"$WORK/log" 2>&1; rc=$?
+chk "restored: --remove strips the U+2028 handler too, only the repo's hook is left" \
+  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$A15/.agents/hooks.json")" = "my-lint.Stop ./my-lint.sh" ]'
+
+hdr "Antigravity hooks: a command the template repeats keeps its multiplicity"
+PMU="$WORK/plugin-multi"; cp -r "$PAG" "$PMU"
+ag_edit "$PMU/template/agents/hooks.json" 'd["mvp-harness"]["SessionStart"] = [h for h in d["mvp-harness"]["SessionStart"] if not h["command"].endswith(" bd-prime")] + [{"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime", "timeout": t} for t in (10, 20)]'
+PC="$PMU" regen
+A16="$WORK/ag-multi"; mkfix "$A16"
+CLAUDE_PLUGIN_ROOT="$PMU" CLAUDE_PROJECT_DIR="$A16" bash "$PMU/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
+chk "adopt: two rows, one per occurrence" \
+  '[ "$rc" -eq 0 ] && agrows "$A16" | grep -qF "$(agid mvp-harness SessionStart "" "$(ag_sub bd-prime)")	" && agrows "$A16" | grep -qF "$(agid mvp-harness SessionStart "" "$(ag_sub bd-prime)" 1)	"'
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PMU" CLAUDE_PROJECT_DIR="$A16" bash "$PMU/scripts/doctor.sh" >"$WORK/dlog" 2>&1; rc=$?
+chk "doctor: both occurrences present as recorded" '[ "$rc" -eq 0 ] && ! has "wiring: settings-"'
+ag_edit "$A16/.agents/hooks.json" 'next(h for h in d["mvp-harness"]["SessionStart"] if h["command"].endswith(" bd-prime") and h["timeout"] == 10)["timeout"] = 15'
+CLAUDE_PLUGIN_ROOT="$PMU" CLAUDE_PROJECT_DIR="$A16" bash "$PMU/scripts/install-harness.sh" --remove >"$WORK/log" 2>&1; rc=$?
+chk "--remove: the untouched timeout-20 occurrence goes, only the edited one (15) stays" \
+  '[ "$rc" -eq 0 ] && [ "$(python3 -c "import json,sys; print([h[\"timeout\"] for h in json.load(open(sys.argv[1]))[\"mvp-harness\"][\"SessionStart\"]])" "$A16/.agents/hooks.json")" = "[15]" ]'
+
+hdr "Antigravity hooks: the doctor resolves nested hook paths and sh -c"
+for c in 'python3 ./hooks/team/missing.py' 'sh -c "./hooks/missing.py"'; do
+  ag_edit "$AH1" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": sys.argv[3]}]' "$c"; agdoc "$A1"; rc=$?
+  want=".agents/hooks/team/missing.py"; case "$c" in sh*) want=".agents/hooks/missing.py" ;; esac
+  chk "[$c] a missing script fails" '[ "$rc" -eq 1 ] && has "runs $want, which does not exist"'
+  cp -p "$WORK/ah1.real" "$AH1"
+done
+
+for case in 'bash -c "python3 \"./hooks/team/missing.py\""|1' 'python3 -W ignore ./hooks/team/missing.py|1' 'bash -eo pipefail -c "./hooks/team/missing.py"|1' \
+            'python3 -c "./hooks/missing.py"|0' 'python3 -Im hooks.missing ./hooks/missing.py|0'; do
+  c="${case%|*}"; w="${case##*|}"
+  ag_edit "$AH1" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": sys.argv[3]}]' "$c"; agdoc "$A1"; rc=$?
+  if [ "$w" = 1 ]; then chk "[$c] the missing script it runs fails" '[ "$rc" -eq 1 ] && has "runs .agents/hooks/team/missing.py, which does not exist"'
+  else chk "[$c] inline code or a module is not a script path: exit 0" '[ "$rc" -eq 0 ] && ! has "does not exist"'; fi
+  cp -p "$WORK/ah1.real" "$AH1"
+done
+
+hdr "Antigravity hooks: a repo-owned .agents/hooks.json is never deleted"
+agown(){ git -C "$1" add -A; git -C "$1" commit -qm own; }
+O1="$WORK/ag-own-identical"; mkfix "$O1"; mkdir -p "$O1/.agents"; cp "$AT" "$O1/.agents/hooks.json"; agown "$O1"; agopt "$O1"; rc=$?
+chk "byte-identical to the template: adopt records nothing and leaves the bytes" '[ "$rc" -eq 0 ] && [ -z "$(agrows "$O1")" ] && cmp -s "$O1/.agents/hooks.json" "$AT"'
+agopt "$O1" --remove; rc=$?
+chk "--remove: exit 0, the byte-identical repo file is intact" '[ "$rc" -eq 0 ] && cmp -s "$O1/.agents/hooks.json" "$AT" && [ ! -e "$O1/.harness-manifest.txt" ]'
+O2="$WORK/ag-own-identical-drop"; mkfix "$O2"; mkdir -p "$O2/.agents"; cp "$AT" "$O2/.agents/hooks.json"; agown "$O2"; agopt "$O2"; nopt "$O2"; rc=$?
+chk "an update that drops it from the template leaves the byte-identical repo file and ag-hook.py" \
+  '[ "$rc" -eq 0 ] && cmp -s "$O2/.agents/hooks.json" "$AT" && [ -f "$O2/.agents/hooks/ag-hook.py" ]'
+# A repo-owned key the template carries too: after the merge the bytes are the template's.
+PEN="$WORK/plugin-enabled"; cp -r "$PAG" "$PEN"
+python3 - "$PEN/template/agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["mvp-harness"] = {"enabled": True, **d["mvp-harness"]}
+with open(p, "w") as fh:
+    json.dump(d, fh, indent=2); fh.write("\n")
+PY
+PC="$PEN" regen
+enopt(){ CLAUDE_PLUGIN_ROOT="$PEN" CLAUDE_PROJECT_DIR="$1" bash "$PEN/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
+O3="$WORK/ag-own-key"; mkfix "$O3"; mkdir -p "$O3/.agents"; printf '{"mvp-harness": {"enabled": true}}\n' > "$O3/.agents/hooks.json"; agown "$O3"; enopt "$O3"; rc=$?
+chk "a repo-owned key: the merge result is byte-identical to the template, only the handlers recorded, no .template-new" \
+  '[ "$rc" -eq 0 ] && cmp -s "$O3/.agents/hooks.json" "$PEN/template/agents/hooks.json" && [ "$(agrows "$O3" | wc -l | tr -d " ")" = "$NH" ] && ! agrows "$O3" | grep -q "^settings-key" && [ ! -e "$O3/.agents/hooks.json.template-new" ]'
+enopt "$O3" --remove; rc=$?
+chk "--remove: exit 0, only the repo-owned key is left" \
+  '[ "$rc" -eq 0 ] && [ "$(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))" "$O3/.agents/hooks.json")" = "{\"mvp-harness\": {\"enabled\": true}}" ]'
+
+hdr "Antigravity hooks: a template with a lone surrogate is refused before copying"
+PSU="$WORK/plugin-surrogate"; cp -r "$PAG" "$PSU"
+ag_edit "$PSU/template/agents/hooks.json" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "python3 ./hooks/ag-hook.py \ud800"}]'
+PC="$PSU" regen; P="$WORK/ag-tpl-surrogate"; mkfix "$P"; before="$(snap "$P")"
+CLAUDE_PLUGIN_ROOT="$PSU" CLAUDE_PROJECT_DIR="$P" bash "$PSU/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
+chk "refused in preflight naming the string, nothing copied, merged or stamped" \
+  '[ "$rc" -eq 1 ] && grep -q "preflight refused" "$WORK/log" && grep -q "lone surrogate" "$WORK/log" && [ "$(snap "$P")" = "$before" ]'
+cp "$PSU/template/agents/hooks.json" "$AH1"; agdoc "$A1"; rc=$?
+chk "the doctor fails a repo file holding one, without a traceback" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks.json: the string" && ! has "Traceback"'
+cp -p "$WORK/ah1.real" "$AH1"
+
+hdr "a settings merge that crashes stops the installer before any payload file"
+# breakms <plugin> <anchor line> <code>: a copy of $PAG whose merge-settings.py runs <code> after <anchor line>.
+breakms(){ cp -r "$PAG" "$1"; python3 - "$1/scripts/lib/merge-settings.py" "$2" "$3" <<'PY'
+import sys
+p, a, code = sys.argv[1:4]; t = open(p).read()
+assert t.count("\n" + a + "\n") == 1, (t.count("\n" + a + "\n"), a)
+open(p, "w").write(t.replace("\n" + a + "\n", "\n" + a + "\n" + code + "\n"))
+PY
+}
+stopt(){ CLAUDE_PLUGIN_ROOT="$1" CLAUDE_PROJECT_DIR="$2" bash "$1/scripts/install-harness.sh" "${@:3}" >"$WORK/log" 2>&1; }
+PCR="$WORK/plugin-crash"; breakms "$PCR" "    if label == AG_LABEL:" "        raise OSError('probe: merge crashed')"
+P="$WORK/ag-crash"; mkfix "$P"; stopt "$PCR" "$P"; rc=$?
+chk "fresh adopt: exit non-zero naming the file, no stamp, no skill or payload file written" \
+  '[ "$rc" -ne 0 ] && grep -q ".agents/hooks.json: merging the harness entries failed" "$WORK/log" && [ ! -e "$P/.harness-manifest.txt" ] && [ ! -e "$P/.agents" ] && [ ! -e "$P/.claude" ] && [ ! -e "$P/AGENTS.md" ]'
+stopt "$PAG" "$P"; rc=$?
+chk "the fault removed: the re-run adopts cleanly, every handler recorded" \
+  '[ "$rc" -eq 0 ] && [ -f "$P/.harness-manifest.txt" ] && [ -f "$P/.agents/skills/grilling/SKILL.md" ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
+
+hdr "a settings file and its wiring rows are published together or not at all"
+# An update from a release without .agents/hooks.json brings the merge in.
+breakms "$WORK/plugin-before-publish" "    tmps, undo = [], None" "    if path.endswith('.agents/hooks.json'): raise OSError('probe: disk full')"
+breakms "$WORK/plugin-second-rename" "        os.replace(tmps[0], path)" "        if path.endswith('.agents/hooks.json'): tmps.insert(1, wiring + '.gone')"
+OWNJ='{"mine": {"Stop": [{"type": "command", "command": "./mine.sh"}]}}'
+ag_kept(){ if [ "$had" = own ]; then [ "$(cat "$P/.agents/hooks.json")" = "$OWNJ" ]; else [ ! -e "$P/.agents/hooks.json" ]; fi; }
+ag_cleaned(){ if [ "$had" = own ]; then [ "$(ag_cmds "$P/.agents/hooks.json")" = "mine.Stop ./mine.sh" ]; else [ ! -e "$P/.agents/hooks.json" ]; fi; }
+for case in before-publish second-rename; do for had in absent own; do
+  P="$WORK/ag-$case-$had"; mkfix "$P"
+  if [ "$had" = own ]; then mkdir -p "$P/.agents"; printf '%s\n' "$OWNJ" > "$P/.agents/hooks.json"; git -C "$P" add -A; git -C "$P" commit -qm own; fi
+  nopt "$P"; wb="$(cat "$P/.harness-wiring.txt")"; mb="$(cat "$P/.harness-manifest.txt")"
+  stopt "$WORK/plugin-$case" "$P" --update; rc=$?
+  chk "$case, .agents/hooks.json $had: exit non-zero; it, the wiring record and the stamp unchanged, no temporary file left" \
+    '[ "$rc" -ne 0 ] && grep -q "publishing the harness entries failed" "$WORK/log" && ag_kept && [ "$(cat "$P/.harness-wiring.txt")" = "$wb" ] && [ "$(cat "$P/.harness-manifest.txt")" = "$mb" ] && [ -z "$(find "$P" -maxdepth 2 -name ".*.tmp")" ]'
+  stopt "$PAG" "$P" --update; rc=$?
+  chk "$case, $had: the re-run records every handler" '[ "$rc" -eq 0 ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
+  stopt "$PAG" "$P" --remove; rc=$?
+  chk "$case, $had: --remove then cleans every one up" '[ "$rc" -eq 0 ] && ag_cleaned'
+done; done
+P="$WORK/ag-fresh-pubfail"; mkfix "$P"
+stopt "$WORK/plugin-before-publish" "$P"; rc=$?
+chk "fresh adopt failing on .agents/hooks.json publish: .claude hooks already laid & executable, .agents/skills still absent" \
+  '[ "$rc" -ne 0 ] && [ -f "$P/.claude/settings.json" ] && [ -x "$P/.claude/hooks/bd-prime.sh" ] && [ -x "$P/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$P/.agents/skills" ] && [ ! -e "$P/.harness-manifest.txt" ]'
+stopt "$PAG" "$P"; rc=$?
+chk "retrying fresh adopt after publish failure succeeds with zero skill clashes" \
+  '[ "$rc" -eq 0 ] && [ -f "$P/.harness-manifest.txt" ] && [ -f "$P/.agents/skills/grilling/SKILL.md" ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
+P="$WORK/ag-race"; mkdir -p "$P"; printf '{}\n' > "$P/hooks.json"; MS="$PAG/scripts/lib/merge-settings.py"; : > "$P/w"
+python3 -B "$MS" --stage "$P/new" "$P/hooks.json" "$AT" .agents/hooks.json "$P/w" > "$P/out"
+chk "--stage leaves the settings file alone" '[ "$(cat "$P/hooks.json")" = "{}" ] && [ -s "$P/new" ]'
+printf '{"late": {}}\n' > "$P/hooks.json"
+chk "--commit refuses a settings file edited since it was staged, both files unchanged" \
+  '! python3 -B "$MS" --commit "$P/new" "$P/out" "$P/hooks.json" "$P/w" 2>/dev/null && [ "$(cat "$P/hooks.json")" = "{\"late\": {}}" ] && [ ! -s "$P/w" ]'
+
+hdr "Antigravity hooks: --remove deletes only the file and named hook the installer created"
+ownrows(){ grep "^settings-owner	" "$1/.harness-wiring.txt" | cut -f2,3 | LC_ALL=C sort; }
+s64(){ printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+GROW=".agents/hooks.json group:mvp-harness	$(s64 group)"; FROW=".agents/hooks.json file	$(s64 file)"
+for case in absent empty empty-hook identical own-hook; do
+  P="$WORK/ag-owner-$case"; mkfix "$P"; J="$P/.agents/hooks.json"; mkdir -p "$P/.agents"; want=""; n="$NH"
+  case "$case" in
+    absent) want="$FROW"$'\n'"$GROW" ;;
+    empty) printf '{}\n' > "$J"; want="$GROW" ;;
+    empty-hook) printf '{"mvp-harness": {}}\n' > "$J" ;;
+    identical) cp "$AT" "$J"; n=0 ;;
+    own-hook) printf '{"mine": {}}\n' > "$J"; want="$GROW" ;;
+  esac
+  [ ! -e "$J" ] || cp "$J" "$WORK/owner.before"
+  git -C "$P" add -A; git -C "$P" commit -qm own --allow-empty; agopt "$P"; rc=$?
+  chk "$case: adopt records $n handlers and exactly what it created" \
+    '[ "$rc" -eq 0 ] && [ "$(agrows "$P" | grep -c .)" = "$n" ] && [ "$(ownrows "$P")" = "$want" ]'
+  agdoc "$P"; rc=$?
+  chk "$case: doctor exit 0, no wiring warning" '[ "$rc" -eq 0 ] && ! has "wiring: settings-" && has "PASS  wiring record: "'
+  agopt "$P" --update; rc=$?
+  chk "$case: an update leaves the ownership rows as they were" '[ "$rc" -eq 0 ] && [ "$(ownrows "$P")" = "$want" ]'
+  agopt "$P" --remove; rc=$?
+  if [ "$case" = absent ]; then chk "$case: --remove deletes the file" '[ "$rc" -eq 0 ] && [ ! -e "$J" ]'
+  else chk "$case: --remove leaves the file as the repo had it" '[ "$rc" -eq 0 ] && same_json "$J" "$WORK/owner.before"'; fi
+done
+P="$WORK/ag-owner-added"; mkfix "$P"; agopt "$P"
+ag_edit "$P/.agents/hooks.json" 'd["mine"] = {"Stop": [{"type": "command", "command": "true"}]}; d["mvp-harness"]["Stop"] = [{"type": "command", "command": "true"}]'
+agdoc "$P"; rc=$?
+chk "a hook the repo adds to a created file or named hook draws no ownership warning" '[ "$rc" -eq 0 ] && ! has "wiring: settings-owner"'
+ag_edit "$P/.agents/hooks.json" 'd["renamed"] = d.pop("mvp-harness")'; agdoc "$P"; rc=$?
+chk "a created named hook that is gone is a warning" '[ "$rc" -eq 0 ] && has "WARN  wiring: settings-owner group:mvp-harness in .agents/hooks.json is gone"'
+
+hdr "Antigravity hooks: a managed wrapper that calls ag-hook.py keeps what the adapter runs"
+PWR="$WORK/plugin-wrap"; cp -r "$PAG" "$PWR"
+printf '#!/usr/bin/env bash\nexec python3 ./hooks/ag-hook.py bead-mirror-session\n' > "$PWR/template/agents/hooks/wrap.sh"; chmod +x "$PWR/template/agents/hooks/wrap.sh"
+PC="$PWR" regen
+wropt(){ CLAUDE_PLUGIN_ROOT="$PWR" CLAUDE_PROJECT_DIR="$1" bash "$PWR/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
+for case in wrapper-only direct-and-wrapper; do
+  P="$WORK/ag-$case"; mkfix "$P"; wropt "$P"
+  ag_edit "$P/.agents/hooks.json" 'd["mine"] = {"Stop": [{"type": "command", "command": c} for c in sys.argv[3:]]}' ./hooks/wrap.sh \
+    $([ "$case" = wrapper-only ] || printf './hooks/ag-hook.py')
+  [ "$case" = wrapper-only ] || ag_edit "$P/.agents/hooks.json" 'd["mine"]["Stop"][1]["command"] = "python3 ./hooks/ag-hook.py bd-prime"; d["mine"]["Stop"].reverse()'
+  wropt "$P" --remove; rc=$?
+  chk "$case: --remove keeps the wrapper, ag-hook.py, bead-mirror-session.sh and bead-mirror.py" \
+    '[ "$rc" -eq 0 ] && [ -f "$P/.agents/hooks/wrap.sh" ] && [ -f "$P/.agents/hooks/ag-hook.py" ] && [ -f "$P/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$P/.claude/hooks/bead-mirror.py" ]'
+done
+
+hdr "Antigravity hooks: a template config that is a FIFO or a link is never opened"
+PFI="$WORK/plugin-fifo"; cp -r "$PAG" "$PFI"; FT="$PFI/template/agents/hooks.json"
+for case in fifo link; do
+  rm -f "$FT"; if [ "$case" = fifo ]; then mkfifo "$FT"; else ln -s "$AT" "$FT"; fi
+  got="$(timeout 20 python3 -B "$PFI/scripts/lib/remove-harness.py" --retained-hooks "$A1" "$A1/.harness-manifest.txt")"; rc=$?
+  chk "$case at template/agents/hooks.json: --retained-hooks returns at once, ag-hook.py retained" '[ "$rc" -eq 0 ] && printf "%s\n" "$got" | grep -qxF .agents/hooks/ag-hook.py'
+done
+
+hdr "--remove: the plugin's template is read through no link and may hold a malformed config"
+TO="$WORK/tpl-owner"; mkdir -p "$TO/.claude/hooks" "$TO/.codex/hooks"; : > "$TO/new"
+for f in .claude/hooks/bd-prime.sh .codex/hooks/bd-prime.sh; do printf 'x\n' > "$TO/$f"; printf '%s\t%s\n' "${f#.}" "$(s64 x)" >> "$TO/.harness-manifest.txt"; done
+cp "$PC/template/claude/settings.json" "$TO/.claude/settings.json"
+toret(){ python3 -B "$1/scripts/lib/remove-harness.py" --retained-hooks "$TO" "$TO/new" 2>"$WORK/err" | tr '\n' ' '; }
+chk "control: a template command keeps only its own side's hook" '[ "$(toret "$PC")" = ".claude/hooks/bd-prime.sh " ]'
+PTL="$WORK/plugin-tpl-link"; cp -r "$PC" "$PTL"; mv "$PTL/template" "$WORK/tpl-away"; ln -s "$WORK/tpl-away" "$PTL/template"
+chk "a linked template/: not read, both files of the name kept" '[ "$(toret "$PTL")" = ".claude/hooks/bd-prime.sh .codex/hooks/bd-prime.sh " ]'
+PTM="$WORK/plugin-tpl-malformed"; cp -r "$PAG" "$PTM"
+for bad in '{"hooks":{"Stop":[{"hooks":1}]}}' '{"hooks":{"Stop":[{"hooks":[1]}]}}' '{"hooks":{"Stop":1}}' '{"hooks":[]}' '[]'; do
+  printf '%s\n' "$bad" > "$PTM/template/claude/settings.json"; printf '%s\n' "$bad" > "$PTM/template/codex/hooks.json"
+  chk "template configs $bad: --retained-hooks answers conservatively, no traceback" \
+    '[ "$(toret "$PTM")" = ".claude/hooks/bd-prime.sh .codex/hooks/bd-prime.sh " ] && [ ! -s "$WORK/err" ]'
+done
+printf '{"hooks":{"Stop":[{"hooks":1}]}}\n' > "$PTM/template/claude/settings.json"
+P="$WORK/tpl-malformed-rm"; mkfix "$P"; agopt "$P"; stopt "$PTM" "$P" --remove; rc=$?
+chk "a template group whose hooks is 1: --remove exits 0 and finishes" \
+  '[ "$rc" -eq 0 ] && ! grep -q Traceback "$WORK/log" && [ ! -e "$P/.harness-manifest.txt" ] && [ ! -e "$P/.agents/hooks.json" ]'
+P="$WORK/repo-malformed-rm"; mkfix "$P"; agopt "$P"
+ag_edit "$P/.claude/settings.json" 'd["hooks"]["Stop"] = [{"hooks": 1}]'; stopt "$PAG" "$P" --remove; rc=$?
+chk "the same group in the repo's .claude/settings.json: --remove finishes and keeps it" \
+  '[ "$rc" -eq 0 ] && ! grep -q Traceback "$WORK/log" && [ ! -e "$P/.harness-manifest.txt" ] && grep -q "\"hooks\": 1" "$P/.claude/settings.json"'
+
+hdr "Antigravity hooks: a settings-key row naming an event, or a repeated row, fails doctor and --remove"
+A17="$WORK/ag-rows"; mkfix "$A17"; agopt "$A17"; AJ17="$A17/.agents/hooks.json"; W17="$A17/.harness-wiring.txt"; cp "$W17" "$WORK/w17"
+ag_edit "$AJ17" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "true"}]'; sb="$(sha256sum < "$AJ17")"
+sfp="$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1]))["mvp-harness"]["Stop"],sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$AJ17")"
+OJ=".agents/hooks.json"; s="$(s64 x)"
+for case in event-key duplicate owner-target owner-encoding owner-digest owner-wrong-fp owner-label owner-duplicate; do
+  cp "$WORK/w17" "$W17"
+  if [ "$case" = event-key ]; then printf 'settings-key\t.agents/hooks.json mvp-harness.Stop\t%s\n' "$sfp" >> "$W17"; dw="event name 'Stop' cannot be a settings-key"; rw="$dw"
+  elif [ "$case" = duplicate ]; then agrows "$A17" | head -n 1 >> "$W17"; dw="duplicate settings-hook row"; rw="duplicate wiring row settings-hook"
+  else
+    dw="malformed settings-owner row"; rw="is malformed"
+    case "$case" in
+      owner-target) row="$OJ folder	$s" ;;
+      owner-encoding) row="$OJ group:a%zz	$(s64 group)" ;;
+      owner-digest) row="$OJ group:other	abc" ;;
+      owner-wrong-fp) row="$OJ file	$(s64 group)" ;;
+      owner-label) row=".claude/settings.json file	$(s64 file)"; dw="unknown settings file: '.claude/settings.json'" ;;
+      owner-duplicate) row="$OJ file	$(s64 file)"; dw="duplicate settings-owner row"; rw="duplicate wiring row settings-owner" ;;
+    esac
+    printf 'settings-owner\t%s\n' "$row" >> "$W17"
+  fi
+  agdoc "$A17"; rc=$?
+  chk "$case row: the doctor fails it, named" '[ "$rc" -eq 1 ] && grep "FAIL  .harness-wiring.txt:[0-9]*: " "$WORK/dlog" | grep -qF "$dw"'
+  agopt "$A17" --remove; rc=$?
+  chk "$case row: --remove refuses, nothing changed" \
+    '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && grep -qF "$rw" "$WORK/log" && [ "$(sha256sum < "$AJ17")" = "$sb" ] && [ -f "$A17/.harness-manifest.txt" ]'
+done
+
+hdr "Codex hooks.json: early merge restoring old stamp bytes never overwrites local edits"
+PCX="$WORK/plugin-codex-restore"; cp -r "$PAG" "$PCX"
+X1='bash "$(git rev-parse --show-toplevel)/.codex/hooks/bd-prime.sh"'
+X2='bash "$(git rev-parse --show-toplevel)/.codex/hooks/block-dangerous-commands.sh"'
+python3 - "$PCX/template/codex/hooks.json" "$X1" "$X2" <<'PY'
+import json, sys
+d = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": sys.argv[3]}]}],
+               "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": sys.argv[2]}]}]}}
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+PC="$PCX" regen
+CX="$WORK/codex-restore"; mkfix "$CX"; stopt "$PCX" "$CX"
+python3 - "$CX/.codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+python3 - "$PCX/template/codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("PreToolUse")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+PC="$PCX" regen
+stopt "$PCX" "$CX" --update; rc=$?
+chk "update keeps PreToolUse even when merge restores old stamp bytes, writes .template-new" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX/.codex/hooks.json.template-new" ]'
+
+# Failure-and-retry Case 1: Antigravity publish fails during exact-byte restoration.
+CX2="$WORK/codex-restore-retry"; mkfix "$CX2"
+PCX1="$WORK/plugin-codex-restore-v1"; cp -r "$PAG" "$PCX1"
+python3 - "$PCX1/template/codex/hooks.json" "$X1" "$X2" <<'PY'
+import json, sys
+d = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": sys.argv[3]}]}],
+               "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": sys.argv[2]}]}]}}
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+PC="$PCX1" regen; stopt "$PCX1" "$CX2"
+python3 - "$CX2/.codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+PCX2="$WORK/plugin-codex-restore-v2"; cp -r "$PCX1" "$PCX2"
+python3 - "$PCX2/template/codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("PreToolUse")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+ag_edit "$PCX2/template/agents/hooks.json" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime"}]'
+PC="$PCX2" regen
+PCX2F="$WORK/plugin-codex-restore-v2-fail"; cp -r "$PCX2" "$PCX2F"
+python3 - "$PCX2F/scripts/lib/merge-settings.py" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+a = "    tmps, undo = [], None"
+assert t.count("\n" + a + "\n") == 1
+open(p, "w").write(t.replace("\n" + a + "\n", "\n" + a + "\n    if path.endswith('.agents/hooks.json'): raise OSError('probe: ag commit failed')\n"))
+PY
+stopt "$PCX2F" "$CX2" --update; rc=$?
+chk "Antigravity publish failure leaves .codex/hooks.json untouched before retry" \
+  '[ "$rc" -ne 0 ] && [ "$(cmd_count "$CX2/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX2/.codex/hooks.json" "$X1")" = 0 ]'
+stopt "$PCX2" "$CX2" --update; rc=$?
+chk "retry after Antigravity publish failure preserves PreToolUse and writes .template-new" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX2/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX2/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX2/.codex/hooks.json.template-new" ]'
+
+# Failure-and-retry Case 2: deleted .codex/hooks.json recreated after Antigravity publish failure.
+CX3="$WORK/codex-deleted-retry"; mkfix "$CX3"; mkdir -p "$CX3/.codex"
+printf '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./mine.sh"}]}]}}\n' > "$CX3/.codex/hooks.json"
+git -C "$CX3" add -A; git -C "$CX3" commit -qm own
+stopt "$PCX1" "$CX3"
+rm -f "$CX3/.codex/hooks.json" "$CX3/.codex/hooks.json.template-new"
+X3='bash "$(git rev-parse --show-toplevel)/.codex/hooks/bead-mirror-session.sh"'
+PCX3="$WORK/plugin-codex-del-v2"; cp -r "$PCX2" "$PCX3"
+python3 - "$PCX3/template/codex/hooks.json" "$X3" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["hooks"]["SessionStart"].append({"matcher": "", "hooks": [{"type": "command", "command": sys.argv[2]}]})
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+PC="$PCX3" regen
+PCX3F="$WORK/plugin-codex-del-v2-fail"; cp -r "$PCX3" "$PCX3F"
+python3 - "$PCX3F/scripts/lib/merge-settings.py" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+a = "    tmps, undo = [], None"
+assert t.count("\n" + a + "\n") == 1
+open(p, "w").write(t.replace("\n" + a + "\n", "\n" + a + "\n    if path.endswith('.agents/hooks.json'): raise OSError('probe: ag commit failed')\n"))
+PY
+stopt "$PCX3F" "$CX3" --update; rc=$?
+chk "deleted .codex/hooks.json stays absent when Antigravity publish fails" \
+  '[ "$rc" -ne 0 ] && [ ! -e "$CX3/.codex/hooks.json" ]'
+stopt "$PCX3" "$CX3" --update; rc=$?
+chk "retry recreates deleted .codex/hooks.json with only the new hook and no .template-new" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX3/.codex/hooks.json" "$X3")" = 1 ] && [ "$(cmd_count "$CX3/.codex/hooks.json" "$X1")" = 0 ] && [ ! -e "$CX3/.codex/hooks.json.template-new" ]'
+
+# Clean update with historical wiring rows whose bytes match the stamp: drops obsolete hook, no sidecar.
+CX4="$WORK/codex-clean-historical"; mkfix "$CX4"; mkdir -p "$CX4/.codex"
+python3 - "$CX4/.codex/hooks.json" "$X2" <<'PY'
+import json, sys
+open(sys.argv[1], "w").write(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": sys.argv[2]}]}]}}, indent=2) + "\n")
+PY
+git -C "$CX4" add -A; git -C "$CX4" commit -qm own
+stopt "$PCX1" "$CX4"; rm -f "$CX4/.codex/hooks.json.template-new"
+stopt "$PCX2" "$CX4" --update; rc=$?
+chk "clean update with historical wiring rows drops obsolete hook with no .template-new" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX4/.codex/hooks.json" "$X2")" = 0 ] && [ "$(cmd_count "$CX4/.codex/hooks.json" "$X1")" = 1 ] && [ ! -e "$CX4/.codex/hooks.json.template-new" ]'
+
+# Section 8 atomic stamp-publish failure (deterministic under root and non-root):
+# .harness-pending.txt preserves Codex conflict/skip AND newly added skills across retry.
+break_stamp(){
+  cp -r "$1" "$2"
+  python3 - "$2/scripts/install-harness.sh" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+needle = 'if cp -p "$NEW_MANIFEST" "$stmp" && publish_tmp "$stmp" "$STAMP"; then'
+assert t.count(needle) == 1
+open(p, "w").write(t.replace(needle, 'if false; then'))
+PY
+}
+break_stamp "$PCX2" "$WORK/plugin-codex-restore-v2-sf"
+CX5="$WORK/codex-stampfail-restore"; mkfix "$CX5"; stopt "$PCX1" "$CX5"
+python3 - "$CX5/.codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+st_before="$(sha256sum < "$CX5/.harness-manifest.txt")"
+stopt "$WORK/plugin-codex-restore-v2-sf" "$CX5" --update; rc=$?
+chk "stamp-publish failure leaves .harness-manifest.txt intact and writes .harness-pending.txt" \
+  '[ "$rc" -ne 0 ] && [ "$(sha256sum < "$CX5/.harness-manifest.txt")" = "$st_before" ] && [ -f "$CX5/.harness-pending.txt" ]'
+rm -f "$CX5/.codex/hooks.json.template-new"
+stopt "$PCX2" "$CX5" --update; rc=$?
+chk "retry after stamp-publish failure keeps PreToolUse, writes .template-new, clears .harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX5/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX5/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX5/.codex/hooks.json.template-new" ] && [ ! -e "$CX5/.harness-pending.txt" ]'
+
+break_stamp "$PCX3" "$WORK/plugin-codex-del-v2-sf"
+CX6="$WORK/codex-stampfail-deleted"; mkfix "$CX6"; mkdir -p "$CX6/.codex"
+printf '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./mine.sh"}]}]}}\n' > "$CX6/.codex/hooks.json"
+git -C "$CX6" add -A; git -C "$CX6" commit -qm own
+stopt "$PCX1" "$CX6"; rm -f "$CX6/.codex/hooks.json" "$CX6/.codex/hooks.json.template-new"
+stopt "$WORK/plugin-codex-del-v2-sf" "$CX6" --update; rc=$?
+chk "deleted Codex recreate + stamp-publish failure leaves .harness-pending.txt" '[ "$rc" -ne 0 ] && [ -f "$CX6/.harness-pending.txt" ]'
+stopt "$PCX3" "$CX6" --update; rc=$?
+chk "retry after deleted-Codex stamp-publish failure keeps only X3, no .template-new, clears .harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX6/.codex/hooks.json" "$X3")" = 1 ] && [ "$(cmd_count "$CX6/.codex/hooks.json" "$X1")" = 0 ] && [ ! -e "$CX6/.codex/hooks.json.template-new" ] && [ ! -e "$CX6/.harness-pending.txt" ]'
+
+# Update adding a new skill + Codex commit failure: skill stays absent so retry passes preflight.
+PCX_SK="$WORK/plugin-codex-newskill"; cp -r "$PCX2" "$PCX_SK"
+mkdir -p "$PCX_SK/template/agents/skills/added-probe"
+printf -- '---\nname: added-probe\ndescription: probe\n---\n' > "$PCX_SK/template/agents/skills/added-probe/SKILL.md"
+PC="$PCX_SK" regen
+PCX_SKF="$WORK/plugin-codex-newskill-fail"; cp -r "$PCX_SK" "$PCX_SKF"
+python3 - "$PCX_SKF/scripts/lib/merge-settings.py" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+a = "    tmps, undo = [], None"
+assert t.count("\n" + a + "\n") == 1
+open(p, "w").write(t.replace("\n" + a + "\n", "\n" + a + "\n    if path.endswith('.codex/hooks.json'): raise OSError('probe: codex commit failed')\n"))
+PY
+CX7="$WORK/codex-newskill-retry"; mkfix "$CX7"; stopt "$PCX1" "$CX7"
+python3 - "$CX7/.codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+stopt "$PCX_SKF" "$CX7" --update; rc=$?
+chk "Codex commit failure leaves newly added skill absent and removes .harness-pending.txt" \
+  '[ "$rc" -ne 0 ] && [ ! -e "$CX7/.agents/skills/added-probe" ] && [ ! -e "$CX7/.harness-pending.txt" ]'
+stopt "$PCX_SK" "$CX7" --update; rc=$?
+chk "retry after Codex commit failure lays newly added skill with zero preflight clash" \
+  '[ "$rc" -eq 0 ] && [ -f "$CX7/.agents/skills/added-probe/SKILL.md" ] && [ "$(cmd_count "$CX7/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX7/.codex/hooks.json" "$X1")" = 1 ] && [ ! -e "$CX7/.harness-pending.txt" ]'
+
+# Combined: new skill + exact-byte Codex restoration + stamp-publish failure (CX8).
+break_stamp "$PCX_SK" "$WORK/plugin-codex-newskill-sf"
+CX8="$WORK/codex-combined-sf"; mkfix "$CX8"; stopt "$PCX1" "$CX8"
+python3 - "$CX8/.codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+stopt "$WORK/plugin-codex-newskill-sf" "$CX8" --update; rc=$?
+chk "combined new skill + stamp-publish failure records both in .harness-pending.txt" \
+  '[ "$rc" -ne 0 ] && [ -f "$CX8/.agents/skills/added-probe/SKILL.md" ] && grep -q "^codex/hooks.json	conflict	" "$CX8/.harness-pending.txt" && grep -q "^skill	added-probe	" "$CX8/.harness-pending.txt"'
+# User edit inside pending skill is still refused (never clobbered).
+printf '# local edit\n' >> "$CX8/.agents/skills/added-probe/SKILL.md"
+stopt "$PCX_SK" "$CX8" --update; rc=$?
+chk "modified file inside pending skill is still refused at preflight" '[ "$rc" -ne 0 ] && grep -q "added-probe" "$WORK/log"'
+cp -p "$PCX_SK/template/agents/skills/added-probe/SKILL.md" "$CX8/.agents/skills/added-probe/SKILL.md"
+rm -f "$CX8/.codex/hooks.json.template-new"
+stopt "$PCX_SK" "$CX8" --update; rc=$?
+chk "combined retry passes preflight, keeps PreToolUse, writes .template-new, clears .harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ -f "$CX8/.agents/skills/added-probe/SKILL.md" ] && [ "$(cmd_count "$CX8/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX8/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX8/.codex/hooks.json.template-new" ] && [ ! -e "$CX8/.harness-pending.txt" ]'
+
+# Unrecognized .harness-pending.txt is refused untouched; missing incoming manifest refused; failed staged hash refused.
+CX9="$WORK/codex-unrelated-pending"; mkfix "$CX9"; stopt "$PCX1" "$CX9"
+printf 'unrelated repo notes\n' > "$CX9/.harness-pending.txt"
+stopt "$PCX1" "$CX9" --update; rc=$?
+chk "unrelated .harness-pending.txt is refused at preflight and kept intact" \
+  '[ "$rc" -ne 0 ] && grep -q "unrecognised content" "$WORK/log" && [ "$(cat "$CX9/.harness-pending.txt")" = "unrelated repo notes" ]'
+PCX_NOMAN="$WORK/plugin-no-manifest"; cp -r "$PCX2" "$PCX_NOMAN"; rm -f "$PCX_NOMAN/template/harness-manifest.txt"
+stopt "$PCX_NOMAN" "$CX9" --update; rc=$?
+chk "missing template/harness-manifest.txt is refused before touching anything" \
+  '[ "$rc" -ne 0 ] && grep -q "template manifest missing" "$WORK/log" && [ "$(cat "$CX9/.harness-pending.txt")" = "unrelated repo notes" ]'
+PCX_BADHASH="$WORK/plugin-bad-hash"; cp -r "$PCX2" "$PCX_BADHASH"
+python3 - "$PCX_BADHASH/scripts/install-harness.sh" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+needle = 'staged_hash="$(hp_hash "$MERGE_STAGE/$1.json")"'
+assert t.count(needle) == 1
+open(p, "w").write(t.replace(needle, 'staged_hash="$(false)"'))
+PY
+CX10="$WORK/codex-bad-hash"; mkfix "$CX10"; stopt "$PCX1" "$CX10"
+python3 - "$CX10/.codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+xb="$(sha256sum < "$CX10/.codex/hooks.json")"
+stopt "$PCX_BADHASH" "$CX10" --update; rc=$?
+chk "failed staged hash aborts with diagnostic before writing .harness-pending.txt or mutating .codex/hooks.json" \
+  '[ "$rc" -ne 0 ] && grep -q "cannot hash staged merge" "$WORK/log" && [ ! -e "$CX10/.harness-pending.txt" ] && [ "$(sha256sum < "$CX10/.codex/hooks.json")" = "$xb" ]'
+
+# Fresh adopt failing at atomic stamp publish: routes.md not yet written, retry succeeds cleanly.
+CX11="$WORK/codex-fresh-stampfail"; mkfix "$CX11"
+stopt "$WORK/plugin-codex-restore-v2-sf" "$CX11"; rc=$?
+chk "fresh adopt stamp-publish failure leaves .harness-pending.txt and defers routes.md" \
+  '[ "$rc" -ne 0 ] && [ -f "$CX11/.harness-pending.txt" ] && [ ! -e "$CX11/.agents/skills/mvp-mode/routes.md" ]'
+stopt "$PCX2" "$CX11"; rc=$?
+chk "fresh adopt retry after stamp-publish failure succeeds, writes routes.md, clears .harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ -f "$CX11/.harness-manifest.txt" ] && [ -f "$CX11/.agents/skills/mvp-mode/routes.md" ] && [ ! -e "$CX11/.harness-pending.txt" ]'
+
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

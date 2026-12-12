@@ -9,7 +9,7 @@
 # commands, hooks), so one pattern covers every future addition without editing
 # this file each time.
 #
-# Patterns are relative to each tree root (.claude/ or .codex/); a leading `/`
+# Patterns are relative to each tree root (.claude/, .codex/ or .agents/); a leading `/`
 # anchors to that root, a trailing `/` matches a directory. build-template.sh
 # feeds this file to rsync via --exclude-from.
 
@@ -17,3 +17,4 @@
 /skills/harness-*/
 /commands/harness-*
 /hooks/harness-*
+/hooks/**/harness-*

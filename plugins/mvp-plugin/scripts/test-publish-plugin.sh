@@ -77,7 +77,7 @@ make_ws() {
   printf 'model = "x"\n' > "$w/.codex/config.toml"
   printf '# Guide\n\nShared text.\n' > "$w/CLAUDE.md"
   { printf '# Agents\n\nShared text.\n'
-    for n in 1 2 3; do printf '<!-- workshop-only -->\nworkshop note %s\n<!-- /workshop-only -->\n' "$n"; done
+    for n in 1 2; do printf '<!-- workshop-only -->\nworkshop note %s\n<!-- /workshop-only -->\n' "$n"; done
   } > "$w/AGENTS.md"
   printf 'upstream\thttps://example.invalid/up\n' > "$w/.repo-context/harness-settings.txt"
   for n in harness-scan in-progress mvp-mode/routes.md mvp-mode/playbooks/skill-curation.md \

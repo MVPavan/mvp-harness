@@ -29,7 +29,7 @@ git -C "$SRC" ls-files -z -- .agents .claude .codex AGENTS.md CLAUDE.md \
 # The published payload (template/agents/skills) stays out: the residue cases
 # build without one, and section F2 plants its own with a --payload-list.
 git -C "$PLUG" ls-files -z --cached --others --exclude-standard \
-  | { grep -zv '^template/agents/' || true; } \
+  | { grep -zv '^template/agents/skills/' || true; } \
   | rsync -a --from0 --files-from=- "$PLUG/" "$FP/" || { echo "FAIL: fixture copy (plugin)"; exit 1; }
 # The scrub list the builders read lives in the source: its real rules, plus a
 # probe token the payload case below plants (a rewrite rule and a leak rule).
@@ -42,9 +42,11 @@ printf '__pycache__/\n.claude/worktrees/\n.claude/settings.local.json\n/mvp-harn
 mkdir -p "$FX/.delegation"; printf '[roles.implementer]\nvendor = "t3"\nmodel = "probe-roster"\n' > "$FX/.delegation/roster.toml"
 G init -q && G add -A && G commit -qm fixture || { echo "FAIL: fixture commit"; exit 1; }
 # Planted ignored files: never tracked, so they must never reach the template.
-mkdir -p "$FX/.claude/hooks/__pycache__" "$FX/.claude/worktrees/wt1" "$FX/.codex/hooks/__pycache__"
+mkdir -p "$FX/.claude/hooks/__pycache__" "$FX/.claude/worktrees/wt1" "$FX/.codex/hooks/__pycache__" \
+  "$FX/.agents/hooks/__pycache__"
 printf 'x' > "$FX/.claude/hooks/__pycache__/x.pyc"
 printf 'x' > "$FX/.codex/hooks/__pycache__/x.pyc"
+printf 'x' > "$FX/.agents/hooks/__pycache__/x.pyc"
 printf 'x' > "$FX/.claude/worktrees/wt1/stray.txt"
 chk "planted files are ignored, fixture is clean" \
   '[ -z "$(G status --porcelain)" ] && [ -n "$(G status --porcelain --ignored)" ]'
@@ -78,12 +80,18 @@ grep -v '^#' "$M" 2>/dev/null | cut -f1 | sort > "$TMP/mset"
 chk "manifest path set equals the template's file set" 'cmp -s "$TMP/mset" "$TMP/tset"'
 
 # Expected residue, from the fixture's tracked list: every tracked .claude/.codex file
-# minus the excluded areas, dot-less, plus the two root instruction files.
-G ls-files -z -- .claude .codex | tr '\0' '\n' | grep -vE '^\.(claude|codex)/(skills|project|commands|docs|scripts|README\.md|settings\.local\.json|hooks/harness-)' \
+# minus the excluded areas, the tracked Antigravity hooks (.agents/hooks.json and
+# .agents/hooks/), dot-less, plus the two root instruction files.
+{ G ls-files -z -- .claude .codex | tr '\0' '\n' | grep -vE '^\.(claude|codex)/(skills|project|commands|docs|scripts|README\.md|settings\.local\.json|hooks/harness-)'
+  G ls-files -z -- .agents/hooks.json .agents/hooks | tr '\0' '\n' | grep -vE '^\.agents/hooks/harness-'; } \
   | sed 's|^\.||' | { cat; printf 'AGENTS.md\nCLAUDE.md\n'; } | sort > "$TMP/want"
 chk "template file set is exactly the tracked residue ($(wc -l < "$TMP/want" | tr -d ' ') files)" 'cmp -s "$TMP/want" "$TMP/tset"'
 cmp -s "$TMP/want" "$TMP/tset" || diff "$TMP/want" "$TMP/tset" | sed 's/^/      /' | head -10
 chk "tracked claude/hooks ship as residue" '[ "$(find "$TPL/claude/hooks" -type f 2>/dev/null | wc -l)" -gt 0 ]'
+chk "Antigravity hooks ship: agents/hooks.json and an executable agents/hooks/ag-hook.py" \
+  '[ -f "$TPL/agents/hooks.json" ] && [ -x "$TPL/agents/hooks/ag-hook.py" ] && grep -q "^agents/hooks.json	" "$M" && grep -q "^agents/hooks/ag-hook.py	" "$M"'
+chk "agents/hooks.json ships the source's named hooks unchanged" \
+  'python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))" "$FX/.agents/hooks.json" "$TPL/agents/hooks.json"'
 chk "no .agents/settings.json, beads/, claude/rules/, claude/skills in template" \
   '[ ! -e "$TPL/agents/settings.json" ] && [ ! -e "$TPL/beads" ] && [ ! -e "$TPL/claude/rules" ] && [ ! -e "$TPL/claude/skills" ]'
 chk "AGENTS.md workshop-only blocks stripped, generic text kept, no marker left" \
@@ -121,7 +129,208 @@ mv "$FX/.claude/hooks" "$TMP/hooks-away" && ln -s "$TMP/hooks-away" "$FX/.claude
 run_build --allow-dirty; rc=$?
 chk "symlinked ancestor of a selected file refused, even with --allow-dirty" '[ "$rc" -ne 0 ] && grep -q "symlink" "$TMP/out"'
 rm -f -- "$FX/.claude/hooks" && mv "$TMP/hooks-away" "$FX/.claude/hooks"
+# Tracked symlink at a python override target (live or dangling): refused before
+# rsync --no-links drops it and cp fabricates a regular file in its place.
+before="$(sha "$M" 2>/dev/null)"
+for target in "$FX/AGENTS.md" "$TMP/nonexistent-python-rule.md"; do
+  mkdir -p "$FX/.codex/rules/python"
+  printf '# safety\n' > "$FX/.codex/rules/python/safety.md"
+  rm -f -- "$FX/.codex/rules/python/coding-style.md"
+  ln -s "$target" "$FX/.codex/rules/python/coding-style.md"
+  G add -- .codex/rules/python/safety.md .codex/rules/python/coding-style.md && G commit -qm symlink-py-override
+  run_build; rc=$?
+  chk "tracked symlink ($target) at .codex/rules/python/coding-style.md refused" \
+    '[ "$rc" -ne 0 ] && grep -q "symlink" "$TMP/out" && [ "$(sha "$M" 2>/dev/null)" = "$before" ]'
+  G reset -q --hard HEAD~1
+done
 chk "fixture clean again after F1" '[ -z "$(G status --porcelain)" ]'
+
+# --- F1b. Curation-only Antigravity hooks (harness-*) never ship; the shipped
+#     "mvp-harness" hooks stay as they are.
+cp "$FX/.agents/hooks.json" "$TMP/ag-hooks.orig"
+printf 'print("probe")\n' > "$FX/.agents/hooks/harness-probe.py"
+python3 - "$FX/.agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["mvp-harness"].setdefault("SessionStart", []).append(
+    {"type": "command", "command": "python3 ./hooks/harness-probe.py", "timeout": 10})
+d["mvp-harness"].setdefault("PostToolUse", []).append(
+    {"matcher": "run_command", "hooks": [{"type": "command", "command": "python3 ./hooks/harness-probe.py post"}]})
+d["harness-curation"] = {"Stop": [{"type": "command", "command": "python3 ./hooks/harness-probe.py stop"}]}
+json.dump(d, open(p, "w"), indent=2)
+PY
+G add -- .agents/hooks.json .agents/hooks/harness-probe.py && G commit -qm curation-probe
+run_build; rc=$?
+chk "a planted curation hook script and its hooks.json entries are stripped" \
+  '[ "$rc" -eq 0 ] && [ ! -e "$TPL/agents/hooks/harness-probe.py" ] && ! grep -q "harness-" "$TPL/agents/hooks.json" && ! grep -q "harness-probe" "$M"'
+chk "stripping the curation hooks leaves the shipped mvp-harness hooks unchanged" \
+  'python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))" "$TMP/ag-hooks.orig" "$TPL/agents/hooks.json"'
+G rm -q -- .agents/hooks/harness-probe.py && cp "$TMP/ag-hooks.orig" "$FX/.agents/hooks.json" && G commit -qam curation-unprobe
+
+# --- F1c. Stripping goes by the invoked script, not a substring: a shipped
+#     handler with harness- in an argument stays.
+python3 - "$FX/.agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["mvp-harness"]["SessionStart"].append(
+    {"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime --tag harness-note", "timeout": 10})
+json.dump(d, open(p, "w"), indent=2)
+PY
+G commit -qam harness-arg
+run_build; rc=$?
+chk "a handler with harness- only in an argument is not stripped" \
+  '[ "$rc" -eq 0 ] && grep -qF "ag-hook.py bd-prime --tag harness-note" "$TPL/agents/hooks.json"'
+cp "$TMP/ag-hooks.orig" "$FX/.agents/hooks.json" && G commit -qam harness-arg-undo
+
+# --- F1d. An invalid agents/hooks.json fails the build; the template's copy stays.
+run_build >/dev/null; before_ag="$(sha "$TPL/agents/hooks.json")"
+for bad in 'd["mvp-harness"]["PreToolUse"][0]["hooks"] = 3' 'del d["mvp-harness"]["SessionStart"][0]["command"]'; do
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.dump(d,open(p,"w"),indent=2)' "$FX/.agents/hooks.json" "$bad"
+  G commit -qam invalid-ag
+  run_build; rc=$?
+  chk "invalid agents/hooks.json ($bad) fails the build, template copy unchanged" \
+    '[ "$rc" -ne 0 ] && grep -q "agents/hooks.json" "$TMP/out" && [ "$(sha "$TPL/agents/hooks.json")" = "$before_ag" ]'
+  cp "$TMP/ag-hooks.orig" "$FX/.agents/hooks.json" && G commit -qam invalid-ag-undo
+done
+
+# --- F1e. Launchers the merge resolves (env, full paths) reach the curation
+#     strip too; a harness- argument still does not.
+python3 - "$FX/.agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["mvp-harness"]["SessionStart"] += [
+    {"type": "command", "command": "/usr/bin/env python3 ./hooks/harness-probe.py", "timeout": 10},
+    {"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime --tag harness-note", "timeout": 10}]
+json.dump(d, open(p, "w"), indent=2)
+PY
+G commit -qam env-launcher
+run_build; rc=$?
+chk "an env-launched curation hook is stripped; a harness- argument is kept" \
+  '[ "$rc" -eq 0 ] && ! grep -q "harness-probe" "$TPL/agents/hooks.json" && grep -qF "ag-hook.py bd-prime --tag harness-note" "$TPL/agents/hooks.json"'
+cp "$TMP/ag-hooks.orig" "$FX/.agents/hooks.json" && G commit -qam env-launcher-undo
+
+# --- F1f. Two hook names the scrub folds into one fail the build: the staged
+#     copy is genericised and reloaded strictly before it is published.
+run_build >/dev/null; before_ag="$(sha "$TPL/agents/hooks.json")"
+python3 - "$FX/.agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for n in ("leak-probe-token", "<probe>"):
+    d[n] = {"Stop": [{"type": "command", "command": "./x.sh"}]}
+json.dump(d, open(p, "w"), indent=2)
+PY
+G commit -qam scrub-collide
+run_build; rc=$?
+chk "names that scrub to one key fail the build (duplicate member); the template copy is unchanged" \
+  '[ "$rc" -ne 0 ] && grep -q "duplicate member" "$TMP/out" && [ "$(sha "$TPL/agents/hooks.json")" = "$before_ag" ]'
+cp "$TMP/ag-hooks.orig" "$FX/.agents/hooks.json" && G commit -qam scrub-collide-undo
+
+# --- F1g. A FIFO (or any non-regular file) in template/agents/hooks is refused
+#     before the mirror replaces it.
+run_build >/dev/null
+mv "$TPL/agents/hooks/ag-hook.py" "$TMP/ag-hook.keep"; mkfifo "$TPL/agents/hooks/ag-hook.py"
+run_build; rc=$?
+chk "a FIFO at template/agents/hooks/ag-hook.py is refused and left in place" \
+  '[ "$rc" -ne 0 ] && grep -q "not a regular file or directory" "$TMP/out" && [ -p "$TPL/agents/hooks/ag-hook.py" ]'
+rm -f -- "$TPL/agents/hooks/ag-hook.py"; mkdir "$TPL/agents/hooks/ag-hook.py"
+run_build; rc=$?
+chk "a directory where an incoming hook file goes is refused" \
+  '[ "$rc" -ne 0 ] && grep -q "ag-hook.py exists and is not a regular file" "$TMP/out" && [ -d "$TPL/agents/hooks/ag-hook.py" ]'
+# ... before anything is written: with a changed source hooks.json and Claude
+# hook, the template and its manifest still agree.
+tplsnap() { (cd "$TPL" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(sha "$f")" "$f"; done); }
+before_tpl="$(tplsnap)"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["mvp-harness"]["SessionStart"][0]["timeout"] = 77; json.dump(d,open(p,"w"),indent=2)' "$FX/.agents/hooks.json"
+printf '# probe\n' >> "$FX/.claude/hooks/bd-prime.sh"; G commit -qam partial-probe
+run_build; rc=$?
+chk "a type conflict below agents/hooks is refused before any write: hooks.json matches the manifest, nothing changed" \
+  '[ "$rc" -ne 0 ] && grep -q "ag-hook.py exists and is not a regular file" "$TMP/out" && [ "$(sha "$TPL/agents/hooks.json")" = "$(awk -F"\t" "\$1 == \"agents/hooks.json\" {print \$2}" "$M")" ] && [ "$(tplsnap)" = "$before_tpl" ]'
+G revert --no-edit HEAD >/dev/null
+rmdir "$TPL/agents/hooks/ag-hook.py"; mv "$TMP/ag-hook.keep" "$TPL/agents/hooks/ag-hook.py"
+# The same holds for every other destination: each conflict is found before the
+# changed .claude/settings.json (or anything else) is written.
+run_build >/dev/null
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["probeKey"] = 1; json.dump(d,open(p,"w"),indent=2)' "$FX/.claude/settings.json"
+G commit -qam dest-probe
+keepsnap() { find "$TMP/dest.keep" -type f -exec sha256sum {} + | LC_ALL=C sort; }
+for case in codex=file claude=link codex/hooks.json=dir codex/hooks=file claude/settings.json=fifo codex/config.toml=link AGENTS.md=dir CLAUDE.md=link; do
+  d="$TPL/${case%=*}"; mv "$d" "$TMP/dest.keep"
+  case "${case#*=}" in
+    file) printf 'x\n' > "$d" ;; dir) mkdir "$d" ;; fifo) mkfifo "$d" ;; link) ln -s "$TMP/dest.keep" "$d" ;;
+  esac
+  before_tpl="$(tplsnap)"; before_keep="$(keepsnap)"
+  (unset HARNESS_SRC; timeout 60 bash "$FP/scripts/build-template.sh") >"$TMP/out" 2>&1; rc=$?
+  chk "$case in template/: the build fails before any write, nothing changed" \
+    '[ "$rc" -eq 1 ] && grep -q "FAIL: template/${case%=*} " "$TMP/out" && [ "$(tplsnap)" = "$before_tpl" ] && [ "$(keepsnap)" = "$before_keep" ]'
+  if [ -d "$d" ] && [ ! -L "$d" ]; then rmdir "$d"; else rm -f -- "$d"; fi
+  mv "$TMP/dest.keep" "$d"
+done
+run_build; rc=$?
+chk "control: the restored destinations build, the changed settings.json ships" '[ "$rc" -eq 0 ] && grep -q probeKey "$TPL/claude/settings.json"'
+G revert --no-edit HEAD >/dev/null
+
+# --- F1h. A curation script in a nested hook folder never ships, nor its handler,
+#     through an escaped sh -c string too.
+mkdir -p "$FX/.agents/hooks/team" "$FX/.claude/hooks/team/deep"
+printf 'print("probe")\n' > "$FX/.agents/hooks/team/harness-local-probe.py"
+printf 'true\n' > "$FX/.claude/hooks/team/deep/harness-probe.sh"
+python3 - "$FX/.agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["mvp-harness"]["SessionStart"] += [
+    {"type": "command", "command": "python3 ./hooks/team/harness-local-probe.py", "timeout": 10},
+    {"type": "command", "command": "bash -c \"python3 \\\"./hooks/team/harness-local.py\\\"\"", "timeout": 10}]
+json.dump(d, open(p, "w"), indent=2)
+PY
+G add -- .agents/hooks .agents/hooks.json .claude/hooks/team && G commit -qm nested-curation
+run_build; rc=$?
+chk "nested curation scripts and their handlers (sh -c with escaped quotes too) are excluded" \
+  '[ "$rc" -eq 0 ] && [ ! -e "$TPL/agents/hooks/team" ] && [ ! -e "$TPL/claude/hooks/team" ] && ! grep -q "harness-local\|harness-probe" "$M" && python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))" "$TMP/ag-hooks.orig" "$TPL/agents/hooks.json"'
+[ "$rc" -eq 0 ] || sed 's/^/      | /' "$TMP/out" | tail -8
+G revert --no-edit HEAD >/dev/null
+
+# --- F1i. A # comment hides the rest of its line only: what it mentions is not
+#     a call, and a command on the next line still is.
+python3 - "$FX/.agents/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["mvp-harness"]["SessionStart"] += [
+    {"type": "command", "command": "bash -c 'python3 ./hooks/kept.py # note; python3 ./hooks/team/harness-local.py'"},
+    {"type": "command", "command": "python3 ./hooks/kept2.py a#b; true # x\npython3 ./hooks/team/harness-local.py"},
+    {"type": "command", "command": "python3 ./hooks/kept3.py a#b; python3 ./hooks/team/harness-local.py"}]
+json.dump(d, open(p, "w"), indent=2)
+PY
+G commit -qam comment-probe
+run_build; rc=$?
+chk "a curation script only a # comment names does not strip the handler; a real call after the comment's line, or after a # inside a word, does" \
+  '[ "$rc" -eq 0 ] && grep -qF "./hooks/kept.py # note" "$TPL/agents/hooks.json" && ! grep -q "kept[23]" "$TPL/agents/hooks.json"'
+G revert --no-edit HEAD >/dev/null
+
+# --- F1j. Codex: a nested curation script and its handler are excluded, the
+#     rest of codex/hooks.json ships as it is.
+mkdir -p "$FX/.codex/hooks/team"; printf 'print("probe")\n' > "$FX/.codex/hooks/team/harness-local-probe.py"
+cp "$FX/.codex/hooks.json" "$TMP/cx-hooks.orig"
+python3 - "$FX/.codex/hooks.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+h = {"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/team/harness-local-probe.py"'}
+d["hooks"]["SessionStart"][0]["hooks"].append(h)
+d["hooks"]["SessionStart"].append({"matcher": "", "hooks": [h]})
+d["hooks"]["Notification"] = [{"hooks": [h]}]
+json.dump(d, open(p, "w"), indent=2)
+PY
+G add -- .codex && G commit -qm codex-curation
+run_build; rc=$?
+chk "a nested Codex curation script and its handlers are excluded; emptied groups and events go" \
+  '[ "$rc" -eq 0 ] && [ ! -e "$TPL/codex/hooks/team" ] && ! grep -q "harness-local" "$TPL/codex/hooks.json" "$M" && python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))" "$TMP/cx-hooks.orig" "$TPL/codex/hooks.json"'
+G revert --no-edit HEAD >/dev/null
 
 # --- F2. The skill payload comes from an explicit list, never from the destination.
 run_build >/dev/null; before="$(sha "$M" 2>/dev/null)"
@@ -136,6 +345,23 @@ chk "file not in the payload list refused" '[ "$rc" -ne 0 ] && grep -q "probe.py
 rm -r -- "$SK/local-only"
 run_build --payload-list "$PL"; rc=$?
 chk "listed payload accepted and in the manifest" '[ "$rc" -eq 0 ] && grep -q "^agents/skills/demo/SKILL.md	" "$M"'
+# A linked destination is refused before any write: a template/agents/hooks.json
+# link into the skill payload would otherwise rewrite the skill file.
+before_demo="$(sha "$SK/demo/SKILL.md")"; mv "$TPL/agents/hooks.json" "$TMP/ag-tpl.json"
+ln -s "$SK/demo/SKILL.md" "$TPL/agents/hooks.json"
+run_build --payload-list "$PL"; rc=$?
+chk "a linked template/agents/hooks.json is refused; the skill it points at is untouched" \
+  '[ "$rc" -ne 0 ] && grep -q "symlink" "$TMP/out" && [ "$(sha "$SK/demo/SKILL.md")" = "$before_demo" ] && [ -L "$TPL/agents/hooks.json" ]'
+rm -f -- "$TPL/agents/hooks.json"; mkdir "$TPL/agents/hooks.json"
+run_build --payload-list "$PL"; rc=$?
+chk "a directory at template/agents/hooks.json is refused" '[ "$rc" -ne 0 ] && grep -q "not a regular file" "$TMP/out"'
+rmdir "$TPL/agents/hooks.json"; mv "$TMP/ag-tpl.json" "$TPL/agents/hooks.json"
+mv "$TPL/agents/hooks" "$TMP/ag-hooks-dir"; ln -s "$TMP/ag-hooks-dir" "$TPL/agents/hooks"
+run_build --payload-list "$PL"; rc=$?
+chk "a linked template/agents/hooks is refused" '[ "$rc" -ne 0 ] && grep -q "symlink" "$TMP/out" && [ -L "$TPL/agents/hooks" ]'
+rm -f -- "$TPL/agents/hooks"; mv "$TMP/ag-hooks-dir" "$TPL/agents/hooks"
+run_build --payload-list "$PL"; rc=$?
+chk "control: the restored destinations build again" '[ "$rc" -eq 0 ] && [ -f "$TPL/agents/hooks.json" ] && [ ! -L "$TPL/agents/hooks.json" ]'
 ln -- "$SK/demo/SKILL.md" "$TMP/demo-alias"
 run_build --payload-list "$PL"; rc=$?
 chk "a payload file with another hard link refused" '[ "$rc" -ne 0 ] && grep -q "hard links" "$TMP/out"'
@@ -150,7 +376,8 @@ printf 'agents/skills/demo/SKILL.md\t%s\n' "$(sha "$SK/demo/SKILL.md")" > "$PL"
 printf 'changed\n' > "$SK/demo/SKILL.md"
 run_build --payload-list "$PL"; rc=$?
 chk "payload file whose hash differs from the list refused" '[ "$rc" -ne 0 ]'
-rm -r -- "$TPL/agents"
+rm -r -- "$TPL/agents/skills"
+chk "removing the skill payload leaves the Antigravity hooks in place" '[ -f "$TPL/agents/hooks.json" ] && [ -f "$TPL/agents/hooks/ag-hook.py" ]'
 
 # --- F3. A directory where the manifest goes fails the build; nothing is moved into it.
 rm -f -- "$M"; mkdir "$M"
@@ -176,10 +403,10 @@ G rm -q -- "$NL" && G commit -qm unnewline
 
 # --- F5. Workshop-only blocks: stripped by marker, whatever they say; markers counted.
 cp "$FX/AGENTS.md" "$TMP/AGENTS.orig"
-perl -0pi -e 's{^- This repo also holds the first-party .*?by hand\.\n}{- The interpreter in this checkout runs its Python gate locally. It owns a tracker\n  label that must stay under its control.\n}ms' "$FX/AGENTS.md"
+perl -0pi -e 's{^  `reference_harnesses/` and .*?justified pattern\.\n}{  The interpreter in this checkout runs its Python gate locally. It owns a tracker\n  label that must stay under its control.\n}ms' "$FX/AGENTS.md"
 G commit -qam reword
 run_build; rc=$?
-chk "reworded workshop-only block stripped" '[ "$rc" -eq 0 ] && ! grep -q "interpreter in this checkout" "$TPL/AGENTS.md"'
+chk "reworded workshop-only block stripped" 'grep -q "interpreter in this checkout" "$FX/AGENTS.md" && [ "$rc" -eq 0 ] && ! grep -q "interpreter in this checkout" "$TPL/AGENTS.md"'
 cp "$TMP/AGENTS.orig" "$FX/AGENTS.md"
 perl -0pi -e 's{^<!-- /workshop-only -->\n}{}m' "$FX/AGENTS.md"
 G commit -qam drop-close-marker

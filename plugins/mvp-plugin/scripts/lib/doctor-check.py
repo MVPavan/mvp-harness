@@ -18,8 +18,8 @@ Checks, in order:
   no valid row fails; every
   stamped file is hashed and counted matching, listed edited (W) or missing (F); a file reached through a link is
   not hashed (F). A tombstoned unit (.harness-retired.txt) is reported retired,
-  never missing. .claude/settings.json is merged, not copied: its entries are
-  the wiring record's. A stamped file that cannot be read is incomplete. Every
+  never missing. .claude/settings.json and .agents/hooks.json are merged, not
+  copied: their entries are the wiring record's. A stamped file that cannot be read is incomplete. Every
   `*.template-new` under .agents, .claude, .codex (and beside the root
   AGENTS.md/CLAUDE.md) is listed once, stamped or not. A linked
   .harness-retired.txt fails, unread.
@@ -37,15 +37,30 @@ Checks, in order:
   unit that is not installed fails; an old unit no longer in the stamp is a
   stale mapping (W); an old unit whose stamp digest (fork's unit_digest)
   differs from the line's baseline has drifted (W).
-- .claude/settings.json and .codex/hooks.json, loaded strictly every run: a
-  link, invalid JSON, a non-object or a non-object `hooks` fails; a Claude hook
-  command with a machine-local path fails. Stamped launchers and the hook
-  scripts a command runs must be executable; an edited stamped launcher must
-  still parse (bash -n, or an in-memory compile).
+- .claude/settings.json, .codex/hooks.json and Antigravity's
+  .agents/hooks.json, loaded strictly every run: a link (checked before the
+  file is stat'ed), invalid JSON (an overflowing number included), a
+  non-object or a non-object `hooks` fails; .agents/hooks.json fails on every
+  error of merge-settings' validate_ag_doc (named hook, enabled, event list,
+  matcher group, handler command/type/timeout), and then gets no PASS; a
+  Claude or Antigravity hook command with a machine-local path fails.
+  Antigravity commands run in .agents/, so ./hooks/<f> is .agents/hooks/<f>.
+  A script a command runs must exist, be a regular file and not be reached
+  through a link. Stamped launchers and the hook scripts a command runs must
+  be executable; an edited stamped launcher, or an unstamped .sh/.py one a
+  command runs, must parse (bash -n, or an in-memory compile).
 - .harness-wiring.txt: missing beside a stamp, or a settings file it names
   that cannot be read, is incomplete; a malformed row, an unknown kind, an
-  unsafe path or a settings file that is not a JSON object fails naming it; each recorded link, created file, gitignore block,
-  settings hook and key is still present (a link that is gone or changed
+  unsafe path, a settings file that is not a JSON object, or an
+  .agents/hooks.json row that does not decode (merge-settings'
+  decode_ag_hook_ident / decode_ag_key: a missing command, bad encoding, a bad
+  event token, an event name as a settings-key) or repeats another row's
+  identity fails naming it; its handler rows are matched one to one
+  (ms.ag_match_rows), so a repeated command is checked per occurrence; a
+  settings-owner row (the file, or a named hook in it, is the installer's own
+  creation) holds while that file or named hook is there, whatever was added; each
+  recorded link, created file, gitignore block, settings hook and key is still
+  present (a link that is gone or changed
   fails; the rest warn, since a repo may remove them on purpose).
 - the bead mirror: a committed .github/workflows/bead-reference-check.yml is
   compared with `bead-mirror.py print-check` of this plugin's copy, only when
@@ -98,7 +113,7 @@ WORKFLOW = ".github/workflows/bead-reference-check.yml"
 STALE_AFTER = 24 * 3600  # a mirror with no background run or digest for a day is stale
 DIR_LINK = "../.agents/skills"
 MIRROR = ".claude/hooks/bead-mirror.py"
-WIRING_KINDS = ("link", "created", "gitignore-block", "settings-hook", "settings-key")
+WIRING_KINDS = ("link", "created", "gitignore-block", "settings-hook", "settings-key", "settings-owner")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -144,7 +159,7 @@ def check_stamp(T: Path, stamp: dict[str, str], tombs: list[str], owned: list[st
         if unsafe(rel):
             out("F", f"stamp entry {rel!r} is not a repository-relative path; not checked")
             continue
-        if rel == "claude/settings.json":
+        if rel in ("claude/settings.json", "agents/hooks.json"):
             continue  # merged, never copied: its entries are the wiring record's
         if rel.startswith("agents/skills/"):
             sub = rel[len("agents/skills/"):]
@@ -402,13 +417,24 @@ def check_routes(T: Path, AS: Path, stamp: dict[str, str], owned: list[str]) -> 
 
 
 # --- hook settings and launchers ---------------------------------------------
-SETTINGS_FILES = (".claude/settings.json", ".codex/hooks.json")
+SETTINGS_FILES = (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json")
 MACHINE_PATH = re.compile(r"/home/|/Users/|/data/codes")
+AG_EVENTS = ms.AG_FLAT_EVENTS | ms.AG_GROUPED_EVENTS
 
 
-def hook_commands(doc: dict) -> list[str]:
+def hook_commands(doc: dict, label: str | None = None) -> list[str]:
     """Every hook `command` string of a parsed settings document."""
     cmds: list[str] = []
+    if label == ms.AG_LABEL:
+        for obj in doc.values():
+            for ev, entries in (obj.items() if isinstance(obj, dict) else []):
+                if ev not in AG_EVENTS or not isinstance(entries, list):
+                    continue
+                for e in entries:
+                    hs = ((e.get("hooks") if isinstance(e, dict) and isinstance(e.get("hooks"), list) else [])
+                          if ev in ms.AG_GROUPED_EVENTS else [e])
+                    cmds += [h["command"] for h in hs if isinstance(h, dict) and isinstance(h.get("command"), str)]
+        return cmds
     hooks = doc.get("hooks")
     for groups in (hooks.values() if isinstance(hooks, dict) else []):
         for g in groups if isinstance(groups, list) else []:
@@ -428,13 +454,13 @@ def check_settings(T: Path) -> dict[str, object]:
         p = T / label
         try:
             link = linked_part(T, label)
+            if link is not None:
+                out("F", f"{label} is reached through the link {link}; not read (doctor never follows a link)")
+                docs[label] = None
+                continue
             present, isfile = os.path.lexists(p), p.is_file()
         except OSError as e:
             incomplete("hook settings", f"{label} cannot be inspected ({e}); not checked")
-            docs[label] = None
-            continue
-        if link is not None:
-            out("F", f"{label} is reached through the link {link}; not read (doctor never follows a link)")
             docs[label] = None
             continue
         if not present:
@@ -455,7 +481,14 @@ def check_settings(T: Path) -> dict[str, object]:
             incomplete("hook settings", f"{label} cannot be read ({doc}); not checked")
             docs[label] = None
             continue
-        if "hooks" in doc and not isinstance(doc["hooks"], dict):
+        if label == ms.AG_LABEL:
+            errs = ms.validate_ag_doc(doc)
+            for err in errs:
+                out("F", f"{label}: {err}; repair it, then run update")
+            if errs:
+                docs[label] = None  # never a PASS on a malformed file
+                continue
+        elif "hooks" in doc and not isinstance(doc["hooks"], dict):
             out("F", f"{label}: \"hooks\" is {json.dumps(doc['hooks'])[:40]}, not an object: no hook in it loads; "
                      "repair it, then run update")
         docs[label] = doc
@@ -469,6 +502,13 @@ def check_settings(T: Path) -> dict[str, object]:
         ekm = c.get("extraKnownMarketplaces")
         if not (isinstance(ekm, dict) and "mvp-harness" in ekm):
             out("W", ".claude/settings.json lacks extraKnownMarketplaces.mvp-harness (run update)")
+    a = docs.get(ms.AG_LABEL)
+    if isinstance(a, dict):
+        bad = [cmd for cmd in hook_commands(a, ms.AG_LABEL) if MACHINE_PATH.search(cmd)]
+        for cmd in bad:
+            out("F", f"{ms.AG_LABEL}: hook command {cmd!r} contains a machine-local absolute path")
+        if not bad:
+            out("P", f"{ms.AG_LABEL} hook commands are portable (relative to .agents/)")
     return docs
 
 
@@ -498,18 +538,30 @@ def check_hooks(T: Path, stamp: dict[str, str], docs: dict[str, object]) -> None
     want: dict[str, str] = {}
     runs: dict[str, tuple[str, str]] = {}  # script -> (settings file, the first command running it)
     for rel in stamp:
-        if rel.startswith(("claude/hooks/", "codex/hooks/")) and rel.endswith((".sh", ".py")):
+        if rel.startswith(("claude/hooks/", "codex/hooks/", "agents/hooks/")) and rel.endswith((".sh", ".py")):
             want[dotted(rel)] = "stamped"
     for label, doc in docs.items():
         if isinstance(doc, dict):
-            for cmd in hook_commands(doc):
-                for ref in sorted(ms.script_runs(cmd)):
+            base = ".agents" if label == ms.AG_LABEL else None
+            for cmd in hook_commands(doc, label):
+                for ref in sorted(ms.script_runs(cmd, base_dir=base)):
                     want.setdefault(ref, f"run by {label}")
                     runs.setdefault(ref, (label, cmd))
     for ref, (label, cmd) in sorted(runs.items()):
-        if not os.path.lexists(T / ref):
-            out("F", f"{label}: hook command {cmd!r} runs {ref}, which does not exist: the hook fails at run time")
-    for hd in (".claude/hooks", ".codex/hooks"):
+        try:
+            link = linked_part(T, ref)
+            if link is not None:
+                if want[ref] != "stamped":  # a stamped one is named by the stamp check
+                    out("F", f"{label}: hook command {cmd!r} runs {ref}, reached through the link {link}; "
+                             "not checked (doctor never follows a link)")
+                continue
+            if not os.path.lexists(T / ref):
+                out("F", f"{label}: hook command {cmd!r} runs {ref}, which does not exist: the hook fails at run time")
+            elif not (T / ref).is_file():
+                out("F", f"{label}: hook command {cmd!r} runs {ref}, which is not a regular file")
+        except OSError as e:
+            incomplete("hooks", f"{ref} cannot be inspected ({e}); not checked")
+    for hd in (".claude/hooks", ".codex/hooks", ".agents/hooks"):
         try:
             link = linked_part(T, hd)
         except OSError:
@@ -529,15 +581,18 @@ def check_hooks(T: Path, stamp: dict[str, str], docs: dict[str, object]) -> None
         if not mode & 0o111:
             out("F", f"not executable: {drel} (chmod +x)")
         srel = drel[1:] if drel.startswith(".") else drel
-        if srel in stamp:
-            try:
-                edited = sha(p) != stamp[srel]
-                why = parse_error(p) if edited else None
-            except OSError as e:
-                incomplete("hooks", f"{drel} cannot be read ({e}); not parsed")
-                continue
-            if why:
-                out("F", f"{drel} was edited and no longer parses ({why}): the hook fails at run time")
+        if p.suffix not in (".sh", ".py"):
+            continue
+        try:
+            stamped = srel in stamp
+            check = sha(p) != stamp[srel] if stamped else True  # edited, or unstamped and run
+            why = parse_error(p) if check else None
+        except OSError as e:
+            incomplete("hooks", f"{drel} cannot be read ({e}); not parsed")
+            continue
+        if why:
+            out("F", f"{drel} {'was edited and no longer parses' if stamped else 'does not parse'} ({why}): "
+                     "the hook fails at run time")
 
 
 # --- wiring ------------------------------------------------------------------
@@ -562,6 +617,8 @@ def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
         return
     docs = dict(docs)  # check_settings' parsed documents (None: reported there)
     bad = good = 0
+    ag_rows: list[tuple[str, str]] = []
+    seen_ag_rows: set[tuple[str, str]] = set()
     try:
         rows = fu.read_lines(W)
     except OSError as e:
@@ -589,12 +646,29 @@ def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
             out("F", f"{at}: malformed {kind} row {line!r}")
             bad += 1
             continue
-        if kind in ("settings-hook", "settings-key"):
+        if kind in ("settings-hook", "settings-key", "settings-owner"):
             label, _, rest = path.partition(" ")
-            if label not in (".claude/settings.json", ".codex/hooks.json"):
+            if label not in SETTINGS_FILES or (kind == "settings-owner" and label != ms.AG_LABEL):
                 out("F", f"{at}: wiring row {kind} names an unknown settings file: {label!r}")
                 bad += 1
                 continue
+            if label == ms.AG_LABEL:
+                try:
+                    if kind == "settings-key":
+                        ms.decode_ag_key(rest)
+                    elif kind == "settings-owner":
+                        ms.validate_ag_owner(rest, val)
+                    else:
+                        ms.decode_ag_hook_ident(rest)
+                except ValueError as e:
+                    out("F", f"{at}: malformed {kind} row {line!r} ({e})")
+                    bad += 1
+                    continue
+                if (kind, path) in seen_ag_rows:
+                    out("F", f"{at}: duplicate {kind} row {line!r} (an identity is recorded once)")
+                    bad += 1
+                    continue
+                seen_ag_rows.add((kind, path))
             if label not in docs:
                 incomplete("wiring record", f"wiring: {label} is absent, so its settings rows are not checked")
                 docs[label] = None
@@ -602,7 +676,10 @@ def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
             if doc is None:
                 bad += 1
                 continue
-            state = settings_state(doc, kind, rest, val)
+            if label == ms.AG_LABEL and kind == "settings-hook":
+                ag_rows.append((rest, val))  # matched together, one to one, below
+                continue
+            state = settings_state(doc, kind, rest, val, label)
             if state == "ok":
                 good += 1
             else:
@@ -683,13 +760,35 @@ def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
         except OSError as e:   # an entry on the way that cannot be inspected: not absent, not checked
             incomplete("wiring record", f"wiring: {path} cannot be inspected ({e}); not checked")
             bad += 1
+    # .agents/hooks.json handlers: each answers at most one row, so a command
+    # the template repeats is checked per occurrence.
+    if ag_rows:
+        for (rest, _), (state, _g, _h) in zip(ag_rows, ms.ag_match_rows(docs[ms.AG_LABEL], ag_rows)):
+            if state == "ok":
+                good += 1
+                continue
+            why = ("was edited since the installer added it" if state == "edited"
+                   else "is gone (removed by the repo? update keeps it removed)")
+            out("W", f"wiring: settings-hook {ms.describe_ag_ident(rest)} in {ms.AG_LABEL} {why}")
+            bad += 1
     out("P" if not bad else "I", f"wiring record: {good} entr{'y' if good == 1 else 'ies'} present as recorded"
         + (f", {bad} not (above)" if bad else ""))
 
 
-def settings_state(doc, kind: str, rest: str, want: str) -> str:
+def settings_state(doc, kind: str, rest: str, want: str, label: str = "") -> str:
     if not isinstance(doc, dict):
         return "cannot be checked (the file is not a JSON object)"
+    if label == ms.AG_LABEL:
+        if kind == "settings-key":
+            name, key = ms.decode_ag_key(rest)
+            obj = doc.get(name)
+            if not isinstance(obj, dict) or key not in obj:
+                return "is gone"
+            return "ok" if ms.fp(obj[key]) == want else "was edited since the installer added it"
+        if kind == "settings-owner":
+            name = ms.decode_ag_owner(rest)
+            return "ok" if name is None or name in doc else "is gone"
+        raise ValueError("settings-hook rows of .agents/hooks.json are matched by ms.ag_match_rows")
     if kind == "settings-hook":
         event, _, cmd = rest.partition(" ")
         hooks = doc.get("hooks")

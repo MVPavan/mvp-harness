@@ -47,6 +47,55 @@ hdr "hooks wired + executable"
 chk "settings.json wires hooks" 'grep -q hooks "$FIX/.claude/settings.json"'
 chk "hooks executable" '[ -x "$FIX/.claude/hooks/bd-prime.sh" ] && [ -x "$FIX/.claude/hooks/block-dangerous-commands.sh" ]'
 chk "no machine-local path in settings.json" '! grep -qE "/home/|/Users/|/data/codes" "$FIX/.claude/settings.json"'
+# Antigravity hooks ship from the first publish that carries them. A template
+# without them is tested through a plugin copy that carries the workshop's
+# tracked copies, or else a self-contained inline fixture, so this runs in a
+# clean room too.
+hdr "Antigravity hooks"
+AGP="$PLUGIN"
+if [ ! -f "$TPL/agents/hooks.json" ]; then
+  AGP="$LOGS/plugin-ag"; cp -r "$PLUGIN" "$AGP"; mkdir -p "$AGP/template/agents/hooks"
+  WSR="$(git -C "$PLUGIN" rev-parse --show-superproject-working-tree 2>/dev/null)"
+  if [ -n "$WSR" ] && [ -f "$WSR/.agents/hooks.json" ] && [ -f "$WSR/.agents/hooks/ag-hook.py" ]; then
+    cp "$WSR/.agents/hooks.json" "$AGP/template/agents/hooks.json"
+    cp -p "$WSR/.agents/hooks/ag-hook.py" "$AGP/template/agents/hooks/ag-hook.py"
+  else
+    cat > "$AGP/template/agents/hooks.json" <<'JSON'
+{
+  "mvp-harness": {
+    "SessionStart": [
+      {"type": "command", "command": "python3 ./hooks/ag-hook.py bd-prime", "timeout": 10}
+    ],
+    "PreToolUse": [
+      {"matcher": "run_command", "hooks": [
+        {"type": "command", "command": "python3 ./hooks/ag-hook.py block-dangerous-commands", "timeout": 10}
+      ]}
+    ]
+  }
+}
+JSON
+    printf '#!/usr/bin/env python3\n"""Inline test stand-in for the Antigravity adapter."""\nprint("{}")\n' \
+      > "$AGP/template/agents/hooks/ag-hook.py"
+    chmod +x "$AGP/template/agents/hooks/ag-hook.py"
+  fi
+  for f in agents/hooks.json agents/hooks/ag-hook.py; do
+    printf '%s\t%s\n' "$f" "$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$AGP/template/$f")" \
+      >> "$AGP/template/harness-manifest.txt"
+  done
+fi
+FIXAG="$LOGS/ag-fixture"; mkdir -p "$FIXAG"
+git -C "$FIXAG" init -q
+printf '# AG Demo\n' > "$FIXAG/README.md"
+git -C "$FIXAG" add README.md && git -C "$FIXAG" -c user.email=t@t -c user.name=t commit -q -m init
+CLAUDE_PLUGIN_ROOT="$AGP" CLAUDE_PROJECT_DIR="$FIXAG" bash "$AGP/scripts/install-harness.sh" >$LOGS/install-ag.log 2>&1; rc_ag=$?
+chk "Antigravity hooks laid: exit 0, .agents/hooks.json + executable .agents/hooks/ag-hook.py, portable" \
+  '[ "$rc_ag" -eq 0 ] && [ -f "$FIXAG/.agents/hooks.json" ] && [ -x "$FIXAG/.agents/hooks/ag-hook.py" ] && ! grep -qE "/home/|/Users/|/data/codes" "$FIXAG/.agents/hooks.json"'
+chk "the merged .agents/hooks.json is recorded entry by entry in .harness-wiring.txt" \
+  'grep -q "^settings-hook	\.agents/hooks\.json mvp-harness\.SessionStart " "$FIXAG/.harness-wiring.txt"'
+DHOME_AG="$LOGS/doctor-home-ag"; mkdir -p "$DHOME_AG"   # no ~/.claude of this machine
+HOME="$DHOME_AG" CLAUDE_PLUGIN_ROOT="$AGP" CLAUDE_PROJECT_DIR="$FIXAG" bash "$AGP/scripts/doctor.sh" >$LOGS/doctor-ag.log 2>&1; rc_dag=$?
+chk "doctor on the Antigravity fixture: exit 0, .agents/hooks.json PASS and the wiring PASS" \
+  '[ "$rc_dag" -eq 0 ] && ! grep -q "  FAIL  " $LOGS/doctor-ag.log && grep -q "PASS  .agents/hooks.json hook commands are portable" $LOGS/doctor-ag.log && grep -q "PASS  wiring record: " $LOGS/doctor-ag.log'
 
 hdr "beads"
 chk "bd on PATH" 'command -v bd >/dev/null 2>&1'

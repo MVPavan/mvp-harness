@@ -1,9 +1,10 @@
-# mvp-plugin — one agent-coding harness for Claude Code and Codex
+# mvp-plugin — one agent-coding harness for Claude Code and Codex (with Antigravity hooks)
 
 `adopt` lays the curated skill set — brainstorming, planning, execution, code review,
 debugging, TDD, research, security, architecture — into a repository's
 `.agents/skills`, which both tools read (Claude Code through its `.claude/skills`
-view), together with what else the harness needs per repo: hooks and their wiring,
+view), together with what else the harness needs per repo: hooks and their wiring
+(Antigravity's too: `.agents/hooks.json` and its adapter `.agents/hooks/ag-hook.py`),
 `CLAUDE.md`/`AGENTS.md`, the `.repo-context/` overlay and beads. The repository owns
 and commits that result; `update` re-syncs it from a newer plugin without
 overwriting local edits; `doctor` verifies the wiring.
@@ -18,6 +19,13 @@ overwriting local edits; `doctor` verifies the wiring.
 | `adopt` · `update` · `doctor` (`skills/`) | `/mvp-plugin:adopt` … | `$adopt` … |
 | 62 skills (`template/agents/skills/`) | laid into `.agents/skills`, read through `.claude/skills`; `/<name>` | laid into `.agents/skills`; `$<name>`, implicit invocation governed by each skill's `agents/openai.yaml` |
 | the rest of `template/` | hooks, `settings.json` wiring, `CLAUDE.md`, `AGENTS.md` | `.codex/` config, hooks, `hooks.json`, exec rules |
+
+Antigravity gets the same hooks through `template/agents/hooks.json` (laid as
+`.agents/hooks.json`, one named hook object, `mvp-harness`) and
+`template/agents/hooks/ag-hook.py`, an adapter that runs the shared
+`.claude/hooks/<name>.sh` for `ag-hook.py <name>`. These ship starting with the
+first plugin publish whose template carries them; a plugin built before that
+lays no Antigravity hooks, and `adopt`/`update` merge nothing for them.
 
 Slash-only workflows (e.g. `wayfinder`, `teach`, `adopt`) carry
 `disable-model-invocation: true` and the matching `policy.allow_implicit_invocation:
@@ -75,7 +83,8 @@ Two halves — deterministic transforms are code, judgement is the model:
    and `harness-settings.txt` with `upstream` in `.repo-context/`, the router's
    `.agents/skills/mvp-mode/routes.md`, the Codex marketplace file); appends the
    `.gitignore` block; adds the missing harness hook entries and the marketplace
-   recommendation to `.claude/settings.json` (and to an edited `.codex/hooks.json`);
+   recommendation to `.claude/settings.json` (and to an edited `.codex/hooks.json`
+   or `.agents/hooks.json`);
    retires untouched files a newer payload dropped; and
    builds the Claude view named by [`scripts/skill-layout.txt`](scripts/skill-layout.txt)
    (`dir`: `.claude/skills -> ../.agents/skills`; `per-skill`: one link per skill).
@@ -145,24 +154,41 @@ settings file it names), named on the closing `INCOMPLETE:` line.
   `.harness-retired.txt`: units the repo withdrew, one path per line relative to
   `.agents/skills`; `update` never lays them again and never retires them.
 - **Three-way merged:** the skills in `.agents/skills`, `.claude/hooks`, `CLAUDE.md`,
-  `AGENTS.md`, `.codex/{config.toml,hooks/,hooks.json,rules/default.rules}`. The hooks,
+  `AGENTS.md`, `.codex/{config.toml,hooks/,hooks.json,rules/default.rules}`,
+  Antigravity's `.agents/hooks/ag-hook.py`. The hooks,
   on both tools unless noted: `bd-prime` (SessionStart: inject Beads context),
   `block-dangerous-commands` (PreToolUse Bash: git history and worktree destroyers,
   hook bypass, `bd init` re-init, `rm -r` outside /tmp), `block-generated-edits`
   (PreToolUse Write/Edit: hand-edits to bd-generated workstream mirrors; bash on
   Claude, Python on Codex), `autopilot-branch-guard` (bash on Claude, Python on
   Codex), and the bead-mirror session observer (`bead-mirror-session.sh` on both,
-  running the Claude-side `bead-mirror.py`).
+  running the Claude-side `bead-mirror.py`). Antigravity runs the Claude-side
+  scripts through `ag-hook.py` (`bd-prime`, `bead-mirror-session`,
+  `block-dangerous-commands`, `block-generated-edits`, `autopilot-branch-guard`).
 - **Settings merged by entry:** `.claude/settings.json` gets each harness hook entry
   an event lacks (matched by its command, or by the hook script it runs) and each
   absent harness key (the marketplace recommendation); the repo's own hooks and keys,
   `enabledPlugins` among them, stay as they are, and a re-run adds nothing.
   `.codex/hooks.json` is three-way merged; when that keeps the repo's edited file
   and the template changed, the missing harness entries are added to it the same way.
+  `.agents/hooks.json` is merged like `.claude/settings.json`, per named hook,
+  event and (for `PreToolUse`/`PostToolUse`) matcher; one script serves all five
+  handlers, so a handler matches by its command or by script plus subcommand
+  (`ag-hook.py bd-prime` never stands in for `ag-hook.py bead-mirror-session`). Its
+  commands run in `.agents/`, so `./hooks/ag-hook.py` and `hooks/ag-hook.py` are both
+  `.agents/hooks/ag-hook.py`. Only the entries the merge adds are recorded, so
+  `--remove` strips those and deletes the file only when nothing else is left in it;
+  a file the repo already owned, even one equal to the template's, is never deleted
+  for its bytes, and an update that drops it from the harness leaves it in place. As
+  in `.claude/settings.json`, an entry already present is not rewritten when a
+  release changes, say, only its timeout. A file that fails validation (a non-list
+  `hooks`, a handler without a `command`, an overflowing number, a lone surrogate)
+  is left alone, and `update` merges again once it is repaired.
 - **Records:** `.harness-manifest.txt` (the merge base) and `.harness-wiring.txt` (the
   links, the marketplace file and the `.gitignore` block the installer created, and
-  each settings hook entry and key it added, each with a fingerprint). Commit both
-  with the rest — that commit is how teammates get the harness.
+  each settings hook entry and key it added, each with a fingerprint; and, for
+  `.agents/hooks.json`, whether it created the file or a named hook in it, the only
+  ones `--remove` deletes once emptied). Commit both with the rest — that commit is how teammates get the harness.
 - **Initialised per repo:** the beads store.
 
 ## Layout
@@ -171,7 +197,7 @@ settings file it names), named on the closing `INCOMPLETE:` line.
 .claude-plugin/plugin.json     Claude Code manifest (marketplace.json lives at the mvp-harness root)
 .codex-plugin/plugin.json      Codex manifest — same skills/ directory
 skills/{adopt,update,doctor}   the plugin's own skills; each with agents/openai.yaml (Codex policy sidecar)
-template/                      payload (DOT-LESS: agents/skills/ claude/ codex/ + CLAUDE.md AGENTS.md) + harness-manifest.txt
+template/                      payload (DOT-LESS: agents/skills/ agents/hooks.json agents/hooks/ claude/ codex/ + CLAUDE.md AGENTS.md) + harness-manifest.txt
 scripts/                       install-harness.sh doctor.sh build-template.sh check-sync.sh publish-plugin.sh smoke-codex.sh skill-catalog.py skill-layout.txt lib/ overrides/
 publish-manifest.txt           what publish copies from the source harness, ownership, counts, neutrality audit
 publish-info.txt               provenance stamp: plugin version, source commit, counts, upstream
