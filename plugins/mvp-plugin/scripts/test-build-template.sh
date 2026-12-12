@@ -38,8 +38,10 @@ mkdir -p "$FX/harness_lifecycle"
 cp "$SRC/harness_lifecycle/publish-scrub.txt" "$SCRUB" || { echo "FAIL: fixture copy (scrub list)"; exit 1; }
 printf 'rewrite\tleak-probe-token\t<probe>\nleak\tleak-probe-token\ttest probe\n' >> "$SCRUB"
 printf '__pycache__/\n.claude/worktrees/\n.claude/settings.local.json\n/mvp-harness/\n' > "$FX/.gitignore"
-# A committed delegation roster is the repository's own: tracked, it must never ship.
-mkdir -p "$FX/.delegation"; printf '[roles.implementer]\nvendor = "t3"\nmodel = "probe-roster"\n' > "$FX/.delegation/roster.toml"
+# A committed delegation roster or councils file is the repository's own: tracked, it must never ship.
+mkdir -p "$FX/.delegation"
+printf '[roles.implementer]\nvendor = "t3"\nmodel = "probe-roster"\n' > "$FX/.delegation/roster.toml"
+printf '[model.probe]\njudge = { vendor = "t3", model = "probe-council" }\nmembers = [{ vendor = "t3", model = "a" }, { vendor = "t3", model = "b" }]\n' > "$FX/.delegation/councils.toml"
 G init -q && G add -A && G commit -qm fixture || { echo "FAIL: fixture commit"; exit 1; }
 # Planted ignored files: never tracked, so they must never reach the template.
 mkdir -p "$FX/.claude/hooks/__pycache__" "$FX/.claude/worktrees/wt1" "$FX/.codex/hooks/__pycache__" \
@@ -61,8 +63,8 @@ chk "build exits 0 on the clean fixture" '[ "$rc" -eq 0 ]'
 
 chk "no __pycache__ / .pyc in template" '[ -z "$(find "$TPL" \( -name __pycache__ -o -name "*.pyc" \) 2>/dev/null)" ]'
 chk "no worktrees/stray.txt in template" '[ -z "$(find "$TPL" \( -name worktrees -o -name stray.txt \) 2>/dev/null)" ]'
-chk "the tracked .delegation/roster.toml never reaches template/" \
-  'G ls-files --error-unmatch .delegation/roster.toml >/dev/null 2>&1 && [ -z "$(find "$TPL" -name "roster*.toml" 2>/dev/null)" ] && ! grep -rqF probe-roster "$TPL"'
+chk "the tracked .delegation/roster.toml and councils.toml never reach template/" \
+  'G ls-files --error-unmatch .delegation/roster.toml .delegation/councils.toml >/dev/null 2>&1 && [ -z "$(find "$TPL" \( -name "roster*.toml" -o -name "councils*.toml" \) 2>/dev/null)" ] && ! grep -rqE "probe-roster|probe-council" "$TPL"'
 chk "manifest exists" '[ -f "$M" ]'
 chk "no harness-manifest.txt* entry inside the manifest" '! grep -q "^harness-manifest\.txt" "$M" 2>/dev/null'
 chk "no manifest temp file left in or beside the template" '[ -z "$(find "$FP" -name "*manifest*.tmp*" -o -name ".harness-manifest*" 2>/dev/null)" ]'

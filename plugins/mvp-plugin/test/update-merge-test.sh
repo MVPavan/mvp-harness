@@ -454,8 +454,9 @@ done
 
 printf '\n== .gitignore block: the local roster is ignored; an older block is never rewritten ==\n'
 K12="$WORK/gitignore"; mkfix "$K12"; hs "$K12"
-git -C "$K12" check-ignore -q .delegation/roster.local.toml && ! git -C "$K12" check-ignore -q .delegation/roster.toml \
-  && ok "adopt ignores .delegation/roster.local.toml, not the committed roster" || no "adopt's .gitignore block mis-ignores the roster"
+git -C "$K12" check-ignore -q .delegation/roster.local.toml && git -C "$K12" check-ignore -q .delegation/councils.local.toml \
+  && ! git -C "$K12" check-ignore -q .delegation/roster.toml && ! git -C "$K12" check-ignore -q .delegation/councils.toml \
+  && ok "adopt ignores .delegation/{roster,councils}.local.toml, not the committed ones" || no "adopt's .gitignore block mis-ignores the roster or councils"
 K13="$WORK/gitignore-old"; mkfix "$K13"; hs "$K13"
 python3 - "$K13/.gitignore" <<'PY'
 import sys
@@ -477,6 +478,12 @@ rows="$(grep -cE "^($A1|$A2|$A3)[[:space:]]" "$WORK/log")"
 [ "$rc" -eq 1 ] && [ "$rows" -eq 3 ] && grep -qE "^repo[[:space:]]+new[[:space:]]+updated[[:space:]]+kept[[:space:]]+conflicts[[:space:]]+retired[[:space:]]+status" "$WORK/log" \
   && grep -E "^$A2[[:space:]]" "$WORK/log" | grep -q failed && [ "$(grep -E "^($A1|$A3)[[:space:]]" "$WORK/log" | grep -cE '[[:space:]]ok')" -eq 2 ] \
   && ok "--all: one table, three rows, the broken one failed, exit 1" || no "--all table or exit wrong (rc=$rc, rows=$rows)"
+
+printf '\n== hp_version_max orders versions without sort -V (not POSIX) ==\n'
+vm(){ ( . "$PC/scripts/lib/common.sh"; printf '%s\n' "$@" | hp_version_max ); }
+[ "$(vm 0.9.0 0.10.0 0.2.9)" = 0.10.0 ] && [ "$(vm 1.10 1.1)" = 1.10 ] && [ "$(vm 0.3 0.3.0)" = 0.3.0 ] \
+  && [ "$(vm 0.3.0-rc10 0.3.0-rc2)" = 0.3.0-rc10 ] && [ "$(vm 1.1 1.1)" = 1.1 ] \
+  && ok "numeric components, a shorter version lower, pre-release numbers, a tie" || no "hp_version_max misorders versions"
 
 printf '\n==== update-merge: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

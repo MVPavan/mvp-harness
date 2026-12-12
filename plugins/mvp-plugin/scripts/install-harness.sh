@@ -64,7 +64,7 @@ case "${1:-}" in
     # shellcheck source=lib/common.sh
     . "$SCRIPT_DIR/lib/common.sh"
     [ -f "$SCRIPT_DIR/skill-layout.txt" ] || hp_die "missing $SCRIPT_DIR/skill-layout.txt (the Claude view layout)"
-    LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$SCRIPT_DIR/skill-layout.txt" | head -n1 | tr -d '[:space:]')"
+    LAYOUT="$(grep -vE '^[[:space:]]*(#|$)' "$SCRIPT_DIR/skill-layout.txt" | head -n1 | tr -d '[:space:]')"
     exec python3 "$SCRIPT_DIR/lib/fork-unit.py" "$(hp_target)" "$HP_PLUGIN_DIR/template" "$LAYOUT" "$2" "$4" ;;
   --remove)
     [ "$#" -eq 1 ] || { printf 'usage: install-harness.sh --remove\n' >&2; exit 2; }
@@ -139,7 +139,7 @@ NEW_MANIFEST_HASH="$(hp_hash "$NEW_MANIFEST")" && valid_sha64 "$NEW_MANIFEST_HAS
   || hp_die "cannot hash template manifest: $NEW_MANIFEST"
 LAYOUT_FILE="$SCRIPT_DIR/skill-layout.txt"
 [ -f "$LAYOUT_FILE" ] || hp_die "missing $LAYOUT_FILE (the Claude view layout)"
-LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$LAYOUT_FILE" | head -n1 | tr -d '[:space:]')"
+LAYOUT="$(grep -vE '^[[:space:]]*(#|$)' "$LAYOUT_FILE" | head -n1 | tr -d '[:space:]')"
 case "$LAYOUT" in dir|per-skill) ;; *) hp_die "$LAYOUT_FILE names no layout (want dir or per-skill, got '$LAYOUT')" ;; esac
 DIR_LINK="../.agents/skills"              # the dir layout's .claude/skills target
 view_link() { printf '../../.agents/skills/%s' "$1"; }   # the per-skill layout's link target
@@ -875,12 +875,13 @@ fi
 
 # --- 6. Gitignore block and the repo-discoverable Codex marketplace. -----------
 GI="$TARGET/.gitignore"; MARKER="# --- mvp-plugin (added by /mvp-plugin:adopt) ---"
-# The delegation roster (.delegation/roster.toml) is committed; its per-machine
-# override and generated model lists are not. A repo whose block predates these
-# lines keeps its block as it is: the marker alone decides, so it is never
-# rewritten or duplicated.
+# The delegation roster (.delegation/roster.toml) and optional councils
+# (.delegation/councils.toml) are committed; their per-machine overrides and
+# generated model lists are not. A repo whose block predates these lines keeps
+# its block as it is: the marker alone decides, so it is never rewritten or
+# duplicated.
 GI_LINES=("$MARKER" "scratchpad/" "**/scratchpad/*" ".serena/" ".codebase-memory/"
-  ".delegation/roster.local.toml" ".delegation/models/")
+  ".delegation/roster.local.toml" ".delegation/councils.local.toml" ".delegation/models/")
 # Fingerprint: sha256 of the sorted-key, whitespace-free JSON of the value (the lines).
 json_fp() { python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(sys.argv[1:],sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$@"; }
 GI_FP="$(json_fp "${GI_LINES[@]}")"

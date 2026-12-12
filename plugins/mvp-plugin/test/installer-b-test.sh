@@ -4,7 +4,7 @@
 # wiring record (only what the installer created), the legacy-layout moves, the
 # settings append, and the preflight refusals (workshop, skill name clash ignoring
 # case, linked .claude), the doctor's model-B checks, and test/bash32-guard.sh
-# (no bash 4+ construct in the scripts a user runs). The update path is
+# (no bash 4+ or GNU-only construct in the scripts a user runs). The update path is
 # update-merge-test.sh. Standalone; no Claude account; every fixture lives in one
 # mktemp directory.
 #
@@ -36,7 +36,7 @@ view_ok(){
 }
 STUBS="$(bash "$PC/scripts/install-harness.sh" --list-stubs)"
 
-hdr "bash 3.2 (stock macOS): no bash 4+ construct in the user-facing scripts"
+hdr "stock macOS (bash 3.2, BSD userland): no bash 4+ or GNU-only construct in the user-facing scripts"
 if bash "$PC/test/bash32-guard.sh" "$PC" >"$WORK/guard" 2>&1; then ok "bash32-guard"; else cat "$WORK/guard"; no "bash32-guard"; fi
 
 hdr "fresh adopt"
@@ -62,8 +62,8 @@ else
 fi
 chk "wiring records the marketplace file" 'grep -qxF "created	.agents/plugins/marketplace.json	$(sha256sum < "$F/.agents/plugins/marketplace.json" | cut -d" " -f1)" "$F/.harness-wiring.txt"'
 chk "wiring records the gitignore block" 'grep -q "^gitignore-block	-	[0-9a-f]\{64\}$" "$F/.harness-wiring.txt"'
-chk ".gitignore ignores the local roster and model lists, not the committed roster" \
-  'git -C "$F" check-ignore -q .delegation/roster.local.toml && git -C "$F" check-ignore -q .delegation/models/x.json && ! git -C "$F" check-ignore -q .delegation/roster.toml'
+chk ".gitignore ignores the local roster, local councils and model lists, not the committed ones" \
+  'git -C "$F" check-ignore -q .delegation/roster.local.toml && git -C "$F" check-ignore -q .delegation/councils.local.toml && git -C "$F" check-ignore -q .delegation/models/x.json && ! git -C "$F" check-ignore -q .delegation/roster.toml && ! git -C "$F" check-ignore -q .delegation/councils.toml'
 CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$F" bash "$PC/scripts/install-harness.sh" --fork-skills >/dev/null 2>&1; rc=$?
 chk "--fork-skills is gone (unknown option, exit 2)" '[ "$rc" -eq 2 ]'
 
@@ -416,6 +416,94 @@ done; done
 ( PATH="$NOPY"; docr "$DR" ); rc=$?
 chk "no python3, roster present: INCOMPLETE lists the roster, exit 3" '[ "$rc" -eq 3 ] && grep -q "^#### INCOMPLETE: .*delegation roster" "$WORK/dlog"'
 rm -rf -- "$RD"
+
+hdr "doctor: optional named councils (.delegation/councils.toml and councils.local.toml)"
+CROW='default_model = "std"\n[model.std]\njudge = { vendor = "t3", model = "m-j" }\nmembers = [{ vendor = "t3", model = "m-a" }, { vendor = "t3", model = "m-b" }]\n'
+councils(){ rm -rf -- "$RD"; mkdir -p "$RD"; printf "$ROW" > "$RD/roster.toml"
+  if [ -n "${1:-}" ]; then printf "$1" > "$RD/councils.toml"; fi
+  if [ -n "${2:-}" ]; then printf "$2" > "$RD/councils.local.toml"; fi; }
+councils; docr "$DR"; rc=$?
+chk "no councils file: exit 0, neither PASS nor WARN for councils" '[ "$rc" -eq 0 ] && ! has "delegation councils"'
+councils "$CROW"; docr "$DR"; rc=$?
+chk "valid committed councils: PASS, exit 0" '[ "$rc" -eq 0 ] && has "PASS  delegation councils valid"'
+councils "" "$CROW"; docr "$DR"; rc=$?
+chk "valid local-only councils: PASS, exit 0" '[ "$rc" -eq 0 ] && has "PASS  delegation councils valid"'
+councils 'default_model = "missing"\n[model.std]\njudge = { vendor = "t3", model = "m-j" }\nmembers = [{ vendor = "t3", model = "m-a" }, { vendor = "t3", model = "m-b" }]\n' "$CROW"; docr "$DR"; rc=$?
+chk "broken committed councils behind valid local one: FAIL, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  delegation councils: default_model (in .delegation/councils.toml): FAIL: "'
+councils ""; ln -s "$WORK/elsewhere-c" "$RD/councils.toml"; docr "$DR"; rc=$?
+chk "symlinked councils.toml: FAIL naming it, exit 1" '[ "$rc" -eq 1 ] && has "FAIL  .delegation/councils.toml is reached through the link .delegation/councils.toml"'
+councils "$CROW"; docr "$DR" "$PCS"; rc=$?
+chk "stale template models.py with councils present: INCOMPLETE, exit 3" '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation councils not validated:"'
+PCE="$WORK/plugin-empty-models"; cp -r "$PC" "$PCE"
+: > "$PCE/template/agents/skills/delegation/scripts/models.py"
+councils "$CROW"; docr "$DR" "$PCE"; rc=$?
+chk "zero-byte models.py: both roster and councils INCOMPLETE (never PASS), exit 3" \
+  '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation roster not validated:" && ! has "PASS  delegation roster valid" && has "INCOMPLETE  delegation councils not validated:" && ! has "PASS  delegation councils valid"'
+# A repo path containing `: ok: ` must not inflate ok counts or turn header-only output into PASS.
+DR_OK="$WORK/repo: ok: sample"; cp -a "$DR" "$DR_OK"
+mkdir -p "$DR_OK/.delegation"
+printf "$ROW" > "$DR_OK/.delegation/roster.toml"
+printf "$CROW" > "$DR_OK/.delegation/councils.toml"
+docr "$DR_OK"; rc=$?
+chk "repo path containing ': ok: ': counts only actual ok rows (1 roster row, 5 council rows)" \
+  '[ "$rc" -eq 0 ] && has "PASS  delegation roster valid (1 row(s) ok;" && has "PASS  delegation councils valid (5 row(s) ok;"'
+PCH="$WORK/plugin-hdr-only-models"; cp -r "$PC" "$PCH"
+cat > "$PCH/template/agents/skills/delegation/scripts/models.py" <<'PY'
+import sys
+cmd = "councils" if "councils" in sys.argv else "roster"
+root = sys.argv[sys.argv.index("--root") + 1]
+print(f"# {cmd}: {root}/.delegation/{cmd}.toml")
+PY
+docr "$DR_OK" "$PCH"; rc=$?
+chk "header-only models.py in ': ok: ' repo: both roster and councils INCOMPLETE, exit 3" \
+  '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation roster not validated:" && ! has "PASS  delegation roster valid" && has "INCOMPLETE  delegation councils not validated:" && ! has "PASS  delegation councils valid"'
+# Large valid councils output (>100KB) must not trigger SIGPIPE under pipefail.
+python3 - "$DR/.delegation/councils.toml" <<'PY'
+import sys
+with open(sys.argv[1], "w") as f:
+    for i in range(600):
+        f.write(f'[model.c{i}]\njudge = {{ vendor = "t3", model = "m-j" }}\nmembers = [{{ vendor = "t3", model = "m-a" }}, {{ vendor = "t3", model = "m-b" }}]\n')
+PY
+docr "$DR"; rc=$?
+chk "large valid councils output (600 councils): PASS without SIGPIPE, exit 0" \
+  '[ "$rc" -eq 0 ] && has "PASS  delegation councils valid (2400 row(s) ok;"'
+# Multiline target path must be classified INCOMPLETE (never PASS from injected lines).
+DR_NL="$WORK/"$'repo\nimplementer: ok: sample\nmodel.std: ok: sample'
+cp -a "$DR" "$DR_NL"
+mkdir -p "$DR_NL/.delegation"
+printf "$ROW" > "$DR_NL/.delegation/roster.toml"
+printf "$CROW" > "$DR_NL/.delegation/councils.toml"
+docr "$DR_NL"; rc=$?
+chk "multiline repo path: both roster and councils INCOMPLETE (never PASS), exit 3" \
+  '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation roster not validated: target path contains a newline" && ! has "PASS  delegation roster valid" && has "INCOMPLETE  delegation councils not validated: target path contains a newline" && ! has "PASS  delegation councils valid"'
+# Trailing-newline target path must not collapse onto an ordinary sibling directory.
+DR_SIB="$WORK/sib-trail"; DR_TRL="$WORK/"$'sib-trail\n'
+cp -a "$DR" "$DR_SIB"; cp -a "$DR" "$DR_TRL"
+mkdir -p "$DR_SIB/.delegation" "$DR_TRL/.delegation"
+printf "$ROW" > "$DR_SIB/.delegation/roster.toml"
+printf "$CROW" > "$DR_SIB/.delegation/councils.toml"
+printf "$ROW" > "$DR_TRL/.delegation/roster.toml"
+printf "$CROW" > "$DR_TRL/.delegation/councils.toml"
+docr "$DR_TRL"; rc=$?
+chk "trailing-newline target path: does not resolve to sibling; both INCOMPLETE, exit 3" \
+  '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation roster not validated: target path contains a newline" && ! has "PASS  delegation roster valid" && has "INCOMPLETE  delegation councils not validated: target path contains a newline" && ! has "PASS  delegation councils valid"'
+# Malformed council labels must not match when regex escapes are preserved via ENVIRON.
+PCM="$WORK/plugin-malformed-councils"; cp -r "$PC" "$PCM"
+cat > "$PCM/template/agents/skills/delegation/scripts/models.py" <<'PY'
+import sys
+cmd = "councils" if "councils" in sys.argv else "roster"
+root = sys.argv[sys.argv.index("--root") + 1]
+print(f"# {cmd}: {root}/.delegation/{cmd}.toml")
+if cmd == "roster":
+    print("explorer: ok: shape ok: t3 m-a")
+else:
+    print("modelXstd: ok: text")
+    print("model.std.members[]: ok: no index")
+PY
+councils "$CROW"; docr "$DR" "$PCM"; rc=$?
+chk "malformed council labels (modelXstd, members[]): INCOMPLETE (never PASS), exit 3" \
+  '[ "$rc" -eq 3 ] && has "INCOMPLETE  delegation councils not validated:" && ! has "PASS  delegation councils valid"'
+rm -rf -- "$RD" "$DR_OK" "$DR_NL" "$DR_SIB" "$DR_TRL" "$PCE" "$PCH" "$PCM"
 
 hdr "doctor: deleted, edited, conflicted and tombstoned files"
 rm "$DR/.codex/rules/default.rules"; doc "$DR"; rc=$?

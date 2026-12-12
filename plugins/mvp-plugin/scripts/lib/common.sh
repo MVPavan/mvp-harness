@@ -143,6 +143,30 @@ hp_index_flagged() {
   printf '%s' "${flagged%$'\n'}"
 }
 
+# hp_version_max: prints the highest of the versions on stdin, one per line
+# (nothing for no input). `sort -V` is not POSIX, so the order is computed here:
+# digit runs compare as numbers (0.10 > 0.9), the text between them by byte, and
+# a version that is a prefix of another is the lower one (0.3 < 0.3.0).
+hp_version_max() {
+  LC_ALL=C awk '
+    function less(a, b,   x, y) {
+      while (a != "" && b != "") {
+        x = a; sub(/[0-9].*$/, "", x); y = b; sub(/[0-9].*$/, "", y)
+        if (x != y) return (x "") < (y "")
+        a = substr(a, length(x) + 1); b = substr(b, length(y) + 1)
+        if (a == "" || b == "") break
+        x = a; sub(/[^0-9].*$/, "", x); y = b; sub(/[^0-9].*$/, "", y)
+        a = substr(a, length(x) + 1); b = substr(b, length(y) + 1)
+        sub(/^0+/, "", x); sub(/^0+/, "", y)
+        if (length(x) != length(y)) return length(x) < length(y)
+        if (x != y) return (x "") < (y "")
+      }
+      return a == "" && b != ""
+    }
+    NR == 1 || less(max, $0) { max = $0 }
+    END { if (NR) print max }'
+}
+
 # --- Plugin availability per tool --------------------------------------------
 # The plugin carries adopt, update and doctor; the skills live in the repo's
 # .agents/skills. Detection goes through the tools' own JSON
@@ -175,7 +199,7 @@ print(best[0] + ":" + best[1] if best else "none")' "$(hp_target)"
     return
   fi
   local c="$HOME/.claude/plugins/cache/mvp-harness/mvp-plugin"
-  if [ -d "$c" ]; then printf 'cache:%s\n' "$(ls "$c" 2>/dev/null | sort -V | tail -1)"; else printf 'no-cli\n'; fi
+  if [ -d "$c" ]; then printf 'cache:%s\n' "$(ls "$c" 2>/dev/null | hp_version_max)"; else printf 'no-cli\n'; fi
 }
 hp_codex_plugin_status() {
   if command -v codex >/dev/null 2>&1; then
@@ -192,7 +216,7 @@ print("none")'
     return
   fi
   local c="$HOME/.codex/plugins/cache/mvp-harness/mvp-plugin"
-  if [ -d "$c" ]; then printf 'cache:%s\n' "$(ls "$c" 2>/dev/null | sort -V | tail -1)"; else printf 'no-cli\n'; fi
+  if [ -d "$c" ]; then printf 'cache:%s\n' "$(ls "$c" 2>/dev/null | hp_version_max)"; else printf 'no-cli\n'; fi
 }
 # Human line for a status value.
 hp_status_line() {  # $1 tool label, $2 status, $3 install hint

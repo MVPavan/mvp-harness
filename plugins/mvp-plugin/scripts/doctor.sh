@@ -35,7 +35,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if command python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then PYFLAGS=(-E -P -B)
 else PYFLAGS=(-I -B); fi
 python3(){ command python3 "${PYFLAGS[@]}" "$@"; }
-TARGET="$(hp_target)"
+# Capture TARGET without stripping trailing newlines in the directory name.
+if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
+  TARGET="$CLAUDE_PROJECT_DIR"
+elif git rev-parse --show-toplevel >/dev/null 2>&1; then
+  TARGET="$(git rev-parse --show-toplevel; printf x)"
+  TARGET="${TARGET%$'\n'x}"
+else
+  TARGET="$(pwd; printf x)"
+  TARGET="${TARGET%$'\n'x}"
+fi
 pass=0; warn=0; fail=0; incomplete=()
 P(){ printf '  PASS  %s\n' "$1"; pass=$((pass+1)); }
 W(){ printf '  WARN  %s\n' "$1"; warn=$((warn+1)); }
@@ -69,7 +78,7 @@ if hp_is_workshop "$TARGET" 2>/dev/null; then
     exit 2
   fi
 fi
-LAYOUT="$(grep -v '^[[:space:]]*\(#\|$\)' "$SCRIPT_DIR/skill-layout.txt" 2>/dev/null | head -n1 | tr -d '[:space:]')"
+LAYOUT="$(grep -vE '^[[:space:]]*(#|$)' "$SCRIPT_DIR/skill-layout.txt" 2>/dev/null | head -n1 | tr -d '[:space:]')"
 case "$LAYOUT" in dir|per-skill) ;; *) F "the plugin's scripts/skill-layout.txt names no layout (want dir or per-skill); the Claude view is not checked"; LAYOUT=unknown ;; esac
 AS="$TARGET/.agents/skills"
 PY_OK=0
@@ -94,7 +103,7 @@ d = json.load(open(sys.argv[1])).get("enabledPlugins") or {}
 sys.exit(0 if any(k.startswith("mvp-plugin@") and v is True for k, v in d.items()) else 1)
 PY
 then CLAUDE_ST="user:${CLAUDE_ST#cache:}"; fi
-older_than_030(){ [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "$1" != 0.3.0 ] && [ "$(printf '%s\n0.3.0\n' "$1" | sort -V | head -n1)" = "$1" ]; }
+older_than_030(){ [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "$1" != 0.3.0 ] && [ "$(printf '%s\n0.3.0\n' "$1" | hp_version_max)" = 0.3.0 ]; }
 for pair in "Claude Code|$CLAUDE_ST" "Codex|$CODEX_ST"; do
   st="${pair#*|}"; v="${st#*:}"
   case "$st" in user:*|project:*|local:*)
@@ -210,7 +219,7 @@ fi
 if command -v bd >/dev/null 2>&1; then
   bdv="$(bd version 2>/dev/null | head -1)"; P "bd on PATH ($bdv)"
   bdnum="$(printf '%s' "$bdv" | grep -oE '[0-9]+\.[0-9]+' | head -1)"
-  if [ -n "$bdnum" ] && [ "$(printf '%s\n1.1\n' "$bdnum" | sort -V | head -1)" != "1.1" ]; then
+  if [ -n "$bdnum" ] && [ "$(printf '%s\n1.1\n' "$bdnum" | hp_version_max)" != "$bdnum" ]; then
     W "bd $bdnum is older than 1.1 — 'bd prime --hook-json' is missing, so the SessionStart hook silently injects nothing; upgrade: npm i -g @beads/bd"
   fi
   if [ -f "$TARGET/.beads/metadata.json" ]; then
@@ -248,6 +257,17 @@ fi
 # local file, FAILs, judged by the plugin's own shipped models.py (`roster
 # --shape`: no model lists, which go stale by design). Output it cannot read,
 # or no Python to run it, is INCOMPLETE.
+# Parse `models.py <cmd> --shape` output in one awk pass (avoids grep -q SIGPIPE
+# under pipefail, passes patterns via ENVIRON so GNU awk preserves escapes, and
+# ensures header/missing lines never count as ok rows).
+parse_models_ok() {
+  HP_HDR_PFX="$1" HP_OK_RE="$2" awk '
+    BEGIN { pfx = ENVIRON["HP_HDR_PFX"]; re = ENVIRON["HP_OK_RE"] }
+    NR == 1 && index($0, pfx) == 1 { h = 1; next }
+    NR > 1 && $0 ~ re { ok++ }
+    END { printf "%d %d\n", h + 0, ok + 0 }
+  '
+}
 MODELS_PY="$HP_PLUGIN_DIR/template/agents/skills/delegation/scripts/models.py"
 ROSTER_FIX="write .delegation/roster.toml with the owner from .agents/skills/delegation/roster.example.toml and commit it (never credentials)"
 if ! readable .delegation/roster.toml || ! readable .delegation/roster.local.toml; then :
@@ -256,6 +276,8 @@ elif [ -d "$TARGET/.delegation" ] && { [ ! -x "$TARGET/.delegation" ] || [ ! -r 
 elif [ ! -e "$TARGET/.delegation/roster.toml" ]; then
   r_alone=""; [ -e "$TARGET/.delegation/roster.local.toml" ] && r_alone=" (.delegation/roster.local.toml alone is not one)"
   W "no committed delegation roster$r_alone: delegated work cannot start; $ROSTER_FIX"
+elif [ "$TARGET" != "${TARGET#*$'\n'}" ]; then
+  N "delegation roster" "delegation roster not validated: target path contains a newline"
 elif [ "$PY_OK" -ne 1 ]; then
   N "delegation roster" "delegation roster not validated: python3 not found"
 elif [ ! -f "$MODELS_PY" ]; then
@@ -263,11 +285,41 @@ elif [ ! -f "$MODELS_PY" ]; then
 else
   r_out="$(python3 "$MODELS_PY" --root "$TARGET" roster --shape 2>&1)"; r_rc=$?
   r_bad="$(printf '%s\n' "$r_out" | grep -E '^[^#].*: FAIL: |^error: ' || true)"
-  if [ "$r_rc" -eq 0 ]; then P "delegation roster valid ($(printf '%s\n' "$r_out" | grep -c ': ok: ') row(s) ok; models.py roster --shape)"
+  read -r r_hdr r_ok <<< "$(printf '%s\n' "$r_out" | parse_models_ok '# roster: ' '^[A-Za-z0-9_-]+: ok: ')"
+  if [ "$r_rc" -eq 0 ] && [ "$r_hdr" -eq 1 ] && [ "$r_ok" -ge 1 ]; then
+    P "delegation roster valid ($r_ok row(s) ok; models.py roster --shape)"
   elif [ "$r_rc" -eq 1 ] && [ -n "$r_bad" ]; then
     while IFS= read -r line; do F "delegation roster: ${line#error: }"; done <<< "$r_bad"
   else
     N "delegation roster" "delegation roster not validated: models.py roster --shape exited $r_rc: $(printf '%s' "$r_out" | tail -n1)"
+  fi
+fi
+
+# 6c. Optional named councils: .delegation/councils.toml (committed) and
+# .delegation/councils.local.toml (machine-local override, may stand alone).
+# Absent is normal (no PASS, no WARN). When either file exists or is a link,
+# validate with models.py councils --shape.
+if [ ! -L "$TARGET/.delegation" ] && { [ ! -d "$TARGET/.delegation" ] || { [ -x "$TARGET/.delegation" ] && [ -r "$TARGET/.delegation" ]; }; } \
+   && { [ -e "$TARGET/.delegation/councils.toml" ] || [ -L "$TARGET/.delegation/councils.toml" ] \
+        || [ -e "$TARGET/.delegation/councils.local.toml" ] || [ -L "$TARGET/.delegation/councils.local.toml" ]; }; then
+  if ! readable .delegation/councils.toml || ! readable .delegation/councils.local.toml; then :
+  elif [ "$TARGET" != "${TARGET#*$'\n'}" ]; then
+    N "delegation councils" "delegation councils not validated: target path contains a newline"
+  elif [ "$PY_OK" -ne 1 ]; then
+    N "delegation councils" "delegation councils not validated: python3 not found"
+  elif [ ! -f "$MODELS_PY" ]; then
+    N "delegation councils" "delegation councils not validated: this plugin build ships no delegation/scripts/models.py"
+  else
+    c_out="$(python3 "$MODELS_PY" --root "$TARGET" councils --shape 2>&1)"; c_rc=$?
+    c_bad="$(printf '%s\n' "$c_out" | grep -E '^[^#].*: FAIL: |^error: ' || true)"
+    read -r c_hdr c_ok <<< "$(printf '%s\n' "$c_out" | parse_models_ok '# councils: ' '^(default_(model|perspective)|(model|perspective)\.[a-z][a-z0-9-]*(\.(judge|chair|(members|advisors)\[[0-9]+\]( .*)?))?): ok: ')"
+    if [ "$c_rc" -eq 0 ] && [ "$c_hdr" -eq 1 ] && [ "$c_ok" -ge 1 ]; then
+      P "delegation councils valid ($c_ok row(s) ok; models.py councils --shape)"
+    elif [ "$c_rc" -eq 1 ] && [ -n "$c_bad" ]; then
+      while IFS= read -r line; do F "delegation councils: ${line#error: }"; done <<< "$c_bad"
+    else
+      N "delegation councils" "delegation councils not validated: models.py councils --shape exited $c_rc: $(printf '%s' "$c_out" | tail -n1)"
+    fi
   fi
 fi
 
