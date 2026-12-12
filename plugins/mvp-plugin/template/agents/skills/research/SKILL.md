@@ -1,6 +1,6 @@
 ---
 name: research
-description: Use to answer a question from outside sources gathered, weighed and cited, reporting what the evidence favours without deciding. Skip a single factual lookup, which needs no run; a decision with open questions is settle-open-questions, which calls this; why this project chose something, from its own record, is why.
+description: Use to answer a question from outside sources gathered, weighed and cited, reporting what the evidence favours without deciding. Skip a single factual lookup, which needs no run; a decision with open questions is settle-open-questions, which calls this; why this project chose something, from its own record, is why; a durable study of an external codebase is /codebase-research, which the person starts.
 ---
 
 # Research
@@ -23,7 +23,7 @@ behavior. For a durable report on an external codebase, recommend `/codebase-res
 
 No source quota establishes quality. Stop when remaining uncertainty no longer
 changes the caller's answer, or when access/budget limits are reached and named.
-Delegate only a sizeable, independent part of the investigation, per `AGENTS.md`.
+Delegate by the router's rule; inside a delegated task only when your brief allows it.
 
 ## Save a report
 
@@ -34,9 +34,10 @@ top-level directory the question is about, kebab-cased, else `general`; `<topic>
 is a short kebab subject. Reuse an existing folder before creating one (an existing
 `docs/research/<name>/` counts as an area; `codebases/` stays `codebase-research`'s);
 never go deeper. The header carries `Date:` and `Run:` (fresh per run,
-`<session id>-<nonce>`, reused only to continue that run). Never replace another
-run's report: write `<slug>-2.md`, `-3`, … beside it, unless the owner or the caller
-names that file to revise, noted as `Revises: <authority>`.
+`<session id>-<nonce>`, the session id from Claude Code: `CLAUDE_CODE_SESSION_ID` / Codex: `CODEX_THREAD_ID`,
+else a UTC timestamp, saying so; reused only to continue that run). Never replace
+another run's report: write `<slug>-2.md`, `-3`, … beside it, unless the owner or
+the caller names that file to revise, noted as `Revises: <authority>`.
 
 ## Optional references
 

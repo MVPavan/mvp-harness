@@ -3,9 +3,9 @@
 Each formal verify skill keeps one small data file, `coverage.json`, beside its
 `SKILL.md`. It records per check which code the check guards and the last
 commit at which the model was confirmed to describe that code, so drift shows.
-Its readers are the skill's `scripts/check.py`,
-maintain-formal-verification-skill and the help unit's freshness check, so it
-stays a data file, never prose inside `SKILL.md`.
+Its readers are the skill's `scripts/check.py` and
+maintain-formal-verification-skill, so it stays a data file, never prose inside
+`SKILL.md`.
 
 ## Format
 
@@ -62,4 +62,6 @@ stays a data file, never prose inside `SKILL.md`.
 - A formal verify skill older than this format has no `coverage.json`; it is
   recognised by content (`formal-verify-skill.md`, last section), and
   maintain-formal-verification-skill infers its sync commit and writes the file
-  at its first pass.
+  at its first pass. An unresolved recorded hash is a baseline setup failure,
+  not drift; a candidate record is tested with the existing command before
+  it is kept.

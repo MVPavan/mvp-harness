@@ -1,49 +1,10 @@
----
-trigger: "A request to get work ready to build without building it: plan a change or feature, settle its open questions first, split an approved spec into phases, or plan one phase, one change or a batch of units, ending in approved, tracked planning documents."
-traits: [planning-run-gate]   # new; replaces plan-only-gate
-steps:
-  - id: plan#1
-    when: always
-    actions: [{trait: small-change-plan-skip}]
-  - id: plan#2
-    when: plan#1 did not skip
-    calls: [{to: "skill:delegation", when: "the router's delegation rule sends the exploring to a subagent, in its explorer role"}]
-  - id: plan#3
-    when: exploring left a question whose answer changes the plan
-    actions: [{trait: settle-by-observation}]
-    calls: [{to: "skill:settle-open-questions", when: "a material scope, behaviour, dependency or authority choice no run settles is open"}, {to: "skill:prototype", when: a run can observe the answer}]
-  - id: plan#4
-    when: plan#1 did not skip and no open decision holds up every task
-    actions: [{trait: plan-route-by-shape}]   # new
-  - id: plan#5
-    when: "plan#4 needs a spec: a durable spec was asked for, or several phases have no approved multi-phase spec"
-    calls: [{to: "skill:to-spec"}]
-  - id: plan#6
-    when: plan#4 chose several phases, and the spec is approved
-    calls: [{to: "skill:to-roadmap", when: "whole: its own approval of the structure, then its tracker seed"}]
-  - id: plan#7
-    when: "plan#4 chose one piece: one phase, one change, or a batch of units"
-    calls: [{to: "skill:to-plan", when: "its Skeleton branch when the units run box by box with evidence per unit, otherwise Elaborate; this one whole call stays open through plan#9"}]
-  - id: plan#8
-    when: the roadmap or plan is approved (a recorded approval counts) and nothing has recorded it in Beads yet
-    calls: [{to: "skill:tracker"}]
-  - id: plan#9
-    when: plan#5, plan#6 or plan#7 wrote a document, a draft spec awaiting approval included
-    calls: [{to: "skill:unslop", when: "on the sections a person reads, leaving task fields, stage acceptance and requirement lines as they are"}]
-  - id: plan#10
-    when: every exit
-    actions: [{trait: planning-run-closeout}]   # new; replaces plan-only-closeout
-  - id: plan#11
-    when: after plan#10, when this run wrote tracking files and the owner's commit authority covers them
-    calls: [{to: "skill:land", when: "the tracker's export and renders only"}]
----
-
 # Plan
 
 For a request to get work ready to build without building it: plan a change or
 feature, settle its open questions first, split an approved spec into phases, or plan
 one phase, one change or a batch of units. A build with no plan needed is the feature
-playbook (or refactoring, bug-fix); settled, tracked work to run is `implement`. A
+playbook (or refactoring, bug-fix); settled work to run is `implement`; a multi-part
+change to design and carry through in one attended run is figure-it-out. A
 request for only a spec is `to-spec`, and for only decisions `settle-open-questions`; decisions
 that depend on each other across sessions are `/wayfinder`.
 
@@ -66,13 +27,18 @@ changed it.
    this to a subagent, invoke `delegation` in its explorer role, and brief it to return
    where the code starts, the files that matter, the local conventions and how it is tested.
 3. **Settle.** Sort each question whose answer changes the plan:
-   - A run can observe the answer: invoke `prototype`, naming the plan's Appendix A as
-     its report. A recommendation from variants is evidence: take it when the choice is
+   - A run can observe the answer: invoke `prototype`, naming a scratch file as its
+     report. A recommendation from variants is evidence: take it when the choice is
      routine and ask when it is material.
-   - A routine choice no run settles: decide it and record it in Appendix B.
+   - A routine choice no run settles: decide it and record it, with the alternatives it
+     rejects, in the scratch notes.
    - A material scope, behaviour, dependency or authority choice no run settles, or an
      inconclusive prototype on one: invoke `settle-open-questions`, which asks the owner with
      options and a recommendation.
+
+   Settle evidence stays in scratch until step 4 picks the route. A written plan takes the
+   settlements into its Appendix A and the rejected alternatives into Appendix B; with no
+   plan, the notes or their path go in the handoff.
 
    Asking does not stop the plan. Tasks that do not depend on the answer are written,
    and those that do carry `Blocked by:`. When every task waits on it, write no plan
@@ -91,15 +57,18 @@ changed it.
    phase too.
 7. **Plan.** Invoke `to-plan` whole: its Skeleton branch when the units run box by box
    with evidence per unit, otherwise Elaborate. This one whole call stays open through
-   step 9. `principle-sequence-verifiable-units` applies: one task, one change with its
+   step 9. Before `to-plan`'s approval and tracking decision, decide whether a named
+   build grant counts as approval: only when it names this work and `to-plan`'s critic,
+   if due, has run. `principle-sequence-verifiable-units` applies: one task, one change with its
    own evidence. When `to-plan` takes its no-document branch (a roadmap phase whose
    acceptance already says enough), step 8 skips, and step 9 skips unless step 5
    wrote a spec in this run, which it still edits; the reply says so.
 8. **Track.** `to-roadmap` and `to-plan` invoke `tracker` themselves once the work is
    approved. When that happened inside their call, this step is
    `skip: recorded by <callee>`, so nothing is seeded twice. When the approval (a
-   recorded approval counts) arrives after the callee returned, and nothing has
-   recorded the work in Beads yet, invoke `tracker` here.
+   recorded approval, or a build grant step 7 decided covers the plan) arrives after
+   the callee returned, and nothing has recorded the work in Beads yet, invoke
+   `tracker` here.
 9. **Edit for readers.** When step 5, 6 or 7 wrote a document, a draft spec awaiting
    approval included, invoke `unslop` on the sections a person reads: a plan's header
    narrative, `## Open questions` and the appendices, and the prose of a spec or
@@ -138,9 +107,10 @@ changed it.
   tasks with their dependencies; the named scope; what prototypes proved and what stays
   unproven; the lint's last output and that it proves structure only. Execution starts
   on the owner's word.
-- **Plan written, implementation already authorized:** the same, ending "continuing under
-  `implement`, <scope>"; then return to `mvp-mode`, which picks `implement` with no
-  second question.
+- **Plan written, approved, implementation already authorized:** the same, ending
+  "continuing under `implement`, <scope>"; then return to `mvp-mode`, which picks
+  `implement` with no second question. Continue only for a ready plan approved under
+  step 7's decision; otherwise give Plan written, planning only.
 - **Plan written, blocked:** the same, with each `Q<n>`, its options and recommendation, the
   tasks that wait and the reply needed.
 - **Not written, every task waits:** the question and what was settled so far, with

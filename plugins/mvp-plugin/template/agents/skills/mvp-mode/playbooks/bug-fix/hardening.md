@@ -36,11 +36,9 @@ def git_init(directory: Path, settings: AppSettings) -> None:
    damage back to its origin.
 2. Map every checkpoint the value passes through.
 3. Add the appropriate check at each layer.
-4. **Bypass-test each layer**: defeat layer 1 deliberately and verify layer 2
-   catches it, and so on down. In the session this pattern comes from, every
-   layer caught bypasses the others missed — mocks skipped business checks,
-   alternate code paths skipped entry validation.
+4. **Bypass-test each layer**: defeat layer 1 deliberately and show layer 2
+   catches it, and so on down.
 
 Scope the layers to the bug class just fixed — this hardens a proven failure
-path, it is not license for speculative validation everywhere (the simplicity
-rules still apply).
+path, it is not license for speculative validation elsewhere (`AGENTS.md`,
+Implementation: abstractions need a present requirement).

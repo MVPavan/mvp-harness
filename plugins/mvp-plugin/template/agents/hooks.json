@@ -1,0 +1,43 @@
+{
+  "mvp-harness": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/ag-hook.py bd-prime",
+        "timeout": 10
+      },
+      {
+        "type": "command",
+        "command": "python3 ./hooks/ag-hook.py bead-mirror-session",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/ag-hook.py block-dangerous-commands",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/ag-hook.py block-generated-edits",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 ./hooks/ag-hook.py autopilot-branch-guard",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

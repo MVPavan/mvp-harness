@@ -14,7 +14,7 @@ fixes when they share a cause or verification; do not force one dispatch per ite
 Disagreement is appropriate when grounded in evidence. Correct your own earlier
 assessment when new evidence changes it.
 
-Apply the same prompt adjudication inside and outside execution loops. After a fix,
+Use these rules whether the findings arrive inside a playbook's loop or on their own. After a fix,
 verify the original failure and affected behavior; independent re-review depends
 on the task's review requirement and risk. Analysis-only feedback requests receive
 a disposition report without edits.

@@ -9,8 +9,6 @@ known domain. Never run every section.
 
 ## Ideation lenses
 
-Use these lenses selectively. Pick the lens that fits the idea — don't mechanically run every framework. The goal is to unlock thinking, not to follow a checklist.
-
 ### SCAMPER
 
 A structured way to transform an existing idea by applying seven different operations:
@@ -94,7 +92,7 @@ Imagine the idea has already failed. Work backwards:
 3. For each failure mode: Is this preventable? Is this a signal the idea needs to change?
 4. Which failure modes are you willing to accept? Which ones would kill the project?
 
-**Best for:** Phase 2 evaluation. Stress-testing ideas that feel good but haven't been pressure-tested.
+**Best for:** stress-testing a direction that feels good.
 
 ### Analogous Inspiration
 
@@ -107,7 +105,7 @@ Look at how other domains solved similar problems:
 
 The key is finding *structural* similarities, not surface-level ones. "Uber for X" is surface-level. "A two-sided marketplace that solves a trust problem between strangers" is structural.
 
-**Best for:** Phase 1 expansion. Generating variations that feel genuinely different from the obvious approach.
+**Best for:** widening the options.
 
 ## Judgment frameworks
 

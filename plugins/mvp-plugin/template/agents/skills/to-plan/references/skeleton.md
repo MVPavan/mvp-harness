@@ -45,9 +45,9 @@ Rewriting all rows in one migration: readers would stop during the copy.
 
 ## Rules
 
-**Sections, in order:** the header, `## How to run this`, `## Tasks`, `## Open questions`
-only while one stays open (`Q<n>.` with options and a recommended default), then both
-appendices. Further `## Appendix …` sections may follow. An appendix may say `None`.
+**Sections, in order:** the header, `## How to run this`, `## Tasks`, then the open
+questions and both appendices as `plan-format.md` lays them out. Further `## Appendix …`
+sections may follow.
 
 **Scope.** Name one: task for a standalone plan or single-phase epic; phase when a
 roadmap phase names it, and then every task carries `Stage:`; workstream only on an

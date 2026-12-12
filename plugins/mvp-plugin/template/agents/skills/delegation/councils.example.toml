@@ -1,0 +1,43 @@
+# Optional named councils for the model-council and perspective-council skills.
+# Copy to .delegation/councils.toml at the repository root, edit with the owner,
+# and commit it. .delegation/councils.local.toml (git-ignored) replaces it whole
+# on one machine, and may exist without it.
+# Never put credentials here (keys, tokens, secrets, private endpoints).
+# Council names are lowercase slugs: standard, pro, ultra.
+# Every member, judge, advisor and chair is a dispatch entry, as in
+# roster.example.toml: vendor and model, plus options (t3) or effort (CLI vendors).
+# Check with: python3 scripts/models.py councils
+
+# Optional: the council to run when a request names none. Each must match a
+# council below. Keep these above the first table.
+default_model = "standard"
+default_perspective = "standard"
+
+# model-council: two or more members answer the same brief, then the judge
+# consolidates. label is optional.
+[model.standard]
+members = [
+  { label = "first", vendor = "t3", model = "<model id>", options = { effort = "<level>" } },
+  { label = "second", vendor = "codex-cli", model = "<model id>", effort = "<level>" },
+]
+judge = { vendor = "t3", model = "<model id>", options = { effort = "<level>" } }
+
+[model.ultra]
+members = [
+  { vendor = "t3", model = "<model id>", options = { effort = "<level>" } },
+  { vendor = "codex-cli", model = "<model id>", effort = "<level>" },
+  { vendor = "claude-cli", model = "<model id>", effort = "<level>" },
+]
+judge = { vendor = "t3", model = "<model id>", options = { effort = "<level>" } }
+
+# perspective-council: two or more advisors, each with its own lens (one of the
+# skill's lenses or your own), then the chair. peer_review is optional, false
+# when absent.
+[perspective.standard]
+advisors = [
+  { lens = "Contrarian", vendor = "t3", model = "<model id>", options = { effort = "<level>" } },
+  { lens = "First Principles", vendor = "t3", model = "<model id>", options = { effort = "<level>" } },
+  { lens = "Executor", vendor = "codex-cli", model = "<model id>", effort = "<level>" },
+]
+chair = { vendor = "t3", model = "<model id>", options = { effort = "<level>" } }
+peer_review = false

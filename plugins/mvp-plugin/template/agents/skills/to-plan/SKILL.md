@@ -38,7 +38,8 @@ risky changes test-first or characterization-first as appropriate.
 
 Check requirement coverage, compatibility, unresolved decisions, integration
 risks, and what nobody has named yet. A plan with material risk gets a critic
-review (review skill) before approval.
+review (review skill) before approval; if none can run (as `delegation` says),
+name the gap and leave approval to the owner.
 
 No Beads write, the task or its `plan:` note, before the plan is approved;
 recorded approval that covers this concrete plan counts.
@@ -64,7 +65,7 @@ the output with the plan named as not ready.
 
 ## Slicing
 
-Order the tasks by `principle-sequence-verifiable-units`.
+Order the tasks by `mvp-mode/principles/sequence-verifiable-units.md`.
 
 ## Ready
 

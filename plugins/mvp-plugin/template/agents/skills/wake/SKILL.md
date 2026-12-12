@@ -17,10 +17,13 @@ about a return is the caller's. With no stated limit and no unattended words the
    `scripts/run_card.py open <card> --run <run> --deadline <ISO with zone> --max-attempts <n>`;
    `--allow-long` only when the request's own words ask for over 24 hours. A caller with a
    checkpoint writes it now, before any timer.
-2. **Stated unattended only: set one timer.** Read only this surface's file:
-   `vendors/t3.md`, `vendors/claude-code.md` or `vendors/codex.md`; any other surface is
-   `unavailable`. Set it only on the positive evidence that file names. A listed tool alone
-   is not evidence, and uncertain means `unavailable`. It is one-shot, never recurring.
+2. **Stated unattended only: set one timer.** Which surface: T3 when this session is hosted by T3
+   or its `list_scheduled_tasks` tool is listed, and missing T3 evidence on a T3 host is
+   `unavailable`; on a native session, Claude Code or Codex by the parent process
+   (`vendors/claude-code.md`).
+   Read only this surface's file: `vendors/t3.md`, `vendors/claude-code.md` or
+   `vendors/codex.md`; any other surface is `unavailable`. Set it only on the positive evidence
+   that file names. A listed tool alone is not evidence, and uncertain means `unavailable`. It is one-shot, never recurring.
    Record the time the surface says it will fire: `run_card.py timer <card> --run <run>
    --handle <h> --evidence <text> --fires-at <ISO>`. A refusal here: cancel it, `unavailable`.
 3. **The timer's prompt carries** the run id, the card path, the caller's closing step with the
@@ -55,7 +58,8 @@ closing step, which never admits. This skill owns nothing beyond that.
 **Limits while a card is open:** no push, publish, deploy, merge, message, amend or history
 rewrite. No deleting anything this run did not create, unless the request names it; removing
 this run's own verified disposable edits (undo, instrumentation) is allowed. No costly opt-in
-the request does not name: a council, `interrogate`, Eval or any real session. A request naming
+the request does not name: a council, `interrogate`, or an Eval trial session. A step the
+calling playbook itself requires, such as its trail's critic, is not barred. A request naming
 one of these acts authorises that act; "run overnight" alone authorises none. Nobody replies in
 a stated unattended run, so where a called unit needs an answer, take that unit's stated
 no-answer exit. With none, stop that branch and whatever depends on it, and report it

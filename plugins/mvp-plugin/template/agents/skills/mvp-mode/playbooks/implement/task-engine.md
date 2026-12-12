@@ -1,10 +1,5 @@
 # Task engine — delegated work and review
 
-Use when delegation or review coordination adds value. Risk labels do not force
-extra agents. Follow the available interface and configuration from the shared
-delegation policy; the coordinator may implement or fix locally when that is
-more efficient and ownership is clear.
-
 ## Workspace and ledger
 
 Keep briefs, reports, review packages and snapshots under
@@ -57,16 +52,18 @@ Require a report path and a short status:
 
 Transient runtime errors may merit a bounded retry after checking that the child
 is not still running. Honor provider backoff and prevent overlapping writers.
-If delegation is unavailable, use a permitted local fallback and report any
-required independent check that could not run. Do not silently substitute models.
+If delegation is unavailable, do yourself only what the router's delegation
+rule keeps local, report the rest
+`not dispatched`, and report any required independent check that could not run. Do not silently substitute models.
 
 ## Review paths
 
-**Light path:** one worker or local implementation; coordinator checks acceptance,
-applicable verification and the diff. Invoke substantive code review only when
-needed. A failed check calls for diagnosis and a scoped fix, not a new reviewer chain.
+**Light path,** the baseline (`implement.md` §5): the coordinator checks
+acceptance, applicable verification and the diff, and the unit passes the
+router's review gate; further substantive review only when needed. A failed check calls for diagnosis and a scoped fix, not a new reviewer chain.
 
-**Full path:** review the brief against binding constraints before implementation.
+**Full path,** for `deep` work or a plan that requires it (`implement.md` §5):
+review the brief against binding constraints before implementation.
 Use the review skill's spec, quality or combined modes for independent review.
 If separate spec and quality reviewers were required, collect both verdicts.
 Independent reviews may run concurrently on a stable snapshot when permitted.
@@ -104,17 +101,7 @@ every round, never only after exhausting the budget.
 
 ## Final review
 
-Inspect the integrated authorized scope, acceptance and verification evidence.
-Reuse adequate reviews of unchanged parts. For small work this is a local check;
-for deep work obtain the required independent coverage without automatically
-adding both a code reviewer and a second critic.
-
-When another package is needed, include owned paths even for the final package.
-Triage deferred findings explicitly. Fix confirmed in-scope issues and recheck the
-affected surface. Close only when acceptance holds and material unresolved issues
-are reported accurately; carry accepted limitations into the Beads close reason.
-
-Simplify only when a concrete change improves this task without altering required
-behavior. Understand load-bearing reasons first, preserve side effects and safety,
-and validate afterward. Changed tests need assessment; their mere presence does
-not prove a refactor changed behavior.
+Reuse reviews of unchanged parts. For deep work, obtain the required independent
+coverage, not automatically both a code reviewer and a second critic. A final
+package, when one is needed, still takes the owned paths. Carry accepted
+limitations into the Beads close reason.

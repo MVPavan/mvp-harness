@@ -20,17 +20,22 @@ Read only the code, docs and constraints the spec has to describe.
 
 Use `references/spec-template.md`; the default path is
 `docs/specs/YYYY-MM-DD-<topic>.md`. Record the sources, assumptions and excluded
-alternatives the next reader needs.
+alternatives the next reader needs. An existing spec is revised only when the
+owner or the caller names it; keep its history visible, set `Status: draft` again
+if direction or scope changes, and never resolve an open choice by editing the spec.
 
 ## Approve
 
 A new spec is `Status: draft`. Set `Status: approved` only when actual
-authorization covers its direction and scope, and record that evidence. Approval
-names the chosen direction; re-ask vague assent as a choice between two concrete
-options. Resolve each blocking question, or move it explicitly to Out of Scope,
-before approval. Check consistency, scope and verifiability; a spec with material
-risk gets a critic review (review skill) before approval. Report a direction still
-unresolved as a blocker to whoever asked for the spec.
+authorization covers its direction and scope, and record that evidence. Once the
+other prerequisites hold, a clear yes in context approves the concrete draft.
+When it is unclear which draft or direction was accepted, ask the owner to
+choose between the concrete options. Resolve each
+blocking question, or move it explicitly to Out of Scope, before approval. Check
+consistency, scope and verifiability; a spec with material risk gets a critic
+review (review skill) before approval; if none can run (as `delegation` says),
+name the gap and leave approval to the owner. Report a direction still unresolved
+as a blocker to whoever asked for the spec.
 
 ## End
 

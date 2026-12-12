@@ -6,8 +6,14 @@ Deliver correct work with the smallest necessary change, done right the first ti
 
 - Carry authorization through implementation, verification, and necessary fixes.
   Review and analysis requests authorize inspection and reporting only.
+  "Change nothing" and "inspection only" mean project files and `bd` writes,
+  not the private state a read-only command updates by itself, such as `bd`'s
+  database under `.beads/`; tracked exports stay project files.
 - Decide routine details independently; ask when ambiguity materially affects
   correctness, scope, or authority. Continue independent work meanwhile.
+- The user is attended unless the request's own words say they are away. Away,
+  only critical matters wait for them; settle and record the rest. `mvp-mode`'s
+  "Attended or away" section defines both.
 - Publishing, deployment, messages, destructive actions, and scope expansion
   require authorization; retain approvals already given.
 - A standing grant covers only the acts it names. Even under one, wait for the
@@ -42,18 +48,21 @@ Deliver correct work with the smallest necessary change, done right the first ti
   differences. Document material limitations and their revisit conditions.
 - Match planning, research, and review to uncertainty and consequences. Honor
   explicit workflows and budgets; use configured models and reasoning effort.
-- Batch independent operations; serialize dependent work and overlapping writes.
+- Batch independent operations (reads, searches, status checks, test runs) into
+  one request, since each request re-reads the whole context; serialize
+  dependent work and overlapping writes.
   Change approach when repeated attempts produce no new evidence.
 - Use existing deterministic tools and checks where they suffice. Build a
   rerunnable tool when it materially reduces repeated work or supplies proof a
   reviewer needs, and keep its output. When one deterministic pass can process
   every unit, run a script rather than fanning the units out to delegates.
 - Inside a delegated task, delegate further only when your brief allows it; at
-  top level, `mvp-mode` sets when to delegate. Keep small work local.
+  top level, `mvp-mode`'s delegation rule alone decides what you do locally.
 - Give workers an outcome, owned paths, constraints, acceptance checks, and
   relevant context pointers. Require preservation of others' edits.
 - Avoid duplicating delegated work. Collect every result; the coordinator owns
-  integration, disposition of findings, and final verification.
+  integration, disposition of findings, and final verification: one gate run
+  before accepting or committing, not a rerun of each worker's checks.
 
 ## Verification
 
@@ -73,8 +82,8 @@ Deliver correct work with the smallest necessary change, done right the first ti
   repetition is safe. Do not bypass permissions, hooks, sandboxes, or required gates.
 - Preserve unrelated changes. Stage explicit paths; no `git add .`, `git add -A`,
   `--no-verify`, force-push, `reset --hard`, `clean`, `restore`, or `checkout`
-  rewrites without explicit approval. Commit/push only when authorized; amend
-  only when requested.
+  rewrites without explicit approval, except where a playbook's grant names the
+  act. Commit/push only when authorized; amend only when requested.
 - Establish the intended base branch before merging and verify the merged result.
   On failure, preserve the work. Show what would be lost and obtain explicit
   confirmation before destroying unmerged work.
@@ -93,8 +102,8 @@ At the start of every task, invoke the `mvp-mode` skill: it routes the task
 to a playbook, principle or skill.
 
 Read `.repo-context/repo-map.md` and `.repo-context/docs-index.md` once unless
-already supplied. The index is a routing map, not a reading list. For resumed
-work, also recover the active Bead and handoff.
+already supplied. The index is a routing map, not a reading list. Work resumed
+from a prior session starts at the session-pickup playbook (router).
 
 ### When needed
 
@@ -102,8 +111,8 @@ work, also recover the active Bead and handoff.
 - Handing work to another agent or model: the `delegation` skill.
 - Domain/repo terminology: `.repo-context/GLOSSARY.md`. Architecture/contracts: relevant `docs/adr/`
   and `.repo-context/invariants.md`.
-- Phase/workstream execution: the implement playbook (through `mvp-mode`) and
-  relevant `docs/workstreams/<name>/roadmap.md`. Generated tracking mirrors are read-only.
+- Phase/workstream execution: relevant `docs/workstreams/<name>/roadmap.md`.
+  Generated tracking mirrors are read-only.
 - Other project references: follow the task-specific triggers in
   `.repo-context/docs-index.md`; verification is routed above.
 
@@ -111,8 +120,6 @@ work, also recover the active Bead and handoff.
 
 Do not bulk-read project files, skills, learnings, historical reports, unrelated
 workstreams, or external references. Search for relevant sections when needed.
-Read shared repository guidance from `.repo-context/`.
-Keep conditional references as plain paths, not automatic imports.
 
 ## Track durable work
 

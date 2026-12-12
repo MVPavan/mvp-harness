@@ -1,6 +1,6 @@
 ---
 name: perspective-council
-description: Use only when the user explicitly requests a perspective council or war room. Answer ordinary decisions and critique requests without a council.
+description: Use only when the user explicitly requests a perspective council or war room. Answer ordinary decisions and critique requests without a council. A council of named models with a judge is `model-council`.
 ---
 
 # Perspective Council
@@ -8,9 +8,32 @@ description: Use only when the user explicitly requests a perspective council or
 An explicitly requested council examines a consequential decision through distinct
 lenses. Named model members and a judge belong to model-council instead.
 
+## Resolve the council
+
+A saved council never starts a run; only the user's request does.
+
+1. Advisors, lenses, a chair or peer review named in the request override any
+   saved council for this run.
+2. A council named in the request is `[perspective.<name>]` in
+   `.delegation/councils.local.toml` when that file exists, else in
+   `.delegation/councils.toml`. Name not there: list the names that are and ask,
+   or run no council and report it when nobody can answer.
+3. No council named: use `default_perspective`. Without one, use the only
+   `[perspective.*]` entry, or list the names and ask when there are several; when
+   nobody can answer, run no council and report it.
+4. No `[perspective.*]` entry: choose the scale and lenses below and dispatch on
+   `delegation`'s `explorer` roster entry. Offer to save the result as a named
+   council in either file, in the format of `delegation`'s
+   `councils.example.toml`. Write it only on a yes.
+
+A saved council sets the advisors with their lenses, the chair, and whether peer
+review runs (`peer_review`, off when absent); peer reviewers use the advisors'
+entries. Check it with `delegation`'s `models.py councils` before dispatching from
+it. A lens outside the table below is taken at its name; ask when that is unclear.
+
 ## Choose the declared scale
 
-For a focused council, select a small set of relevant opposing lenses and one
+Without a saved council, choose the scale here. For a focused council, select a small set of relevant opposing lenses and one
 fresh synthesis pass. State membership and whether peer review is included before
 dispatch. Full mode is five advisors, five anonymous peer reviews, then one chair;
 use it when explicitly requested or covered by the agreed scope and budget.

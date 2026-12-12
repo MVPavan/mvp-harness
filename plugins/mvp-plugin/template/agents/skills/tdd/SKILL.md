@@ -1,11 +1,13 @@
 ---
 name: tdd
-description: Use for risky behavior changes, regression proof, legacy characterization, or substantive test design. Trivial test renames do not require a test-first workflow.
+description: Use to prove a fix with a test that fails first, to pin existing behaviour before changing it, or to design substantive tests; a playbook step that calls it names the mode, and that call stands. A rename or a typo needs only a focused check.
 ---
 
 # Test-Driven Development
 
 ## Choose the mode first
+
+Use the mode the calling step names; otherwise choose below.
 
 | Task | Mode |
 |---|---|
@@ -15,7 +17,7 @@ description: Use for risky behavior changes, regression proof, legacy characteri
 
 Use existing test tooling and applicable commands in project verification docs.
 Read `references/writing-good-tests.md` when designing or changing substantive
-tests. A trivial rename needs a focused check, not a test-first ceremony.
+tests. A trivial rename needs a focused check, not test-first.
 
 Choose the smallest boundary that exercises the real failure or contract. Prefer
 the closest kind of test already used for that codepath. Public behavior is
@@ -32,8 +34,16 @@ For each chosen seam, note in one line which failures it would and would not cat
    source.
 2. Run its test before the fix and confirm the intended failure, not an import or
    setup error. A passing test does not demonstrate the reported regression.
-   A red forced by changing code or a fixture proves nothing yet: first diff
-   against an untouched copy to confirm the change is really there.
+   When you made the test fail by writing an input or fixture, first compare it
+   with the reported input when one was supplied, otherwise check it meets the
+   reproduction or contract conditions, to confirm it really carries the fault.
+   Run that test alone when that keeps the trigger; otherwise run the smallest
+   test sequence or check that reproduces the failure. When other tests already
+   fail, record their names and causes on the starting base first
+   (`mvp-mode/principles/sequence-verifiable-units.md`): red is this test failing
+   for the intended reason; after the fix, green is it passing with no new or
+   materially changed failure in the affected checks. Leave the others to the
+   task's scope.
 3. Implement the owning fix, rerun the proving check and relevant affected tests.
 4. Refactor while preserving the behavior and repeat checks affected by edits.
 
@@ -45,7 +55,9 @@ the rest goes is for the task or its playbook to say.
 
 When a failing test is impractical, run the closest executable check instead, such
 as a script, a reproduction command, a snapshot diff or a log assertion, and report
-it as a substitute, not as equal proof. An optional regression test for a bug may
+it as a substitute, not as equal proof. When the calling step asked for the
+regression test, it is required, not optional: a passing substitute is partial
+evidence, and a required regression test that cannot run is reported blocked. An optional regression test for a bug may
 be skipped when it would cost more than the risk warrants: broad harness setup,
 brittle mocks, slow infrastructure, production-only state or unrelated fixture
 changes. Required acceptance proof and project gates stand, new test

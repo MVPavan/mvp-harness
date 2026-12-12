@@ -19,6 +19,10 @@ the spec or roadmap, one line each. Every task implicitly includes this
 section.
 ```
 
+After the tasks: `## Open questions` while one stays open (`Q<n>.` with options and
+a recommended default); then `## Appendix A. Settled questions` and
+`## Appendix B. Alternatives rejected`, either of which may say `None`.
+
 ## Task template
 
 ```markdown
@@ -45,10 +49,14 @@ Approach: <prose — no code blocks>
 
 Verification: <command + expected signal that proves the Goal>
 
-Test seams: <the boundaries tests attach to, chosen by the `tdd` skill's seam rule —
-required when the task is test-first or characterization-first; omit otherwise>
+Test seams: <the smallest boundary that exercises the real failure or contract,
+preferring the kind of test that codepath already uses (`tdd`'s seam rule) —
+required when the task is test-first or characterization-first; omit otherwise.
+The governing spec's chosen seam goes into the acceptance Verification>
 
 Dependencies: <task numbers, or None>
+
+Blocked by: <`Q<n>` when an open question holds this task; omit otherwise>
 
 Risks: <including a test-first or characterization-first call when behaviour
 risk warrants it>
@@ -71,7 +79,7 @@ These are plan failures — never write them:
 
 ## Self-review
 
-Run against the finished plan with fresh eyes. Fix inline; no re-review.
+Before handing the plan over, check the following. Fix inline; no re-review.
 
 1. **Spec coverage** — every spec requirement points at a task. A requirement
    with no task means adding the task, not a note.

@@ -38,9 +38,10 @@ Prefer explicit dependencies and pure calculations where they clarify behavior;
 side effects are legitimate responsibilities when isolated and well specified.
 Preserve compatibility and operational constraints when deepening a module.
 
-For dependency-oriented deepening, use `DEEPENING.md`. For a consequential interface
-choice with multiple credible designs, or a caller's several valid implementation
-shapes, optionally use `DESIGN-IT-TWICE.md`; ordinary design decisions do not
+When deciding how a module's dependencies are tested or substituted, use
+`DEEPENING.md`. For a consequential interface choice with multiple credible
+designs, or a caller's several valid implementation shapes, optionally use
+`DESIGN-IT-TWICE.md`; ordinary design decisions do not
 require multiple agents or variants.
 
 ## Branch: sketch

@@ -9,13 +9,23 @@ INPUT=$(cat)
 
 if command -v jq >/dev/null 2>&1; then
   COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
+elif command -v python3 >/dev/null 2>&1; then
+  # A real JSON decoder: escaped quotes and \uXXXX escapes decode as jq would.
+  COMMAND=$(python3 -I -S -c 'import json,sys; d=json.loads(sys.stdin.buffer.read()); v=(d.get("tool_input") or {}).get("command") if isinstance(d,dict) else None; sys.stdout.buffer.write(v.encode("utf-8","replace") if isinstance(v,str) else b"")' <<<"$INPUT" 2>/dev/null || true)
 else
-  COMMAND=$(echo "$INPUT" | grep -o '"command":"[^"]*"' | sed 's/"command":"//;s/"$//')
+  # Unsupported environment: neither jq nor python3 is available to decode JSON
+  # safely. Fail closed rather than risk missing a command with text matching.
+  echo "BLOCKED: neither jq nor python3 is available to decode the command payload safely. Install jq or python3, or ask the user before proceeding." >&2
+  exit 2
 fi
 
 [ -z "${COMMAND:-}" ] && exit 0
 
-# Fixed-string dangerous patterns (git working-tree / history destroyers).
+# Fixed-string dangerous patterns (git working-tree / history destroyers and --no-verify).
+# When python3 is available, `git ...` patterns are checked by the shell tokenizer below so
+# benign quoted strings (such as commit messages documenting a git command) are not blocked;
+# the fixed-string git check runs only as a fallback when python3 is absent or tokenization
+# fails on an incomplete command. `--no-verify` is always blocked unconditionally.
 DANGEROUS_PATTERNS=(
   "git push --force"
   "git push -f"
@@ -28,12 +38,21 @@ DANGEROUS_PATTERNS=(
   "--no-verify"
 )
 
-for pattern in "${DANGEROUS_PATTERNS[@]}"; do
-  if [[ $COMMAND == *"$pattern"* ]]; then
-    echo "BLOCKED: '$COMMAND' matches dangerous pattern '$pattern'. Ask the user before proceeding." >&2
-    exit 2
-  fi
-done
+if [[ $COMMAND == *"--no-verify"* ]]; then
+  echo "BLOCKED: '$COMMAND' matches dangerous pattern '--no-verify'. Ask the user before proceeding." >&2
+  exit 2
+fi
+
+check_git_fixed_strings() {
+  local pattern
+  for pattern in "${DANGEROUS_PATTERNS[@]}"; do
+    [[ $pattern == "git "* ]] || continue
+    if [[ $COMMAND == *"$pattern"* ]]; then
+      echo "BLOCKED: '$COMMAND' matches dangerous pattern '$pattern'. Ask the user before proceeding." >&2
+      exit 2
+    fi
+  done
+}
 
 # Beads store re-initialization. `bd init --force` (deprecated alias for --reinit-local) and
 # `--reinit-local` bypass bd's local data-safety guard and WIPE the Dolt store; recovery would then
@@ -90,77 +109,403 @@ fi
 
 # Git global options may sit between `git` and its subcommand (`git -C <dir> push --force`,
 # `git -c k=v --no-pager reset --hard`). This check runs last, after the cheap checks above. A Python
-# program reads the command on stdin and splits it into shell words with shlex (never evaluating it).
-# An unquoted `#` at the start of a word begins a comment up to the end of the line, as in the shell.
-# Every unquoted word `git` or `*/git` starts a git command; its global options are skipped (those git
-# takes with a separate argument consume it; any other `-...` word is one option; one that makes git
-# print and exit ends the command). The subcommand and the words right after it are compared with the
-# git patterns above, word by word (the last word may be a prefix, so `-f` matches `-fd`), up to the
-# next shell operator. It prints the matched pattern or nothing. Quoted text such as a commit message
-# or a filename stays one word, so it never starts a command or joins with another word into a match.
-# Parsing has a time budget of 2 seconds (SIGALRM, POSIX), because shlex is slow on one very long
-# word; running out of it (exit 4) blocks.
-# Limits: when python3 is missing, or the text does not tokenize (an unbalanced quote, and also shell
-# text shlex does not read: heredocs, ANSI-C $'...' quoting; exit 3), only the substring check above
-# runs, so global options can still hide a pattern there. Any other Python failure blocks.
+# program reads the command on stdin and splits it into words as bash does (never evaluating it):
+# quotes, $'...', backslashes, line continuations, comments, redirections and heredocs. The commands
+# inside $(...), `...` and <(...) are checked on their own, also within double quotes, ${...} and the
+# body of a heredoc whose delimiter is unquoted; other heredoc text and single-quoted text is data.
+# A git command starts at an unquoted word `git` or `*/git` anywhere (so `find -exec git` counts), or
+# at a quoted or escaped one in command position: first in a command, or after assignments, keywords
+# such as `then`, or wrappers such as `env`. Its global options are skipped (those git takes with a
+# separate argument consume it; any other `-...` word is one option; one that makes git print and exit
+# ends the command). The subcommand and the words right after it are compared with the git patterns
+# above, word by word (the last word may be a prefix, so `-f` matches `-fd`), up to the next shell
+# operator. It prints the matched pattern or nothing. Quoted text such as a commit message or a
+# filename stays one word, so it never starts a command or joins with another word into a match.
+# A heredoc whose delimiter line is missing has its body checked as commands.
+# Parsing has a time budget of 2 seconds (SIGALRM, POSIX); running out of it (exit 4) blocks.
+# Limits: text run by another program (`bash -c '...'`, `eval '...'`, a heredoc fed to `bash`) and
+# words that expansion produces or completes (variables, aliases, `{git,push}`, `${x:-}git`) are not
+# seen, nor is a command without the literal text `git` (`g'i't`). When python3 is missing only the
+# substring check above runs. After an unbalanced quote or substitution, which bash
+# rejects, only the lines before it are checked (exit 3). Any other Python failure blocks.
 read -r -d '' GIT_MATCH_PY <<'PY' || true
-import io, re, shlex, signal, sys
+import re, signal, sys
 if hasattr(signal, "SIGALRM"):  # no SIGALRM (Windows): parse without a budget rather than block every git call
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(4))
     signal.alarm(2)
-text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", sys.stdin.read())
-ops = "();<>|&`\n"
-class Source(io.StringIO):
-    # Skips a comment: an unquoted `#` read between words or right after an operator.
-    comment_end = 0
-    def read(self, size=-1):
-        c = super().read(size)
-        if c == "#" and lex.state in (" ", "c"):
-            i = text.find("\n", self.tell())
-            self.comment_end = i if i >= 0 else len(text)
-            self.seek(self.comment_end)
-            c = super().read(size)
-        return c
-src = Source(text)
-lex = shlex.shlex(src, posix=True, punctuation_chars=ops)
-lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
-words, start = [], 0
-try:
-    for tok in lex:
-        end = src.tell()
-        seg = text[max(start, src.comment_end):end]
-        words.append((tok, not any(c in seg for c in "'\"\\")))
-        start = end
-except ValueError:
-    sys.exit(3)
+BLANK = re.compile(r"(?:[ \t]|\\\n)+")
+PLAIN = re.compile(r"[^ \t\n;&|<>()'\"\\$`]+")
+DOUBLE_PLAIN = re.compile(r"[^\"\\$`]+")
+BRACE_PLAIN = re.compile(r"[^}'\"\\$`]+")
+ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+ANSI_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))", re.S)
+BACKTICK = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S)
+REDIRECT = re.compile(r"(?:\d+|\{\w+\})?(&>>?|<<<|<<-?|<>|<&|>&|>>|>\||[<>](?!\())")
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
+# Commands that run the command in their arguments, with their options that take a separate argument.
+WRAPPERS = {
+    "builtin": "", "command": "", "nohup": "", "setsid": "", "exec": "-a", "nice": "-n",
+    "env": "-u -C --unset --chdir", "time": "-f -o", "timeout": "-k -s", "stdbuf": "-i -o -e",
+    "sudo": "-u -g -h -p -C -D -R -T -r -t -U", "doas": "-u -C", "ionice": "-c -n",
+    "xargs": "-I -n -P -d -L -s -a -E",
+}
+class Incomplete(Exception):
+    pass
+ANSI_SIMPLE = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+    "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+    "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+def ansi_char(m):
+    digits = m[1] or m[2] or m[3]
+    if digits or m[4]:
+        code = int(digits, 16) if digits else int(m[4], 8) & 255
+        return chr(code) if code < 0x110000 else "?"
+    return ANSI_SIMPLE.get(m[5], "\\" + m[5])
+class Words:
+    # One command list: (word, whether it can start a git command), or (None, False) for an operator.
+    def __init__(self):
+        self.items = []
+        self.operator()
+    def operator(self):
+        self.items.append((None, False))
+        self.command, self.wrapper, self.skip = True, None, 0
+    def add(self, word, quoted):
+        first = self.command and not self.skip
+        self.items.append((word, first or not quoted))
+        if self.skip:
+            self.skip -= 1
+        elif first and not ASSIGNMENT.match(word):
+            name = word.rsplit("/", 1)[-1]
+            if self.wrapper and word.startswith("-"):
+                self.skip = int(word in WRAPPERS[self.wrapper].split())
+            elif self.wrapper == "timeout":  # its duration
+                self.wrapper = "command"
+            elif name in WRAPPERS:
+                self.wrapper = name
+            elif quoted or word not in KEYWORDS:
+                self.command = False
+        return first and not quoted
+class Lexer:
+    def __init__(self, text, found):
+        self.text, self.i = text, 0
+        self.found = found  # every command list, nested ones too
+        self.heredocs = []  # those whose bodies start after the next newline
+    def peek(self, size=1):
+        return self.text[self.i:self.i + size]
+    def take(self, pattern):
+        m = pattern.match(self.text, self.i)
+        if m:
+            self.i = m.end()
+        return m
+    def need(self, pattern):
+        m = self.take(pattern)
+        if not m:
+            raise Incomplete
+        return m
+    def script(self):
+        # Bash runs a script line by line, so the lines before an incomplete one still count.
+        self.whole = (0, len(self.found))
+        top = Words()
+        self.found.append(top.items)
+        try:
+            self.commands(top, None)
+        except Incomplete:
+            del top.items[self.whole[0]:], self.found[self.whole[1] + 1:]
+            return False
+        return True
+    def nested(self, arithmetic=False):
+        # After `$(` or `<(`: the commands up to the matching `)`. A heredoc still waiting for its body
+        # there gets it after the outer line; in `$((` the `<<` is a shift, so nothing is waiting.
+        outer, self.heredocs = self.heredocs, []
+        words = Words()
+        self.found.append(words.items)
+        self.commands(words, ")")
+        self.heredocs = outer if arithmetic else outer + self.heredocs
+    def commands(self, words, closer):
+        groups = []
+        while True:
+            self.take(BLANK)
+            c = self.peek()
+            if not c:
+                if closer:
+                    raise Incomplete
+                return
+            if c == "#":
+                end = self.text.find("\n", self.i)
+                self.i = end if end >= 0 else len(self.text)
+            elif c == "\n":
+                self.i += 1
+                words.operator()
+                self.skip_bodies(closer)
+                if not closer:
+                    self.whole = (len(words.items), len(self.found) - 1)
+            elif self.peek(2) in ("<(", ">("):
+                start = self.i
+                self.i += 2
+                self.nested()
+                words.add(self.text[start:self.i], False)
+            elif m := self.take(REDIRECT):
+                self.take(BLANK)
+                if m[1] in ("<<", "<<-"):
+                    word, quoted = self.heredoc_delim()
+                    self.heredocs.append((word, quoted, m[1] == "<<-"))
+                elif self.peek(2) in ("<(", ">("):
+                    self.i += 2
+                    self.nested()
+                else:
+                    self.word()
+            elif c in ";&|()":
+                self.i += 1
+                if c == "(":
+                    groups.append(c)
+                elif c == ")":
+                    if groups:
+                        if groups[-1] == "(":
+                            groups.pop()  # else it ends a `case` pattern
+                    elif closer:
+                        return
+                words.operator()
+            else:
+                word, quoted = self.word()
+                if words.add(word, quoted):
+                    if word == "case":
+                        groups.append(word)
+                    elif word == "esac" and groups and groups[-1] == "case":
+                        groups.pop()
+    def skip_bodies(self, closer):
+        heredocs, self.heredocs = self.heredocs, []
+        for delimiter, quoted, strip in heredocs:
+            start, pos, line = self.i, self.i, ""
+            while pos < len(self.text):
+                end = self.text.find("\n", pos)
+                end = end if end >= 0 else len(self.text)
+                part = self.text[pos:end]
+                line += part.lstrip("\t") if strip else part
+                if line == delimiter or closer and line.startswith(delimiter + closer):
+                    break
+                pos = end + 1
+                if not quoted and (len(line) - len(line.rstrip("\\"))) % 2:
+                    line = line[:-1]
+                else:
+                    line = ""
+            else:
+                break
+            if not quoted:
+                body = Lexer(self.text[start:pos], self.found)
+                try:
+                    body.double(None)
+                except Incomplete:
+                    pass
+            self.i = end + 1 if line == delimiter else end - len(line) + len(delimiter)
+    def word(self):
+        out, quoted = [], False
+        while True:
+            if m := self.take(PLAIN):
+                out.append(m[0])
+            c = self.peek()
+            if c == "\\":
+                after = self.text[self.i + 1:self.i + 2]
+                self.i += 2
+                if after != "\n":
+                    out.append(after)
+                    quoted = True
+            elif c == "'":
+                out.append(self.single())
+                quoted = True
+            elif c == '"' or self.peek(2) == '$"':
+                self.i += 1 if c == '"' else 2
+                out.append(self.double('"'))
+                quoted = True
+            elif self.peek(2) == "$'":
+                out.append(ANSI_ESCAPE.sub(ansi_char, self.need(ANSI_C)[1]).split("\x00", 1)[0])
+                quoted = True
+            elif c and c in "$`":
+                out.append(self.expansion(False))
+            else:
+                return "".join(out), quoted
+    def heredoc_delim(self):
+        # Bash performs quote removal on a heredoc delimiter without executing expansions.
+        out, quoted = [], False
+        while True:
+            if m := self.take(PLAIN):
+                out.append(m[0])
+            c = self.peek()
+            if c == "\\":
+                after = self.text[self.i + 1:self.i + 2]
+                self.i += 2
+                if after != "\n":
+                    out.append(after)
+                    quoted = True
+            elif c == "'":
+                out.append(self.single())
+                quoted = True
+            elif c == '"' or self.peek(2) == '$"':
+                self.i += 1 if c == '"' else 2
+                out.append(self.double_literal())
+                quoted = True
+            elif self.peek(2) == "$'":
+                out.append(ANSI_ESCAPE.sub(ansi_char, self.need(ANSI_C)[1]).split("\x00", 1)[0])
+                quoted = True
+            elif c == "`":
+                start = self.i
+                self.need(BACKTICK)
+                out.append(self.text[start:self.i])
+            elif self.peek(2) in ("$(", "${"):
+                out.append(self.skip_balanced(self.peek(2)))
+            elif c == "$":
+                self.i += 1
+                out.append("$")
+            else:
+                return "".join(out), quoted
+    def double_literal(self):
+        out = []
+        while True:
+            if m := self.take(DOUBLE_PLAIN):
+                out.append(m[0])
+            c = self.peek()
+            if not c:
+                raise Incomplete
+            if c == '"':
+                self.i += 1
+                return "".join(out)
+            if c == "\\":
+                pair = self.peek(2)
+                self.i += 2
+                out.append("" if pair == "\\\n" else pair[1:] if pair[1:] in ("$", "`", '"', "\\") else pair)
+            else:
+                self.i += 1
+                out.append(c)
+    def skip_balanced(self, opener):
+        start, closer = self.i, ")" if opener == "$(" else "}"
+        self.i += 2
+        depth = 1
+        while depth > 0:
+            c = self.peek()
+            if not c:
+                raise Incomplete
+            if c == "\\":
+                self.i += 2
+            elif c == "'":
+                self.single()
+            elif c == '"':
+                self.i += 1
+                self.double_literal()
+            elif self.peek(2) == "$'":
+                self.need(ANSI_C)
+            elif c == "`":
+                self.need(BACKTICK)
+            elif self.peek(2) == opener:
+                self.i += 2
+                depth += 1
+            elif opener == "$(" and c == "(":
+                self.i += 1
+                depth += 1
+            elif c == closer:
+                self.i += 1
+                depth -= 1
+            else:
+                self.i += 1
+        return self.text[start:self.i]
+    def single(self):
+        start = self.i + 1
+        end = self.text.find("'", start)
+        if end < 0:
+            raise Incomplete
+        self.i = end + 1
+        return self.text[start:end]
+    def double(self, closer):
+        # Double-quoted text after its opening quote; with no closer, a heredoc body.
+        out = []
+        while True:
+            if m := self.take(DOUBLE_PLAIN):
+                out.append(m[0])
+            c = self.peek()
+            if not c:
+                if closer:
+                    raise Incomplete
+                return "".join(out)
+            if c in "$`":
+                out.append(self.expansion(True))
+            elif c == "\\":
+                pair = self.peek(2)
+                self.i += 2
+                out.append("" if pair == "\\\n" else pair[1:] if pair[1:] in ("$", "`", '"', "\\") else pair)
+            else:
+                self.i += 1
+                if closer:
+                    return "".join(out)
+                out.append(c)
+    def expansion(self, in_double):
+        # At `$` or a backtick: checks the commands it runs and returns its source text.
+        start = self.i
+        if self.peek() == "`":
+            body = self.need(BACKTICK)[1]
+            Lexer(re.sub(r'\\([$`\\"])' if in_double else r"\\([$`\\])", r"\1", body), self.found).script()
+        elif self.peek(2) == "$(":
+            arithmetic = self.peek(3) == "$(("
+            self.i += 2
+            self.nested(arithmetic)
+        elif self.peek(2) == "${":
+            self.i += 2
+            self.braces(in_double)
+        else:
+            self.i += 1
+        return self.text[start:self.i]
+    def braces(self, in_double):
+        while True:
+            self.take(BRACE_PLAIN)
+            c = self.peek()
+            if not c:
+                raise Incomplete
+            if c == "}":
+                self.i += 1
+                return
+            if c == "\\":
+                self.i += 2
+            elif c == "'":
+                if in_double:
+                    self.i += 1
+                else:
+                    self.single()
+            elif c == '"':
+                self.i += 1
+                self.double('"')
+            elif self.peek(2) == "$'" and not in_double:
+                self.need(ANSI_C)
+            else:
+                self.expansion(in_double)
+# Read as bytes: text mode would turn a carriage return into a newline.
+lexer = Lexer(sys.stdin.buffer.read().decode("utf-8", "replace"), [])
+complete = lexer.script()
 patterns = [p.split(" ") for p in sys.argv[1:]]
 takes_arg = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source",
              "--config-env", "--shallow-file"}
 exits = {"-v", "--version", "-h", "--help", "--exec-path", "--html-path", "--man-path",
          "--info-path"}
-def stop(word):
-    return word[1] and all(c in ops for c in word[0])
-# sub[j]: index of the subcommand when global options are skipped from word j; -1 if git exits.
-n = len(words)
-sub = [n] * (n + 1)
-for j in range(n - 1, -1, -1):
-    tok = words[j][0]
-    if stop(words[j]) or not tok.startswith("-"):
-        sub[j] = j
-    elif tok in exits:
-        sub[j] = -1
-    else:
-        sub[j] = sub[min(j + (2 if tok in takes_arg else 1), n)]
-for i, (tok, bare) in enumerate(words):
-    if not bare or not (tok == "git" or tok.endswith("/git")):
-        continue
-    j = sub[i + 1]
-    for p in patterns if j >= 0 else []:
-        got = words[j:j + len(p)]
-        if (len(got) == len(p) and not any(stop(w) for w in got)
-                and all(w[0] == t for w, t in zip(got[:-1], p)) and got[-1][0].startswith(p[-1])):
-            print("git " + " ".join(p))
-            sys.exit(0)
+for words in lexer.found:
+    # sub[j]: index of the subcommand when global options are skipped from word j; -1 if git exits.
+    n = len(words)
+    sub = [n] * (n + 1)
+    for j in range(n - 1, -1, -1):
+        word = words[j][0]
+        if word is None or not word.startswith("-"):
+            sub[j] = j
+        elif word in exits:
+            sub[j] = -1
+        else:
+            sub[j] = sub[min(j + (2 if word in takes_arg else 1), n)]
+    for i, (word, starts) in enumerate(words):
+        if not starts or not (word == "git" or word.endswith("/git")):
+            continue
+        j = sub[i + 1]
+        for p in patterns if j >= 0 else []:
+            got = [w for w, _ in words[j:j + len(p)]]
+            if len(got) == len(p) and None not in got and got[:-1] == p[:-1] and got[-1].startswith(p[-1]):
+                print("git " + " ".join(p))
+                sys.exit(0)
+sys.exit(0 if complete else 3)
 PY
 case "$COMMAND" in
   *git*)
@@ -174,13 +519,17 @@ case "$COMMAND" in
       if [ "$rc" = 0 ] && [ -n "$MATCH" ]; then
         echo "BLOCKED: '$COMMAND' runs dangerous pattern '$MATCH' (after git global options). Ask the user before proceeding." >&2
         exit 2
+      elif [ "$rc" = 3 ]; then
+        check_git_fixed_strings
       elif [ "$rc" = 4 ]; then
         echo "BLOCKED: the command is too large to check (the guard's parse ran out of time). Put large content in a file with the file tool (Write/Edit), then run a short command, or ask the user before proceeding." >&2
         exit 2
-      elif [ "$rc" != 0 ] && [ "$rc" != 3 ]; then
+      elif [ "$rc" != 0 ]; then
         echo "BLOCKED: '$COMMAND' could not be checked: the guard could not parse the command (python3 exit $rc). Ask the user before proceeding." >&2
         exit 2
       fi
+    else
+      check_git_fixed_strings
     fi ;;
 esac
 

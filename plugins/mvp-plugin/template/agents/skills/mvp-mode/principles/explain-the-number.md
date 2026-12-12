@@ -4,9 +4,9 @@ A number is evidence only once you know what produced it.
 
 - Before the run, name the result that would change a decision and the noise
   floor that result must clear.
-- Explain a number by what bounds it: the resource or code path that limits
-  it, found from a profile or counters taken during the run and mapped to
-  source, not by reading code.
+- Explain a performance number by what bounds it: the resource or code path
+  that limits it, found from a profile or counters taken during the run and
+  mapped to source, not by reading code.
 - List what else the number could be measuring (errors, skipped or cached
   work, code that never ran, an untuned side of a comparison, noise, a share
   too small to matter) and rule each out with evidence.

@@ -39,6 +39,10 @@ the behaviour or facts they describe changed. Link to authoritative commands
 and configuration instead of copying volatile facts. Remove redundant steps,
 unsupported psychological claims and invented numerical thresholds. Familiar
 terms can compress an explanation; coined labels need definitions and maintenance.
+Remove instructions current models no longer need: double-checking or
+re-verifying, a generic final verification step or verification subagent,
+telling the model how to think, and filtering a review to high severity (ask for
+every finding, then filter).
 
 Judge savings by the full path an agent reads and the work it performs, not just
 entrypoint length. A shorter prompt that loses a necessary check creates rework.

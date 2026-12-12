@@ -42,7 +42,7 @@ The order matters more than people realise — reports of the same type should f
 
 ## Acceptable deviations
 
-- Drop the KPI row if there are genuinely no numeric facts (rare — even "last updated" works).
+- Drop the KPI row when there are no facts a reader needs before reading; never pad it.
 - Sticky TOC sidebar on viewports >1080px when the doc has 8+ sections.
 - A small sparkline or chart in a recurring report — an eye-landing point for skimmers.
 - Two-column layout for sections where a diagram pairs tightly with its caption.

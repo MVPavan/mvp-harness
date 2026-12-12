@@ -24,7 +24,6 @@ editing the PR needs publish authority; without it, return the body as text.
 ```
 
 Keep all three sections, in this order. A section with nothing real says so in one line.
-The reference line appears only where the project mirrors beads (Issue reference).
 
 ## Issue reference
 
@@ -44,13 +43,18 @@ names an issue in this repository. Read the bead and its ancestors from `bd list
 --all -n 0 --json --brief` (its `external_ref` and `parent` fields), not `bd
 show`, which writes. Take the bead's own issue; with none, walk `parent` upward
 and take the nearest ancestor's.
-With none on the whole chain, and only when you hold the authority to open or edit
-the pull request, in the writer clone run `python3 .claude/hooks/bead-mirror.py
-outbound --bead <id>`, which creates a public issue: its last line is the new
-issue's URL, and a non-zero exit is reported with its message as a stop. When you
+With none on the whole chain, and only when you hold the authority to open this
+pull request, or separate authority to create its issue, in the writer clone run
+`python3 .claude/hooks/bead-mirror.py outbound --bead <id>`, which creates a public
+issue: its last line is the new issue's URL, and a non-zero exit is reported with
+its message as a stop. Authority to open this pull request covers creating its own
+mirror issue, not a message beyond it (`AGENTS.md`, Authority); authority only to
+edit an existing pull request does not. Otherwise, or when you
 only return the body as text, keep `<Refs|Closes> #<issue>` as a placeholder and
 say the bead has no issue yet. In any other clone, stop with "ask the writer clone
-to mirror this bead". No bead for the work: ask which one.
+to mirror this bead". No bead for the work: ask which one; nobody to ask: write no
+reference line and say why; if the target branch requires a reference for this
+author, report that publication blocker to the caller.
 
 Write `Closes #<n>` only when `#<n>` is the bead's own issue and this pull request
 completes the bead; every other case, an ancestor's issue included, is `Refs #<n>`,

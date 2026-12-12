@@ -40,9 +40,12 @@ communicates the source faithfully.
 
 ## Deliver and verify
 
-Use the supplied output location, otherwise a descriptive file under scratchpad.
-Provide a link/path rather than pasting HTML source. Check content fidelity and
-local links, then exercise key interactions and responsive/print behavior using
-available browser tools. Inspect JS-disabled readability and motion settings when
-relevant. Report checks that could not run; do not automatically assign them to
+Use the supplied output location. Otherwise use a descriptive file in a writable,
+gitignored scratch directory when the project has one, or in the host's writable
+temp directory. Provide a link/path
+rather than pasting HTML source. Check content fidelity and local links, then
+exercise key interactions and responsive/print behavior using browser tools the
+host allows for this; otherwise list the interaction checks as not run. Inspect
+JS-disabled readability and motion settings when relevant. Report checks that
+could not run; do not automatically assign them to
 the user. Name material omissions or transformations when condensing a source.

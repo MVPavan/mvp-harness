@@ -1,40 +1,14 @@
----
-trigger: A request to keep working without further prompting until a stated, checkable condition holds, with no settled plan to execute.
-traits: [stated-unattended-gate, human-reads-before-merge]
-steps:
-  - id: autonomous-run#1
-    when: always
-    actions: [{trait: exit-predicate-first}, {trait: run-limits-first}, {trait: question-task-trigger}, {trait: question-task-effects}, {trait: question-task-successor}, {trait: question-human-reentry}, {trait: question-duplicate-runs}, {trait: design-done-all-answered}, {trait: question-source-dedupe}]
-  - id: autonomous-run#2
-    when: autonomous-run#1 fixed a checkable predicate
-    actions: [{trait: unattended-isolation}, {trait: worktree-environment-proof}]   # both only when stated unattended
-    calls: [{to: "skill:decision-trail", when: "extra columns seq, predicate, branch, head, tree; the first row is the baseline, before any edit; this one whole call stays open through autonomous-run#6"}]
-  - id: autonomous-run#3
-    when: the trail holds its baseline row, and the request is stated unattended or names a limit
-    calls: [{to: "skill:wake", when: "one whole call, opened once, stays open through autonomous-run#6"}]
-  - id: autonomous-run#4
-    when: once per iteration, entered from autonomous-run#2, autonomous-run#3 or autonomous-run#5
-    actions: [{trait: read-trail-first}, {trait: unexplained-change-stop}, {trait: bounded-background-wait}, {trait: smallest-evidenced-change}, {trait: deterministic-gates-every-run}, {trait: revert-ineffective-experiments}, {trait: row-then-checkpoint}, {trait: discovery-scope-split}]
-    calls: [{to: "skill:delegation", when: an attended run and the router's delegation rule sends the iteration to a subagent; told not to stage}]
-  - id: autonomous-run#5
-    when: after each iteration; in this order, predicate met, a limit hit, or a dead end goes to autonomous-run#6, and anything else returns to autonomous-run#4
-    actions: [{trait: limit-bounded-hold}, {trait: category-pivot}]
-  - id: autonomous-run#6
-    when: every exit, including a closing return from the timer
-    actions: [{trait: autonomous-closing-settle}, {trait: autonomous-closeout}, {trait: cold-automated-review-run}]
-  - id: autonomous-run#7
-    when: an attended Met exit with this run's changes in the working tree, after autonomous-run#6
-    calls: [{to: "skill:land"}]
----
-
 # Autonomous run
 
 For a request to keep working by yourself until a stated, checkable condition holds, with no
 settled plan. One metric from one command is the hillclimb playbook. A reported defect or failing
 test is bug-fix, even overnight. A plan or roadmap is `implement`, new behaviour is feature, a
-focused redesign is refactoring, "stop for today" is pause-safely. A person's next message wins.
+focused redesign is refactoring, "stop for today" is pause-safely. Settled beads to build unattended
+into pull requests are autopilot-full. A multi-part change to work out and carry through while the
+person is present is figure-it-out when no narrower playbook fits; stated unattended with no one
+checkable condition, it is plan, then autopilot-full once the beads are settled and handed over. A person's next message wins.
 
-**The gates:** A run is unattended only when the request's own words say so: overnight, while I'm away, off to bed, unattended, come back by yourself, or the like. Otherwise it is attended, whatever its length.
+**The gates:** The router's "Attended or away" rule decides whether a run is attended or unattended, and when it asks.
 The reply names the words it took. Never relax the predicate. A small task skips no step here.
 Nothing this run makes merges unread: the loop commits nothing, a stated unattended run hands over a
 patch, and `land` never pushes or merges, so a person reads the change before it merges.
@@ -62,7 +36,8 @@ named; over 24 hours only in the request's words. With a card open, a command's 
    - Before filing a `discovered-from` bead, search the tracker for the same discovery and add to an
      open bead instead of filing it twice.
 2. **Where it runs, then the trail.** On every path, name one artifact directory outside the tree;
-   the trail and each saved patch go there.
+   the trail and each saved patch go there. A gitignored path such as the main checkout's
+   `scratchpad/` counts, since ignored files are not part of the tree.
    - **Stated unattended:** one detached worktree from `HEAD`, local commands with absolute paths, no
      delegated writer, nothing written to the main tree. Uncommitted work in the checkout is not in
      the folder, and the reply says so. Prove the environment: name what the command needs, establish
@@ -72,7 +47,8 @@ named; over 24 hours only in the request's words. With a card open, a command's 
      established or does not respond: Not started, environment. A recipe file in the artifact
      directory holds the predicate, the environment, the trail and the base tree. A run that truly
      needs the real checkout is Not started, needs the real checkout: it can run attended.
-   - **Attended:** in place, under the stop below.
+   - **Attended:** in place. If the predicate is still unmet, an unexplained change stops the run
+     (What counts as changed, below).
    - **Then the trail:** invoke `decision-trail` with extra columns `seq, predicate, branch, head,
      tree`; this one whole call stays open through step 6, with a baseline row before the first edit
      whose `evidence` names each of the project's own checks that already fails, and a bead note
@@ -125,8 +101,13 @@ named; over 24 hours only in the request's words. With a card open, a command's 
      silent substitute. The closeout critic also reads the run's whole diff cold, against the
      project's written standards and the request, and the reply carries its findings. Name what
      changed, what was discarded, each deferred discovery and anything still running.
-7. **Land.** On an attended Met only: invoke `land`. Being called grants no commit authority, so with
-   none it returns the plan. A stopped path and an unattended path never land.
+   - Then the router's review gate, per retained unit: the cold read counts for a unit only
+     when it meets the gate's per-unit condition, and each unit it does not cover gets the gate
+     here. If the gate cannot close, the exit is Stopped, verification incomplete, never Met,
+     whatever the predicate gave, and it takes precedence over any other stop reason, which the
+     reply still carries.
+7. **Land.** On an attended Met only, with the review gate closed: invoke `land`. Being called
+   grants no commit authority, so with none it returns the plan. A stopped path and an unattended path never land.
 
 **After a compaction, when stated unattended:** `show` the card and read the recipe. A `command` on
 the checkpoint is the iteration in hand: its id or the recipe gives its invocation and output file.
@@ -137,8 +118,8 @@ unless the run started that command for the iteration in hand. Exit 0 or 3 finis
 hand, even past the deadline, with no `admit`, and the loop then sees the limit. Exit 4 resumes
 nothing and does not reenter closeout: one line of late evidence, in the final reply if still owed,
 else a short note, never a second result. The closing timer: `wake`'s `check`, then step 6, at any
-time left. The critic's notice takes no card call and completes the reply; a wait that says to end
-the turn does so, and the notice brings it back.
+time left. The critic's notice takes no card call and resumes step 6 at the review gate, then step 7
+and the reply as they apply; a wait that says to end the turn does so, and the notice brings it back.
 
 **What counts as changed**, every iteration: `git symbolic-ref -q --short HEAD || echo detached`;
 `git rev-parse HEAD`; the tree, from
@@ -150,7 +131,8 @@ Met with an unexplained change does not prove that change verified; `land`'s gat
 
 | State | Exit |
 |---|---|
-| Predicate holds | Met, naming any unexplained change |
+| Review gate cannot close, whatever the predicate or other stop reason | Stopped, verification incomplete, carrying the exit it replaces |
+| Predicate holds, review gate closed | Met, naming any unexplained change |
 | `check` says a limit (card open) | Stopped, limit |
 | `check` or `admit` exits 2 or 5 (card open) | Stopped, card: start nothing, name it |
 | Own command still running | start nothing; its notice brings the run back |
@@ -170,6 +152,12 @@ session. A stopped exit leaves changes uncommitted and named.
   discoveries deferred, the timer and what it survived, `land`'s commits, plan or refusal.
   **Stated unattended, instead of `land`:** the patch, the folder, and the command to take it,
   `git apply <patch>`.
+- **Stopped, verification incomplete:** the predicate's result and final output (`not claimed`
+  when trail and checkpoint disagree), each unit whose
+  review could not run or whose blocking finding stays open, and the saved work: the uncommitted
+  changes named or, when stated unattended, the patch and folder. It also names the exit the
+  gate replaced (Met, limit, dead end and so on) with that exit's own items below, except
+  `land`'s output and the apply command. `land` is held; no apply command is given.
 - **Stopped, limit:** which limit, the checkpoint's predicate, the best next idea, any half iteration
   and running command.
 - **Stopped, dead end:** what was tried, by category.

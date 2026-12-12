@@ -5,8 +5,14 @@ The renderer is the Mermaid project's command-line tool, `@mermaid-js/mermaid-cl
 (`mmdc`), with `puppeteer@25.16.0` for its headless browser. Rendering with this
 skill's files is unproven: check the first image before relying on these rules.
 
-**Install, once per user, with the person's approval** (Node 22.12 or newer,
-the floor of `puppeteer@25`; its browser download is large):
+Before installing or rendering, set `dir="$HOME/.local/share/mermaid-cli/11.17.1"`
+and check for Node 22.12 or newer (the floor of `puppeteer@25`) and either
+`$dir/node_modules/.bin/mmdc` or the person's approval to install it. If a
+prerequisite is missing or the install fails, give the person the Mermaid
+source, name the blocker and stop rendering.
+
+**Install, once per user, with the person's approval** (its browser download is
+large):
 
 ```sh
 v=11.17.1; dir="$HOME/.local/share/mermaid-cli/$v"; mkdir -p "$dir"

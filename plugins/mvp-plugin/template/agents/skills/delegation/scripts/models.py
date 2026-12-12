@@ -5,9 +5,20 @@ Commands:
   refresh codex-cli|claude-cli       rebuild .delegation/models/<vendor>.json
   list <vendor>                      print each model and its efforts
   check <vendor> <model> [--effort]  exit 0 when listed, 1 when not
-  roster                             validate .delegation/roster.toml
+  roster [--shape]                   validate the roster (--shape: skip model lists)
+  councils [--shape]                 validate the optional named councils
   ran codex-cli <session-id>         print the model, effort and sandbox that ran
   ran claude-cli <result.json>       print the models a Claude run reported
+
+The roster is .delegation/roster.toml, committed; .delegation/roster.local.toml,
+git-ignored, replaces it whole on this machine when present; it never stands
+in for an absent committed roster. `roster` exits 0 when every row passes, 1
+when either file is invalid, 3 when there is no committed roster.
+
+Named councils are optional: .delegation/councils.toml, committed, and
+.delegation/councils.local.toml, git-ignored, which replaces it whole on this
+machine and may also stand alone. `councils` exits 0 when every entry passes or
+neither file exists, 1 when either file is invalid.
 
 Stdlib only: the skill ships in a plugin.
 """
@@ -58,6 +69,41 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CLI_VENDORS = ("codex-cli", "claude-cli")
 T3_KEYS = {"vendor", "model", "options"}
 CLI_KEYS = {"vendor", "model", "effort"}
+ROSTER = Path(".delegation") / "roster.toml"
+LOCAL_ROSTER = Path(".delegation") / "roster.local.toml"
+NO_ROSTER_CODE = 3
+NO_ROSTER_FIX = (
+    "write it with the owner from the delegation skill's roster.example.toml "
+    "(committed with the repository; never credentials), then rerun: models.py roster"
+)
+SAME_FAMILY_KEY = "same_family_review"
+COUNCILS = Path(".delegation") / "councils.toml"
+LOCAL_COUNCILS = Path(".delegation") / "councils.local.toml"
+NO_COUNCILS = f"no councils file ({COUNCILS} is optional)"
+# Council kind -> (its seat list, the key each listed seat adds to a dispatch
+# entry, its single closing seat, its other keys).
+COUNCIL_KINDS = {
+    "model": ("members", "label", "judge", set[str]()),
+    "perspective": ("advisors", "lens", "chair", {"peer_review"}),
+}
+MIN_SEATS = 2
+# Key words that name a credential, matched against the key's words.
+CREDENTIAL_WORDS = {
+    "apikey", "auth", "bearer", "cookie", "credential", "credentials", "endpoint",
+    "key", "passwd", "password", "secret", "token", "url",
+}  # fmt: skip
+# Values that hold a key, a token or an endpoint anywhere in them: a known key
+# prefix, a bearer token, a JWT (three base64url parts), any URL, or a long
+# letter+digit token not joined by a hyphen (so long hyphenated model ids pass).
+CREDENTIAL_VALUE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sk-|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-"
+    r"|AKIA|AIza)"
+    r"|\b[Bb]earer\s+\S"
+    r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"
+    r"|[A-Za-z][A-Za-z0-9+.-]*://"
+    r"|(?<![A-Za-z0-9_+/=-])(?=[A-Za-z0-9_+/=]*[0-9])(?=[A-Za-z0-9_+/=]*[A-Za-z])"
+    r"[A-Za-z0-9_+/=]{32,}(?![A-Za-z0-9_+/=-])"
+)
 NOT_REFRESHABLE = {
     "t3": "t3 has no list file: its live list is the orchestrator_capabilities tool",
 }
@@ -461,14 +507,27 @@ def _check_row(
     skill_dir: Path,
     now: datetime,
     max_age_days: float,
+    shape_only: bool = False,
 ) -> str:
     roles_dir = skill_dir / "roles"
     if not _has_contract(roles_dir, role, "role", f"{role}.md"):
         raise ModelsError(f"unknown role (no roles/{role}.md)")
+    return _check_dispatch(row, root, skill_dir, now, max_age_days, shape_only)
+
+
+def _check_dispatch(
+    row: Any,
+    root: Path,
+    skill_dir: Path,
+    now: datetime,
+    max_age_days: float,
+    shape_only: bool = False,
+) -> str:
+    """Check one dispatch entry: a vendor, its model and its settings."""
     if not isinstance(row, dict):
         raise ModelsError("row is not a table")
     vendor = row.get("vendor")
-    if not isinstance(vendor, str) or not vendor:
+    if not isinstance(vendor, str) or not vendor.strip():
         raise ModelsError("missing vendor")
     vendors_dir = skill_dir / "vendors"
     if not _has_contract(vendors_dir, vendor, "vendor", f"{vendor}/dispatch.md"):
@@ -480,8 +539,8 @@ def _check_row(
     if extra:
         raise ModelsError(f"unknown key(s) for {vendor}: {', '.join(extra)}")
     for key in required:
-        if not isinstance(row.get(key), str) or not row[key]:
-            raise ModelsError(f"missing or non-string {key}")
+        if not isinstance(row.get(key), str) or not row[key].strip():
+            raise ModelsError(f"missing, blank or non-string {key}")
     if vendor == "t3":
         options = row.get("options", {})
         if not isinstance(options, dict) or not all(
@@ -491,35 +550,281 @@ def _check_row(
         return f"shape ok: t3 {row['model']}; check against orchestrator_capabilities"
     if vendor not in CLI_VENDORS:
         raise ModelsError(f"vendor {vendor} has no model list to check against")
+    if shape_only:
+        return f"shape ok: {vendor} {row['model']} effort {row['effort']} (list not checked)"
     data, origin = load_list(vendor, root, skill_dir, now, max_age_days)
     return f"{check_model(data, vendor, row['model'], row['effort'])} ({origin})"
 
 
-def check_roster(
-    root: Path, skill_dir: Path, now: datetime, max_age_days: float
-) -> list[tuple[str, bool, str]]:
-    path = root / ".delegation" / "roster.toml"
-    if not path.is_file():
-        raise ModelsError(f"no roster at {path}")
+def _key_words(key: str) -> set[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key)
+    words = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", spaced) if w]
+    return {*words, "".join(words)}
+
+
+def _check_credentials(
+    value: Any, where: str, skip_key_words_under: frozenset[str] = frozenset()
+) -> None:
+    """Refuse any key or string value in the roster that looks like a credential."""
+    if isinstance(value, dict):
+        check_keys = where not in skip_key_words_under
+        for key, item in value.items():
+            if (check_keys and (_key_words(str(key)) & CREDENTIAL_WORDS)) or (
+                isinstance(key, str) and CREDENTIAL_VALUE_RE.search(key.strip())
+            ):
+                scope = where.rstrip(".") or "top level"
+                raise ModelsError(
+                    f"credential-like key under {scope}: a roster never holds "
+                    "credentials (keys, tokens, secrets, endpoints)"
+                )
+            _check_credentials(item, f"{where}{key}.", skip_key_words_under)
+    elif isinstance(value, list):
+        for item in value:
+            _check_credentials(item, where, skip_key_words_under)
+    elif isinstance(value, str) and CREDENTIAL_VALUE_RE.search(value.strip()):
+        raise ModelsError(
+            f"credential-like value at {where.rstrip('.')}: a roster never holds "
+            "credentials (keys, tokens, secrets, endpoints)"
+        )
+
+
+def _read_toml(
+    path: Path, root: Path, skip_key_words_under: frozenset[str] = frozenset()
+) -> dict[str, Any] | None:
+    """The parsed, credential-free roster or councils file, or None when absent.
+
+    A roster is a regular file reached through no link; anything else, and
+    content that is unreadable, not UTF-8 or not TOML, is invalid. Messages
+    name the file and the problem, never its content.
+    """
+    rel = path.relative_to(root)
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        for part in (path.parent, path):
+            if part.is_symlink():
+                raise ModelsError(
+                    f"{rel}: {part.relative_to(root)} is a link; a roster is a "
+                    "regular file in the repository"
+                )
+        if not path.exists():
+            return None
+        if not path.is_file():
+            raise ModelsError(f"{rel} is not a regular file")
+    except OSError as exc:
+        raise ModelsError(f"{rel} cannot be inspected: {exc.strerror}") from exc
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except OSError as exc:
+        raise ModelsError(f"{rel} is not readable: {exc.strerror}") from exc
+    except UnicodeDecodeError as exc:
+        raise ModelsError(f"{rel} is not valid UTF-8") from exc
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ModelsError(f"{path} is not valid TOML: {exc}") from exc
-    extra = sorted(set(data) - {"roles"})
+        loc = re.search(r" \((at line \d+, column \d+|at end of document)\)$", str(exc))
+        detail = f" ({loc.group(1)})" if loc else ""
+        raise ModelsError(f"{rel} is not valid TOML{detail}") from exc
+    try:
+        _check_credentials(data, "", skip_key_words_under)
+    except ModelsError as exc:
+        raise ModelsError(f"{rel}: {exc}") from exc
+    return data
+
+
+def _read_roster(path: Path, root: Path) -> dict[str, Any] | None:
+    """The parsed roster at `path`, or None when absent."""
+    data = _read_toml(path, root)
+    if data is None:
+        return None
+    rel = path.relative_to(root)
+    extra = sorted(set(data) - {"roles", SAME_FAMILY_KEY})
     if extra:
-        raise ModelsError(f"{path}: unknown top-level key(s): {', '.join(extra)}")
+        raise ModelsError(f"{rel}: unknown top-level key(s): {', '.join(extra)}")
+    if SAME_FAMILY_KEY in data and data[SAME_FAMILY_KEY] != "accepted":
+        raise ModelsError(f'{rel}: {SAME_FAMILY_KEY} must be "accepted" or absent')
     roles = data.get("roles")
     if not isinstance(roles, dict) or not roles:
-        raise ModelsError(f"{path} has no [roles.<name>] tables")
-    results: list[tuple[str, bool, str]] = []
+        raise ModelsError(f"{rel} has no [roles.<name>] tables")
+    return data
+
+
+def check_roster(
+    root: Path,
+    skill_dir: Path,
+    now: datetime,
+    max_age_days: float,
+    shape_only: bool = False,
+) -> tuple[Path, list[tuple[str, str, str]]]:
+    """Check the roster in effect: (its path, rows of (name, status, message)).
+
+    Status is ok, FAIL or missing (a contract role with no entry). The
+    committed roster must exist; both files are checked for credentials and
+    row shape, then the local one, when present, replaces the committed one,
+    and only the rows in effect are checked against the model lists.
+    """
+    committed, local = root / ROSTER, root / LOCAL_ROSTER
+    committed_data = _read_roster(committed, root)
+    if committed_data is None:
+        # Absent wins over anything the local file holds: it is not parsed here.
+        alone = f" ({LOCAL_ROSTER} alone is not one)" if os.path.lexists(local) else ""
+        raise ModelsError(
+            f"no committed roster at {ROSTER}{alone}; {NO_ROSTER_FIX}", NO_ROSTER_CODE
+        )
+    local_data = _read_roster(local, root)
+    results: list[tuple[str, str, str]] = []
+    if local_data is not None:
+        # The replaced rows are still shape-checked: a broken committed
+        # roster must not hide behind a valid local one.
+        for role, row in committed_data["roles"].items():
+            try:
+                _check_row(role, row, root, skill_dir, now, max_age_days, True)
+            except ModelsError as exc:
+                results.append((f"{role} (in {ROSTER})", "FAIL", str(exc)))
+    path, data = (committed, committed_data)
+    if local_data is not None:
+        path, data = local, local_data
+    if SAME_FAMILY_KEY in data:
+        results.append((SAME_FAMILY_KEY, "ok", "accepted by the owner"))
+    roles = data["roles"]
     for role, row in roles.items():
         try:
-            results.append(
-                (role, True, _check_row(role, row, root, skill_dir, now, max_age_days))
+            message = _check_row(
+                role, row, root, skill_dir, now, max_age_days, shape_only
             )
+            results.append((role, "ok", message))
         except ModelsError as exc:
-            results.append((role, False, str(exc)))
-    return results
+            results.append((role, "FAIL", str(exc)))
+    for contract in sorted((skill_dir / "roles").glob("*.md")):
+        role = contract.stem
+        if role not in roles:
+            fix = f"add [roles.{role}] to {path} with the owner"
+            results.append((role, "missing", f"no entry: before dispatching, {fix}"))
+    return path, results
+
+
+def _read_councils(path: Path, root: Path) -> dict[str, Any] | None:
+    """The parsed councils file at `path`, or None when absent."""
+    data = _read_toml(
+        path, root, skip_key_words_under=frozenset(f"{k}." for k in COUNCIL_KINDS)
+    )
+    if data is None:
+        return None
+    rel = path.relative_to(root)
+    allowed = {*COUNCIL_KINDS, *(f"default_{kind}" for kind in COUNCIL_KINDS)}
+    extra = sorted(set(data) - allowed)
+    if extra:
+        raise ModelsError(f"{rel}: unknown top-level key(s): {', '.join(extra)}")
+    for kind in COUNCIL_KINDS:
+        if not isinstance(data.get(kind, {}), dict):
+            raise ModelsError(f"{rel}: {kind} must hold [{kind}.<name>] tables")
+    if not any(data.get(kind) for kind in COUNCIL_KINDS):
+        raise ModelsError(f"{rel} has no [model.<name>] or [perspective.<name>] tables")
+    return data
+
+
+def _check_council(
+    kind: str, name: str, council: Any, check: Callable[[Any], str]
+) -> list[tuple[str, str, str]]:
+    """Rows for one council: its own problems, then one row per seat."""
+    where = f"{kind}.{name}" if NAME_RE.fullmatch(name) else f"{kind}.{name!r}"
+    if not NAME_RE.fullmatch(name):
+        return [(where, "FAIL", "invalid council name (want [a-z][a-z0-9-]*)")]
+    if not isinstance(council, dict):
+        return [(where, "FAIL", "council is not a table")]
+    seats_key, seat_key, closer, other = COUNCIL_KINDS[kind]
+    problems: list[str] = []
+    extra = sorted(set(council) - {seats_key, closer} - other)
+    if extra:
+        problems.append(f"unknown key(s): {', '.join(extra)}")
+    if not isinstance(council.get("peer_review", False), bool):
+        problems.append("peer_review must be true or false")
+    seats = council.get(seats_key)
+    if not isinstance(seats, list) or len(seats) < MIN_SEATS:
+        problems.append(f"{seats_key} must list at least {MIN_SEATS} tables")
+    if closer not in council:
+        problems.append(f"missing {closer}")
+    rows = [(where, "FAIL", problem) for problem in problems]
+    seen: set[str] = set()
+    for number, seat in enumerate(seats if isinstance(seats, list) else [], 1):
+        label = f"{where}.{seats_key}[{number}]"
+        try:
+            if not isinstance(seat, dict):
+                raise ModelsError("entry is not a table")
+            title = seat.get(seat_key)
+            if seat_key in seat or seat_key == "lens":
+                if not isinstance(title, str) or not title.strip():
+                    raise ModelsError(f"missing, empty or non-string {seat_key}")
+                label += f" {title!r}"
+            if seat_key == "lens" and isinstance(title, str):
+                lens = title.strip().casefold()
+                if lens in seen:
+                    raise ModelsError("duplicate lens in this council")
+                seen.add(lens)
+            entry = {key: value for key, value in seat.items() if key != seat_key}
+            rows.append((label, "ok", check(entry)))
+        except ModelsError as exc:
+            rows.append((label, "FAIL", str(exc)))
+    if closer in council:
+        try:
+            rows.append((f"{where}.{closer}", "ok", check(council[closer])))
+        except ModelsError as exc:
+            rows.append((f"{where}.{closer}", "FAIL", str(exc)))
+    if not problems:
+        if any(status == "FAIL" for _, status, _ in rows):
+            rows.insert(0, (where, "FAIL", "one or more seats failed"))
+        else:
+            summary = f"{len(council[seats_key])} {seats_key}"
+            if "peer_review" in other:
+                summary += (
+                    f", peer review {'on' if council.get('peer_review') else 'off'}"
+                )
+            rows.insert(0, (where, "ok", summary))
+    return rows
+
+
+def check_councils(
+    root: Path,
+    skill_dir: Path,
+    now: datetime,
+    max_age_days: float,
+    shape_only: bool = False,
+) -> tuple[Path, list[tuple[str, str, str]]] | None:
+    """Check the councils in effect: (their path, rows), or None with no file.
+
+    Either file may exist alone. With both, the local one replaces the
+    committed one, whose shape failures are still reported.
+    """
+    committed, local = root / COUNCILS, root / LOCAL_COUNCILS
+    committed_data = _read_councils(committed, root)
+    local_data = _read_councils(local, root)
+
+    def rows_of(data: dict[str, Any], shape: bool) -> list[tuple[str, str, str]]:
+        def check(entry: Any) -> str:
+            return _check_dispatch(entry, root, skill_dir, now, max_age_days, shape)
+
+        rows: list[tuple[str, str, str]] = []
+        for kind in COUNCIL_KINDS:
+            councils, key = data.get(kind, {}), f"default_{kind}"
+            if key in data:
+                name = data[key]
+                if isinstance(name, str) and name in councils:
+                    rows.append((key, "ok", name))
+                else:
+                    rows.append((key, "FAIL", f"{name!r} names no [{kind}.<name>]"))
+            for name, council in councils.items():
+                rows.extend(_check_council(kind, name, council, check))
+        return rows
+
+    if local_data is None:
+        if committed_data is None:
+            return None
+        return committed, rows_of(committed_data, shape_only)
+    replaced = rows_of(committed_data, True) if committed_data is not None else []
+    failed = [
+        (f"{name} (in {COUNCILS})", status, message)
+        for name, status, message in replaced
+        if status == "FAIL"
+    ]
+    return local, failed + rows_of(local_data, shape_only)
 
 
 def ran_codex(session_id: str, env: Mapping[str, str]) -> list[str]:
@@ -604,7 +909,10 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("vendor")
     check.add_argument("model")
     check.add_argument("--effort")
-    sub.add_parser("roster")
+    for name in ("roster", "councils"):
+        sub.add_parser(name).add_argument(
+            "--shape", action="store_true", help="check shape only, not model lists"
+        )
     ran = sub.add_parser("ran")
     ran.add_argument("vendor", choices=CLI_VENDORS)
     ran.add_argument("target", help="codex session id, or a Claude result.json path")
@@ -654,10 +962,16 @@ def main(
             print("\n".join(lines))
             return 0 if ok else 1
         else:
-            results = check_roster(root, skill_dir, now, args.max_age_days)
-            for role, ok, message in results:
-                print(f"{role}: {'ok' if ok else 'FAIL'}: {message}")
-            return 0 if all(ok for _, ok, _ in results) else 1
+            checker = check_councils if args.cmd == "councils" else check_roster
+            checked = checker(root, skill_dir, now, args.max_age_days, args.shape)
+            if checked is None:
+                print(NO_COUNCILS)
+                return 0
+            path, results = checked
+            print(f"# {args.cmd}: {path}")
+            for name, status, message in results:
+                print(f"{name}: {status}: {message}")
+            return 1 if any(status == "FAIL" for _, status, _ in results) else 0
     except ModelsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.code

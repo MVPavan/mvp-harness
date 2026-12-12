@@ -1,6 +1,6 @@
 ---
 name: teach
-description: Teach a concept, walk through a session, or conduct an explicitly requested ongoing course.
+description: Teach a concept or walk through a session for a learner, at their depth, or run an explicitly requested ongoing course. Use for /teach; explaining how this project's code works, with citations, is how.
 disable-model-invocation: true
 argument-hint: "What would you like to learn about?"
 ---

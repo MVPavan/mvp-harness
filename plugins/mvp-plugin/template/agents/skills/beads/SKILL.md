@@ -10,7 +10,10 @@ Beads (`bd`) is the durable work tracker. Every session receives the core
 rules (`references/prime.md`) at start and after compaction. If they are
 missing, run `bd prime`:
 
-- it prints nothing: run `bd where`;
+- it prints nothing: run `bd where`. In a confirmed fresh clone of an
+  existing Beads project, and only when authorized to set up its local
+  database, run `bd bootstrap` (`references/setup.md` §3); otherwise report
+  the location or database problem. Never `bd init` to recover;
 - it prints bd's built-in text instead of `# Beads: core rules`:
   `.beads/PRIME.md` is not linked (`references/setup.md` §2, step 8).
 
@@ -27,7 +30,7 @@ missing, run `bd prime`:
 - Every write carries `--actor "<coding-agent>:<unique-id>"`, the same all
   session. Claim when starting, unclaim on pause, close with evidence.
 - Conservative git authority: no commits, pushes or Dolt sync without the
-  owner's authority.
+  owner's or an active workflow's authority.
 - Knowledge goes in files, not `bd remember` or `bd kv`. Preserve that
   choice unless the owner changes it.
 - Repository exception (`references/usage.md` §22): a deferred export when

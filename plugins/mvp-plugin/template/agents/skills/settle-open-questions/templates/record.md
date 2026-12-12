@@ -16,8 +16,8 @@
 Fill every angle-bracket field; one row per open question; write `\|` for a pipe in a cell.
 Caller: `user request` | `<unit>, step <n>` | `delegated: <brief path>`, optional `(note)`.
 Area and Topic classify the question, wherever the caller puts the file.
-Run: fresh per run, `<session id>-<nonce>`; write to what `scripts/check_record.py --next
-<path> --run <id>` prints. Add `**Revises:** <authority>` under Outcome only when the owner
+Run: fresh per run, `<session id>-<nonce>`; choose the path as `SKILL.md` § Write the record
+directs. Add `**Revises:** <authority>` under Outcome only when the owner
 or the caller named this path to revise.
 Status and Source:
   established  code: <path>:<line>  |  outside: <source>, <version>, <date>  |  prototype: <report path>
@@ -33,5 +33,5 @@ several lines or a search that found nothing: medium or low, naming the rest and
 A fact and a choice made on it go in separate rows; the choice stays proposed.
 A computed answer names what it counts; compared counts cover one population. A consequence
 of a proposed choice may be established, starting `If row <n> is chosen,`.
-Then run `scripts/check_record.py <file>` and `scripts/check_record.py --index docs/decisions`.
+Then validate the record and update the index as `SKILL.md` § Write the record directs.
 -->

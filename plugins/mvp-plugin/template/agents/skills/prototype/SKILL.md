@@ -1,6 +1,6 @@
 ---
 name: prototype
-description: Use when a runnable throwaway experiment can resolve a specific design, state-model, algorithm, or UI question, or before committing to an interaction or architecture with no precedent in the codebase or a product decision that depends on feel.
+description: Use when asked to try two or more ways of doing something and say which is better, or when a throwaway runnable experiment can answer a design, state-model, algorithm or UI question, or before committing to an interaction or architecture with no precedent in the codebase or a decision that depends on feel. Building the chosen way is the feature playbook.
 ---
 
 # Prototype
@@ -13,6 +13,9 @@ State the question and observable success before building. Use the authorized
 location, otherwise an isolated scratch artifact. Keep prototypes clearly marked,
 reproducible and separate from production behavior. Use synthetic or appropriately
 scoped data; retain safety checks and accessibility that the experiment requires.
+When real data lacks what the question needs (a field, a volume), make clearly
+labelled synthetic data and go on; say in the result which conclusions the
+made-up values cannot support. Stop only when the answer depends on the real values.
 Skip polish and abstractions that do not help answer the question; keep the error
 handling and safety checks needed to run the experiment safely. Name a prototype's
 states, actions and labels in the project's domain terms.
@@ -21,8 +24,7 @@ states, actions and labels in the project's domain terms.
 - UI exploration: `UI.md` covers contextual mockups and optional variants.
 
 Persistence, external calls and realistic integration belong only when needed to
-answer the question and authorized. A small assertion may be the cheapest proof;
-a prototype does not imply either a full test suite or a ban on checks.
+answer the question and authorized.
 
 Record the outcome, exercised cases, limitations and artifact/run pointer in the
 existing task or requested report. An inconclusive experiment is a valid result.

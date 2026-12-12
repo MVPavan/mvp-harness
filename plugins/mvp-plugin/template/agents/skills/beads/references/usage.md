@@ -300,9 +300,9 @@ There are no intake labels. Triage reads the bead and decides one of:
 
 1. Close finished beads with evidence (§13).
 2. Unclaim unfinished beads and append their resume lines (§11).
-3. Run the repository's quality gates.
+3. If files changed, run the repository's checks for them.
 4. If beads changed, make sure `.beads/issues.jsonl` is current and goes in
-   the next commit (§15).
+   the last commit of the next authorized set of commits (§15).
 5. Run `git status` and report: changed files, checks run, beads touched.
 6. Commit, push, `bd dolt push` or `bd dolt pull` only with the owner's
    authority or an active workflow's. Otherwise report them as pending.
@@ -346,9 +346,9 @@ silently:
 - Health in embedded mode: `bd where`, `bd ping`, `bd lint`. `bd doctor` does
   not run in embedded mode, and `bd preflight` checks the beads project's own
   toolchain.
-- Never run `bd gc`, `bd prune`, `bd purge` or `bd admin cleanup`: their
-  defaults delete closed beads (`gc` deletes those older than 90 days,
-  `admin cleanup` all of them). To reclaim space while keeping every bead:
+- Never run `bd gc` (except `bd gc --skip-decay`), `bd prune`, `bd purge` or
+  `bd admin cleanup`: their defaults delete closed beads (`gc` deletes those
+  older than 90 days, `admin cleanup` all of them). To reclaim space while keeping every bead:
   `bd compact --days 90 --force`, then `bd gc --skip-decay --full`.
 
 ## 18. Repeated procedures

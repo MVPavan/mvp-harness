@@ -15,8 +15,9 @@ and `tracker` records it.
 ## Gather
 
 Read the governing spec and only the relevant project constraints and current
-Beads state. Confirm approval evidence; if it is missing, record the settled
-decision in the spec rather than treating a draft as approved.
+Beads state. If the spec is not `Status: approved` with recorded evidence, stop:
+return it to `to-spec`'s approval gate (in the plan playbook, the "Spec written,
+awaiting approval" reply). Do not decompose a draft.
 
 ## Decompose
 
@@ -29,7 +30,7 @@ separate specs or another interview.
 
 ## Slice
 
-Order the stages by `principle-sequence-verifiable-units`.
+Order the stages by `mvp-mode/principles/sequence-verifiable-units.md`.
 
 ## Seed
 

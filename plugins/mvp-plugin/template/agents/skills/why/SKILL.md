@@ -1,6 +1,6 @@
 ---
 name: why
-description: "Use to answer why something in this project is the way it is (code, a document, a decision, config, a tracker record): what was decided about it, what motivated it, or which change brought a regression and for what reason, from the project's own record, cited at the strength the evidence has. How it works now is how; evidence from outside the project is research; a failure whose cause is unknown is systematic-debugging. At top level, a question that should end in that answer is the investigation playbook."
+description: "Use to answer why something in this project is the way it is (code, a document, a decision, config, a tracker record): what was decided about it, what motivated it, or which change brought a regression and for what reason when the record can show it, from the project's own record, cited at the strength the evidence has. How it works now is how; evidence from outside the project is research; a failure whose cause is unknown, or finding the change by running code (bisecting, rerunning tests), is systematic-debugging. At top level, a question that should end in that answer is the investigation playbook. A single lookup (one named file or symbol, answered from its current text in one pass) needs neither: answer from the source, and mark any reason the code or a comment does not state as unverified; a reason that needs history, or an answer drawn from several files, is investigation."
 ---
 
 # Why
@@ -25,16 +25,21 @@ sources line as not searched.
 
 ## Gather
 
-Collect everything below before you settle on an answer: form no conclusion and
-pick no side while gathering.
+Collect the evidence below before you settle on an answer: form no conclusion and
+pick no side while gathering. Scale the sweep to the question: for one symbol's
+reason, steps 1, 2, 4 (commits, records and docs) and 6 suffice; widen when they
+come back empty or conflict, and list what was not searched in the sources line.
 
-1. **Anchor.** Before any search, fix the target's files, lines, symbols and last
-   commits with `git blame -L` and a rename-following `git log --follow`.
-2. **Records named there.** Fetch what those commits name (a bead, an ADR), with
-   its comments, before you search by keyword.
+1. **Anchor.** Before any search, fix the target: for a file, its lines, symbols
+   and last commits with `git blame -L` and a rename-following `git log --follow`;
+   for a record, its id and links.
+2. **Records named there.** Fetch what the anchor or its commits link (a bead, an
+   ADR), with its comments, before you search by keyword.
 3. **Search terms.** Build them from the target's feature or business term, its
    symbols, its author, its error strings and its path. Try several wordings.
-4. **Sources.** Search for motivation in commit messages (always), Beads, decision
+4. **Sources.** For the narrow branch, search commit messages, linked records and
+   relevant docs; search the remaining sources below only when widening. Search for
+   motivation in commit messages (for a file target or linked commits), Beads, decision
    records, docs, inline markers, changelogs, tests and co-changed files. When a
    commit you trace links a pull request, read `references/pull-requests.md` and
    follow it. Then read `.repo-context/evidence-sources.md` (if present): for each outside source
@@ -47,7 +52,8 @@ pick no side while gathering.
 5. **Strings in history.** Find commits whose diffs add, remove or match a string or
    pattern with `git log -S` and `git log -G`.
 6. **Whole records.** Before relying on an anchor or an excerpt, read the complete
-   commit message and diff, and the decision or bead discussion behind it.
+   record behind it (the decision or bead discussion), and the full message and diff
+   of any commit the answer relies on.
 7. **Lineage.** From a record, follow its parent and duplicate links to the item
    that carries the motive.
 8. **Past the latest commit.** The newest commit is not authoritative. Trace back to

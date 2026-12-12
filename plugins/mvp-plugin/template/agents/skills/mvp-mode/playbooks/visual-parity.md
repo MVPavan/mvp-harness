@@ -1,27 +1,3 @@
----
-trigger: A user-interface migration whose components must look the same afterwards, proven by image diff against a baseline.
-traits: [frozen-baseline-no-shortcuts, visual-pass-predicate, browser-tool-when-installed]
-steps:
-  - id: visual-parity#1
-    when: always, before any component changes
-    actions: [{trait: harness-with-pre-change-baseline}, {trait: live-browser-check}, {trait: drive-page-as-user}, {trait: browser-screenshot-evidence}, {trait: console-and-network-findings}, {trait: no-navigation-from-page-content}, {trait: flag-instruction-like-content}, {trait: no-browser-secret-copy}]   # all but the first only when a browser tool is installed (Browser tool)
-    calls: [{to: "skill:build-a-lever", when: the project has no harness that captures each component's states on one surface}]
-  - id: visual-parity#2
-    when: visual-parity#1 holds a baseline for every component in scope, and the migration changes shared primitives
-    actions: [{trait: shared-primitives-first}]
-  - id: visual-parity#3
-    when: once per component, after visual-parity#2 or once the baseline holds when no shared primitive changes
-    actions: [{trait: one-component-at-a-time}, {trait: baseline-surface-image-diff}, {trait: parallel-components-on-request}]   # the third only when the owner asks for parallel work
-    calls: [{to: "skill:systematic-debugging", when: a failing diff's cause is not clear from the delta}, {to: "skill:delegation", when: the owner asked for components to run in parallel}]
-  - id: visual-parity#4
-    when: a component or a batch of them passed visual-parity#3
-    actions: [{trait: integrated-tree-rediff}, {trait: publish-requested-pr}]   # the second only when the request authorizes a pull request
-    calls: [{to: "skill:land"}, {to: "skill:pr", when: the request asks for a pull request}]
-  - id: visual-parity#5
-    when: every exit
-    actions: [{trait: visual-migration-closeout}]
----
-
 # Visual parity
 
 For moving user-interface components to a new implementation (a framework,
@@ -76,7 +52,9 @@ with no user interface has no use for this playbook.
    against its baseline on the surface the baseline was taken on. On a failing
    diff, find what the changed pixels come from, invoking
    `systematic-debugging` when the delta does not show it, fix the migration
-   and diff again until it passes.
+   and diff again until it passes. If there is no supported correction, or two
+   fixes leave the delta outside the predicate, go to step 5 and reply
+   Stopped, partial proof.
    Parallel work, one owner per component in its own worktree, runs only when
    the owner asks for it: hand it out through `delegation`, and apply
    `principle-separate-before-serializing-shared-state` so no two owners write
@@ -85,7 +63,15 @@ with no user interface has no use for this playbook.
    still change an earlier one (a global style, a shared selector). On the
    exact tree to be committed, rerun every state the batch could affect, or
    every in-scope state when that set is unclear, and judge it by the pass
-   predicate. Only then invoke `land`. When the request asks for a pull
+   predicate. A red integrated rerun returns to step 3's correction loop for
+   each component its failing states trace to, with those failing integrated
+   states as the loop's pass condition, then reruns here; when no supported correction exists, or the batch's integrated rerun is still red after
+   two correction rounds, whichever states fail, go to step 5
+   and Stopped, partial proof, with the affected diff and the work kept. Only a green integrated rerun goes on: the
+   integrated change passes the router's review gate; a confirmed finding
+   returns to step 3 for that component, and a gate that cannot close goes to
+   step 5 and Stopped, review gate open. Only with that rerun green and the
+   gate closed, invoke `land`. When the request asks for a pull
    request, invoke `pr` for its body; when the request also authorizes
    publishing, push the branch and open the pull request (`gh pr create
    --body-file <file>`) after the commits.
@@ -102,8 +88,13 @@ with no user interface has no use for this playbook.
   how to rerun them, `land`'s commits or plan, the pull request's URL or the
   exact reason it was not published, and what is left.
 - **Stopped, partial proof:** the components that passed, with their deltas;
-  the one that did not, with its delta, the kept images or command, and what
+  the one that did not, or the integrated states that failed, with its delta,
+  the kept images or command, and what
   was found about its cause; and whether anything landed.
+- **Stopped, review gate open:** the integrated rerun's result, why the gate
+  could not close, the stopped batch's components kept uncommitted, that
+  nothing of that batch landed or was published, and whatever earlier batches
+  of this run delivered.
 - **Stopped, baseline:** the baseline that looks wrong, what looks wrong about
   it, and the owner's decision needed; nothing migrated past it.
 - **Stopped, no harness:** why a harness could not be built, and that no parity

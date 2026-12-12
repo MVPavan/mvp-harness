@@ -30,7 +30,7 @@ values within one page (see Gotchas).
   `scripts/control web click --role button --name Save`
   result: the list shows `flour` with quantity 2 (the displayed value, not the typed one)
 - action: open `flour` in a fresh page
-  command: `scripts/control web open --new-page /items/flour`
+  command: `scripts/control web open --new-page http://127.0.0.1:8740/items/flour`
   result: the item page shows quantity 2 (second read; the save banner is not proof)
 - action: reset, open the form, fill a name, press **Cancel**
   command: `scripts/control seed --data "$RUN_DIR"`, then
@@ -46,7 +46,7 @@ values within one page (see Gotchas).
   result: the "New item" form is shown with empty fields
 - action: reset, then reach the form by its direct route
   command: `scripts/control seed --data "$RUN_DIR"`, then
-  `scripts/control web open --new-page /items/new`
+  `scripts/control web open --new-page http://127.0.0.1:8740/items/new`
   result: the "New item" form is shown with empty fields
 
 Reset: `scripts/control seed --data "$RUN_DIR"` before the next feature.

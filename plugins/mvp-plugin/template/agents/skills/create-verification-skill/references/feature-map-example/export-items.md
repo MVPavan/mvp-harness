@@ -19,6 +19,9 @@ terminal or to a file; an empty list exports an empty result, not an error.
 - action: export the seeded list as JSON
   command: `scripts/control cli -- pantry --data "$RUN_DIR" export --format json`
   result: exit code 0; stdout parses as JSON with the three seeded names; stderr empty
+- action: export the seeded list as CSV
+  command: `scripts/control cli -- pantry --data "$RUN_DIR" export --format csv`
+  result: exit code 0; a header line, then the three seeded rows; stderr empty
 - action: export to a file, then read the file back
   command: `scripts/control cli -- pantry --data "$RUN_DIR" export --format json --out "$RUN_DIR/out.json"`
   result: exit code 0; `out.json` holds the same three items as the stdout export

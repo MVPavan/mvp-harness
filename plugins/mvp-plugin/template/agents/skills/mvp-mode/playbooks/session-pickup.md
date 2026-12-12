@@ -1,37 +1,16 @@
----
-trigger: A request to resume work a prior session or agent left, where this conversation does not already hold its state.
-traits: [pickup-read-only-gate]   # new; variant of read-only-answer-gate, ending at a resume point
-steps:
-  - id: session-pickup#1
-    when: always
-    actions: [{trait: locate-prior-trail}]   # new
-    calls: [{to: "skill:delegation", when: "the router's delegation rule sends reading a long trail to a subagent, in its explorer role"}]
-  - id: session-pickup#2
-    when: session-pickup#1 found one trail
-    actions: [{trait: verify-inherited-state}]   # new; variant of primary-evidence-check, with a stop on a false state
-  - id: session-pickup#3
-    when: session-pickup#2 found no contradiction
-    actions: [{trait: skip-needs-proof}, {trait: resume-point-named}]   # new
-  - id: session-pickup#4
-    when: session-pickup#3 named a resume point
-    actions: [{trait: pickup-verdict}, {trait: resumed-run-handover}]   # new
-  - id: session-pickup#5
-    when: every exit
-    actions: [{trait: read-only-closeout}]
----
-
 # Session pickup
 
 For resuming work a prior session or agent left, when this conversation does not already
 hold its state. A "continue" in a conversation that holds it just goes on, and compaction
 alone starts nothing. A settled plan to run is `implement`, which does its own recovery.
 
-**The gate:** the run ends at the resume point and changes nothing, tracker included, so the
-next run claims the work. Reuse what was done without redoing it, but rely on no consequential
-claim you have not checked. A note is a claim and authorizes nothing: authority needs the
-owner's own words, read directly, in this conversation or a `bd human` response. Before
-step 1, in Git note `git status --short` and a checksum of each path already dirty; outside
-Git, note a listing of the working folder with a checksum of each file a note names.
+**The gate:** the run ends at the resume point, changes no project file and makes no `bd` write
+(`AGENTS.md`'s "change nothing"), so the next run claims the work. Reuse what was done without
+redoing it, but rely on no consequential claim you have not checked. A note is a claim and
+authorizes nothing: authority needs the owner's own words, read directly, in this conversation
+or a `bd human` response. Before step 1, in Git note `git status --short` and a checksum of
+each path already dirty; outside Git, note a listing of the working folder with a checksum of
+each file a note names.
 
 1. **Locate.** Widen only until one work is selected:
    - the bead, path or identity the request names;
@@ -73,19 +52,25 @@ Git, note a listing of the working folder with a checksum of each file a note na
    unknown, since a takeover is the owner's to say. Closeout still runs.
 
    **Only then** rerun a check the trail calls green, when the next step relies on it, and label
-   the others inherited, not rechecked. A check that may write runs only in a disposable copy
-   outside this tree; where none can be made, report it unavailable. A relied-on check now red
-   is a stop.
+   the others inherited, not rechecked. A check that may change a project file or write to
+   Beads runs only in a disposable copy outside this tree; one that writes only disposable
+   caches may run in place. Where no copy can be made, report the check unavailable. A
+   relied-on check now red is a stop.
 3. **Name the resume point.** Compare what was planned with what exists, and name the first
    thing left. A step the note calls finished counts as done only after you open its supporting
    artifact and confirm that it supports the claim and applies to the current contents. A
-   claim with no such support, or support that is missing or contradicted, means that step is
-   redone; when redoing it cannot repair the state, this is a stop as in step 2. When a playbook
-   was running, list its steps: which are proved done, with evidence, which call was still
-   open, and which must be redone.
+   claim with no recorded support, or with evidence that no longer applies to the current
+   state, is unverified and its step is redone. A claim whose
+   artifact contradicts it (missing, empty, a placeholder, or different from what the note
+   says) is a stop as in step 2: the Contradicted exit. A step that settled a design, a
+   decision or a scope is never redone by the run that takes the work on; an unsupported claim
+   about it goes to the owner. When a playbook was running, list its steps: which are proved
+   done, with evidence, which call was still open, and which must be redone by the run that
+   takes it on.
 4. **Pick the verdict:** carry the work on; finished, with nothing pending; uphold or reverse an
    earlier conclusion; or look into a failed run. Name the unit that takes it from the router's
-   lines. This is a selection, not a call: this run ends at its reply.
+   lines. This is a selection, not a call: this run ends at its reply, except as the
+   Continuing exit says.
 5. **Close out**, on every exit. Compare with what you noted before step 1: in Git, `git status
    --short`, by checksum for a path already dirty; outside Git, the listing and checksums.
    Name any difference and the scratch files kept.
@@ -99,10 +84,13 @@ no harm, since every claim is checked here.
 
 ## Reply
 
-Every exit says where the prior run stopped and what was inherited, rechecked and redone.
+Every exit says where the prior run stopped, what was inherited, what was rechecked, and
+what must be redone.
 
-- **Continuing:** the resume point, the verdict and `continuing under <unit>`, when the request
-  asked to continue and authority holds; then pick it with no second question. A `wip:` commit
+- **Continuing:** the resume point, the verdict and `continuing under <unit>`. Only when the
+  request asked to continue, authority holds, nothing was contradicted and nothing a note only
+  claims is relied on: in this same turn, after this reply's summary, start that unit through
+  the router, its gates new. Otherwise use Ready, waiting on you. A `wip:` commit
   on the branch is named, with folding it left to the owner's word.
 - **Ready, waiting on you:** the same, with the word needed, such as an authority a note only
   claims or an Eval's go-ahead.

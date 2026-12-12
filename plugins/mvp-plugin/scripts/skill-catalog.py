@@ -181,8 +181,6 @@ QUOTED_PHRASE = re.compile(
     r"(?:(?<=[\s(/:—-])|^)(?:'([^']{2,80}?)'|\"([^\"]{2,80}?)\")(?=[\s,.;:)!?]|$)"
 )
 
-SENTENCE_END = re.compile(r"(.*?[.!?])(?:\s|$)")
-
 
 @dataclass(frozen=True)
 class Surface:
@@ -363,13 +361,6 @@ def load_skills(skills_dir: Path) -> list[Surface]:
     return surfaces
 
 
-def first_sentence(text: str) -> str:
-    """First sentence of a description, whitespace-collapsed."""
-    collapsed = " ".join(text.split())
-    match = SENTENCE_END.match(collapsed)
-    return match.group(1) if match else collapsed
-
-
 # --- Rendering ----------------------------------------------------------------
 
 
@@ -380,7 +371,7 @@ def _cell(text: str) -> str:
 def render_catalog(skills: list[Surface]) -> str:
     """The generated section: everything below the marker line. Model-invocable
     skills are names only — the model holds their descriptions natively; the
-    slash table carries gists because the model never sees those descriptions."""
+    slash table carries whole descriptions because the model never sees them."""
     model = sorted((s for s in skills if not s.slash_only), key=lambda s: s.name)
     slash = sorted((s for s in skills if s.slash_only), key=lambda s: s.name)
     lines = [
@@ -400,7 +391,7 @@ def render_catalog(skills: list[Surface]) -> str:
         "|---|---|",
     ]
     lines += [
-        f"| `/{s.name}` | {_cell(first_sentence(s.description))} |" for s in slash
+        f"| `/{s.name}` | {_cell(' '.join(s.description.split()))} |" for s in slash
     ]
     return "\n".join(lines) + "\n"
 

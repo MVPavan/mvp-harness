@@ -55,16 +55,24 @@ For each check, write down its property, its `covers` entries, its bounds and
 assumptions, its `run` command and its `sync_commit`, from `coverage.json`
 (`coverage-record.md` "Format"). With no recorded sync commit, take the last
 commit that touched the skill's folder (`git log -1 --format=%H -- <folder>`)
-and say in the reply that it was inferred. For a skill without `coverage.json`,
-gather the same record from its text and write that file at step 6 by
-`coverage-record.md`: per check, the guarded files and symbols and the last
-confirmed commit, kept as data beside `SKILL.md`, never as prose.
+as an inferred start only, and say so in the reply. A recorded sync commit
+that is not an ancestor of `HEAD` (`git merge-base --is-ancestor <sync> HEAD`
+fails) counts as missing: infer one as above, and give both in the reply. If
+the recorded window cannot be recovered, compare every covered path and symbol
+at `HEAD` with the model directly; if that cannot be done, report **blocked**
+and keep the sync record. For a skill without
+`coverage.json`, gather the same record from its text and write that file at
+step 6 by `coverage-record.md`: per check, the guarded files and symbols and
+the last confirmed commit, kept as data beside `SKILL.md`, never as prose.
 
 Compare the skill with `formal-verify-skill.md` as it is now: its sections,
 `scripts/check.py` steps 1-6 and the install recipe its Run section names.
-Each gap is a follow-up in the reply, none fixed here: a runner change is a
-regeneration, and each check's outcome stays about the code. The one
-exception is writing `coverage.json` for a skill that lacks it.
+Each gap is a follow-up in the reply, none fixed here, and each check's
+outcome stays about the code. The one exception is writing `coverage.json` for
+a skill that lacks it. The reply says how to fix each gap: by hand on the
+person's word, or by moving every active copy of the target outside all
+skills discovery folders (a rename in place still matches), kept for
+recovery, then running `/create-formal-verification-skill`.
 
 ## 2. Baseline
 
@@ -72,7 +80,10 @@ Run the skill's command once before any edit, exactly as its Run section
 writes it, and keep the output and exit code as this pass's baseline. A
 baseline pass shows only that the model as last synced still passes, nothing
 about today's code. A baseline failure stays unclassified: drift or bug is
-decided at step 5, after the update.
+decided at step 5, after the update. Run the command unchanged even when the
+recorded sync hash does not resolve; that failure is a baseline setup
+failure, not drift. Test a candidate sync record with the existing command
+before keeping it; if verification stays blocked, keep the original record.
 
 A missing tool is installed only by the per-user recipe and pins the skill
 records, after the person approves, never system-wide, as root or through a

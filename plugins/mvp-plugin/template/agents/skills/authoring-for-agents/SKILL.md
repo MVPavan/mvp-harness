@@ -1,6 +1,6 @@
 ---
 name: authoring-for-agents
-description: Use when creating or changing agent instructions or their activation behavior. Skip edits that only correct spelling or formatting.
+description: Use when writing or changing the text of agent instructions (AGENTS.md, a skill, playbook or principle, or its description). Skip spelling or formatting fixes unless the project's routing sends them here; adding, placing, merging or retiring a unit where a project has a curation playbook follows that playbook, and prose a person reads is unslop.
 ---
 
 # Authoring for Agents
@@ -46,13 +46,19 @@ integration mechanics. Preserve scope restrictions on which files may change.
   its body says it is.
 - Inline the common contract; link substantial optional material at the branch
   that needs it. Moving text behind an unconditional read does not save context.
+  Keep conditional references as plain paths, not automatic imports.
 - State outputs, material invariants, authority boundaries and stop conditions.
   Use exact recipes for fragile operations and judgment for routine choices.
 - Prefer one effective instruction over repeated prohibitions or ritual steps.
   Treat wording techniques as hypotheses to evaluate, not psychological laws.
+- A step that calls another unit for one behaviour names the behaviour too.
+- Say what to do when a tool, reviewer or reply a step needs may be absent.
+- A gate says what happens when inherited state is false.
+- A "small" or "single" exemption says how to tell, and size waives a step only
+  where the unit names that skip.
 
-For structural choices, including an agent that ends a step early because later
-steps are in view, consult `references/writing-principles.md`; for skill
+For structure, precision and what to cut, including an agent that ends a step
+early because later steps are in view, consult `references/writing-principles.md`; for skill
 metadata, aliases and sidecars, consult `references/skill-anatomy.md`.
 
 ## Verify

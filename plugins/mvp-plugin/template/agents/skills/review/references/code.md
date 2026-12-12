@@ -17,7 +17,8 @@ files separately. `BASE..HEAD` covers committed work only. Distinguish pre-exist
 using the task baseline; filenames alone do not establish ownership. Before dispatching
 reviewers, confirm the base resolves and the scoped diff is non-empty. The scope counts
 the supplied package, tracked changes and new files, not `git diff` alone. A base that
-does not resolve: report that and ask for it. Nothing in any of them: report no work to
+does not resolve: report that and ask for it; nobody to ask: stop with no review and say
+which base failed. Nothing in any of them: report no work to
 review and dispatch nothing.
 
 Read enough surrounding code and affected callers to evaluate concrete risks. Treat

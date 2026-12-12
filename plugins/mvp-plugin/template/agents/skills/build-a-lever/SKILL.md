@@ -11,7 +11,8 @@ tool, its result on every unit, and the comparison showing it matches a unit
 done by hand.
 
 1. **One unit by hand.** Change or check one representative unit yourself.
-   This fixes the recipe and the expected result.
+   This fixes the recipe and the expected result. Keep a copy of its input
+   first.
 2. **The smallest tool.** Write one script, codemod, generator, query or
    check that does that job, never a framework: no options, plugin points
    or generality the work in front of you does not use.
@@ -25,9 +26,11 @@ done by hand.
 
 ## When the tool is a check
 
-A check runs as the same command on a developer machine and in CI. When it must
-allow exceptions, each exception needs a person's approval and is marked on the
-offending line with its reason, an expiry date and who approved it.
+A check runs as the same command on a developer machine and, where the project
+has CI, in CI. When it must allow exceptions, each exception needs a person's
+approval and is marked on the offending line with its reason, an expiry date and
+who approved it. With nobody to approve, add no exception: report the offending
+lines instead.
 
 ## Keeping it
 

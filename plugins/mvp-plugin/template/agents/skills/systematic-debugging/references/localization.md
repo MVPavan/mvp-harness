@@ -15,7 +15,8 @@ Which layer is failing?
 ├── External dependency   → connectivity, version/API changes, rate limits, timeouts
 ├── Build / tooling / env → dependency versions, config files, env vars, CI vs local
 └── The test itself       → wrong assertion, stale fixture, bad setup — a false
-                            negative; fix the test, never delete or skip it
+                            negative: report the test as the cause; fixing it
+                            is the caller's; never delete or skip it
 ```
 
 Failure appeared after changing *unrelated* code → a side effect: suspect

@@ -1,36 +1,3 @@
----
-trigger: An instruction or routing variant to try on fresh Claude Code sessions and judge from what they actually did.
-traits: [candidate-blinding, judge-blinding]   # new
-steps:
-  - id: eval#1
-    when: always
-    actions: [{trait: judge-only-rubric}, {trait: eval-spend-go-ahead}]   # new
-  - id: eval#2
-    when: the go-ahead was given
-    actions: [{trait: sandbox-template-per-variant}]   # new
-  - id: eval#3
-    when: the sandbox template is ready
-    actions: [{trait: organic-prompt}]   # new
-  - id: eval#4
-    when: the prompt is written
-    actions: [{trait: top-level-candidate-runs}, {trait: candidate-run-boundary}]   # new
-    loads: [{path: eval/run.sh}]
-  - id: eval#5
-    when: every planned run has ended
-    actions: [{trait: one-judge-one-scale}]   # new
-    calls: [{to: "skill:delegation"}]
-  - id: eval#6
-    when: the candidates ran on Claude Code
-    actions: [{trait: chain-from-tool-events}]   # new; variant of direct-observation, scored from matched tool results
-    loads: [{path: eval/classify.py}]
-  - id: eval#7
-    when: the judge has reported
-    actions: [{trait: read-every-output}]   # new
-  - id: eval#8
-    when: every exit
-    actions: [{trait: eval-closeout}]   # new
----
-
 # Eval
 
 For a variant of agent instructions or routing to try on fresh sessions and
@@ -73,9 +40,10 @@ model name, and no sign of which variant produced them.
 4. **Candidates.** Run `eval/run.sh` once per run with a run ID of its own. Each
    run is a fresh top-level headless session in a new copy of the template,
    never a delegate: a delegated task cannot start a playbook, and that is often
-   the behaviour under test. It refuses to run without `bwrap`, so Linux only.
-   Judge a run's outcome by the `status` and `result_error` that `eval/classify.py`
-   reports, not its exit code. The script's header lists its options. Make a new
+   the behaviour under test. It refuses to run without `bwrap`, so Linux only. If
+   the runner refuses setup before the first candidate starts, go to step 8 with
+   "Stopped before any run" and the refusal. Judge an actual run's outcome by the
+   `status` and `result_error` that `eval/classify.py` reports, not its exit code. The script's header lists its options. Make a new
    setup's first run a small one and confirm sign-in, discovery, tools and the
    proxy log before trusting its results. Expect the CLI's bundled skills and
    plugins beside the template's and one refused telemetry host per run. Models
@@ -83,10 +51,11 @@ model name, and no sign of which variant produced them.
    `unproven`, and one may edit through the shell, which counts only with a
    `bash_write` pattern.
 5. **Judge.** Dispatch one critic through `delegation`, from a different model
-   family than the candidates, by the roster. Its brief holds the rubric and the
-   outputs under neutral labels. To compare two variants, it scores both sets in
-   one pass on one scale.
-6. **Check the chain.** Write the variant's patterns file (the format is in
+   family than the candidates, by the roster, or a same-family one only with explicit
+   approval as `delegation` says. Its brief holds the rubric and the outputs under
+   neutral labels. To compare two variants, it scores both sets in one pass on one
+   scale. When no judge can run, go to step 8 with "Stopped, no judge".
+6. **Check the chain.** Only when continuing past step 5: write the variant's patterns file (the format is in
    `eval/classify.py`'s header) and run it over the logs. Grade which units a
    candidate used from this and from what it produced, never from what it says
    it did. Read each `unproven` entry by hand; it never counts as a read until you
@@ -106,9 +75,12 @@ model name, and no sign of which variant produced them.
   notes under its label with its chain result, its `unproven` and its
   `delegate_reads`, the judge's verdict, your synthesis with any disagreement, and
   a recommendation on promoting the variant.
-- **Stopped before any run:** the frame and what is missing, such as the go-ahead
-  or a runner for the vendor asked about.
+- **Stopped before any run:** the frame and what is missing, such as the go-ahead,
+  `bwrap`, or a runner for the vendor asked about, or the runner's refusal of setup
+  before the first candidate.
 - **Stopped during the runs:** the runs made, how each ended, and which results
   stand; no recommendation unless the finished runs can carry one.
+- **Stopped, no judge:** the runs completed, why no judge ran, any reading of your
+  own labelled unjudged, and no recommendation.
 
 Every reply also gives the total cost and where the logs are.

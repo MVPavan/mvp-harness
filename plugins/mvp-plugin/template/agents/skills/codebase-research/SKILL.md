@@ -1,6 +1,6 @@
 ---
 name: codebase-research
-description: Graduated research on an external codebase — survey its capabilities, map its architecture, or trace one mechanism — into durable reports under docs/research/codebases/. Descriptive rather than a refactor proposal; improvement proposals use improve-codebase-architecture, explaining how this repository's own code works is how, and why it has its shape is why.
+description: Graduated research on an external codebase — survey its capabilities, map its architecture, or trace one mechanism — into durable reports under docs/research/codebases/. Descriptive rather than a refactor proposal; improvement proposals use improve-codebase-architecture, explaining how this repository's own code works is how, and why it has its shape is why. The person starts it with /codebase-research; a quick question about an external codebase needs no report and is answered from its source.
 disable-model-invocation: true
 ---
 
@@ -108,16 +108,16 @@ its headers.
 1. Snapshot (see Snapshot coherence).
 2. Read the public story: README, docs tree, manifests, package/build files,
    committed help text, changelogs.
-3. Inventory the surface: CLI commands, exported APIs, extension points
+3. Triage: skip generated files, vendored code, lockfiles, CI, packaging,
+   styling, and example-only code unless they change runtime behavior.
+4. Inventory the surface: CLI commands, exported APIs, extension points
    (plugins/hooks/skills/agents), services, storage. If the consuming repo
    already has a committed, machine-generated inventory of the target,
    consume it for the surfaces it covers and state its blind spots — never
    build a second inventory that will drift.
-4. Fill the capability map: documented?/declared? flags plus the highest
+5. Fill the capability map: documented?/declared? flags plus the highest
    reachability earnable without tracing code (`PRESENT` ceiling). Record
    claims with no artifact and artifacts with no claims — both lists matter.
-5. Triage: skip generated files, vendored code, lockfiles, CI, packaging,
-   styling, and example-only code unless they change runtime behavior.
 6. Write `capabilities.md`, update the registry. If L2 is not authorized,
    close with ranked L2 questions or a stop recommendation; if it is, note
    the questions and continue.

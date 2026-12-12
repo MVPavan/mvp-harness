@@ -1,6 +1,6 @@
 ---
 name: performance-optimization
-description: "Use for measured latency, throughput, memory or cost problems: profiling, explicit resource targets, or locating a cost with no change wanted. A slowness to fix end to end is the perf-issue playbook and a sustained climb of one metric the hillclimb playbook, which call this. Skip prose optimization and speculative tuning."
+description: "Use when asked why something is slow or costly, where time or memory goes, or to reach a stated latency, throughput, memory or cost target, measured rather than guessed. A slowness to fix end to end is the perf-issue playbook; a profile or trace already captured is trace-forensics; a sustained climb of one metric is hillclimb. Skip prose optimization and speculative tuning."
 ---
 
 # Performance Optimization
@@ -62,7 +62,8 @@ errors, confirm the work happened, say it was one run, and vet further only if t
 wrong. A number that picks between options never takes that path. A diagnosis-only one does.
 
 **Diagnosis only.** A caller wants a live capture, or someone asks where a resource cost goes, and
-no change is wanted. Asked alone, this is for a cost with no failure: the cause of a failure stays
+no change is wanted. An artifact someone already captured is the trace-forensics playbook: read
+it, do not recapture. Asked alone, this is for a cost with no failure: the cause of a failure stays
 `systematic-debugging`. A caller's capture may be of a failing process (hung, leaking): gather the
 evidence, name no cause, and leave the cause to the caller's whole debugging call. A named
 process, or one the user plainly means, grants read-only sampling. Anything that injects code or

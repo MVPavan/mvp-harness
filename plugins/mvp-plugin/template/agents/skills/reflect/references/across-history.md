@@ -36,6 +36,8 @@ of single findings:
   strongest level that works: a check before a test before a written rule (the
   full order is in `authoring-for-agents`).
 
+If no reviewer can run, report the window as unreviewed and go to step 7.
+
 ## Step 4: merge and check
 
 Check each class against the record: open every cited occurrence and confirm it

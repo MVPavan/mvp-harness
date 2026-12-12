@@ -1,18 +1,3 @@
----
-trigger: A symptom in a process running now (spinning, leaking, stuck) to diagnose from what it is doing, with no fix wanted.
-traits: [live-diagnosis-gate]   # new; variant of diagnosis-only, no-fix-handback and fixed-artifact-gate
-steps:
-  - id: runtime-forensics#1
-    when: always
-    calls: [{to: "skill:performance-optimization", when: its diagnosis-only branch for a caller's live capture; evidence only}, {to: "skill:delegation", when: parsing the artifact would flood this session's context}]
-  - id: runtime-forensics#2
-    when: runtime-forensics#1 located a candidate
-    calls: [{to: "skill:systematic-debugging"}]
-  - id: runtime-forensics#3
-    when: every exit
-    actions: [{trait: live-forensics-closeout}]   # new; variant of forensics-closeout
----
-
 # Runtime forensics
 
 For a symptom in a process running now (spinning, leaking, stuck), diagnosed from what

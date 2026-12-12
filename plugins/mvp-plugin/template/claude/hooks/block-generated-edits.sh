@@ -13,7 +13,11 @@ INPUT=$(cat)
 
 if command -v jq >/dev/null 2>&1; then
   FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
+elif command -v python3 >/dev/null 2>&1; then
+  # A real JSON decoder: escaped quotes and \uXXXX escapes decode as jq would.
+  FILE_PATH=$(python3 -I -S -c 'import json,sys; d=json.loads(sys.stdin.read()); v=(d.get("tool_input") or {}).get("file_path") if isinstance(d,dict) else None; sys.stdout.write(v if isinstance(v,str) else "")' <<<"$INPUT" 2>/dev/null || true)
 else
+  # Last resort only: this text match truncates at an escaped quote.
   FILE_PATH=$(echo "$INPUT" | grep -o '"file_path":"[^"]*"' | sed 's/"file_path":"//;s/"$//')
 fi
 

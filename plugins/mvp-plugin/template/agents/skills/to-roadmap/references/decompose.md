@@ -35,7 +35,5 @@ choices. Clarify only material ambiguity; do not demand a repeated approval phra
 ## Summary format
 
 Report: workstream path · phases/stages seeded by `tracker` · execution order ·
-risk per phase · the next command (phase execution for one phase; the autonomous
-workstream walk only when the user asks for it).
-
-Conservative git: report the proposed commands; do not commit.
+risk per phase · the next request: `implement` at phase scope for one phase;
+workstream scope only when the user asks to run every remaining phase.

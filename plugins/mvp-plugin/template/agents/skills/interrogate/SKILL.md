@@ -1,14 +1,12 @@
 ---
 name: interrogate
-description: "Use when asked to break, attack or tear apart a change or design, or when a playbook names it: adversaries attack it and only findings a run proves survive. An ordinary or critical look is `review`; questioning the author is `grilling`; finding the cause of a known failure is `systematic-debugging`."
+description: "Use when asked to break, attack or tear apart a change or design, or when a playbook names it: adversaries attack it and only findings a run proves survive. An ordinary or critical look, or an assessment of what a change could break, is `review`; questioning the author is `grilling`; finding the cause of a known failure is `systematic-debugging`."
 ---
 
 # Interrogate
 
-Run this when someone asks to have a change or design broken, or a calling playbook names
-this skill; never because a review seems important. Adversaries try to break the work; a
-general assessment is a critic review. Deliverable: the report under Output. Report only,
-no fixes.
+Adversaries try to break the work; a general assessment is a critic review. Deliverable:
+the report under Output. Report only, no fixes.
 
 **Scope and intent.** The scope is what the request names; failing that, an obvious
 supplied base or the working tree, and ask only when the choice changes what gets attacked.
@@ -81,4 +79,5 @@ unresolved: `APPROVE`, covering only what was attacked. Not run: no verdict, rea
 Findings (setup, command, output, how it breaks the intent, who found it, severity);
 Objection (quoted, who raised it; tested and passed, not tested, or failed and unresolved);
 Dropped (per adversary, each claim's title and why); Could not replay; Checkout check;
-Verdict; Limits. Remove the copies once the caller has ruled.
+Verdict; Limits. Name each copy's path under Limits. Remove them when the caller rules
+in this session; otherwise leave them and say so.

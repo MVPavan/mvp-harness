@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to `mvp-plugin` are documented here.
+This project follows semantic versioning based on observable effects on adopted repositories.
+
+## [1.0.0] - 2026-12-12
+
+### Added
+
+- **Model B adoption, update, fork, remove, and doctor:** Skills now install into `.agents/skills/` with a single `.claude/skills` view, three-way merge updates with `.template-new` conflict files, `fork` for local overrides with `Replaces` tracking, `--remove` for clean uninstall, `update --all` for batch updates, and an isolated `doctor` command with honest exit codes (`0` pass, `1` fail, `3` incomplete).
+- **Antigravity lifecycle hooks:** Adoption and updates now install and merge `.agents/hooks.json` and `.agents/hooks/ag-hook.py` alongside Claude Code and Codex hook wiring, validated by `doctor` and cleaned up safely by `--remove`.
+- **Committed delegation roster and optional named councils:** Adoption scaffolds `.gitignore` for machine-local `.delegation/roster.local.toml` and `.delegation/councils.local.toml`, ships `delegation/councils.example.toml` for reusable `model-council` and `perspective-council` rosters, and validates both rosters and optional councils in `doctor`.
+- **Canonical "Attended or away" boundary:** `mvp-mode` and `AGENTS.md` now define one rule for when sessions ask the owner versus settle/record non-critical choices or queue critical blockers when away, shared across `feature`, `hillclimb`, `autonomous-run`, and `bug-fix`.
+- **Unified review gate in `mvp-mode` and `land`:** One cross-family review gate applies across every playbook, decoupled from triviality (exempting only purely mechanical edits and owner-ruled generated tracker bookkeeping).
+
+### Changed
+
+- **Adopt and update contract (breaking — migration note):** Repositories previously adopted under pre-1.0 layouts (`.claude/skills/` and `.claude/project/`) should run `/mvp-plugin:update` on a clean working tree. The updater moves legacy `.claude/project/` files into `.repo-context/` where absent, switches `.claude/skills` to the unified view, preserves local edits, and drops obsolete links.
+- **macOS Bash 3.2 and BSD userland compatibility:** User-facing installer, updater, and doctor scripts now run on stock macOS Bash 3.2 and BSD tools without GNU-only `sort -V` or `grep` extensions.
+- **Settings merge and hook safety:** Adoption and updates merge hook entries into existing `.claude/settings.json`, `.codex/hooks.json`, and `.agents/hooks.json` without duplicating user hooks or restoring hooks the repository explicitly removed.
+
+### Fixed
+
+- **Command guard hook shell tokenizer and JSON fallback:** `block-dangerous-commands.sh` now tokenizes heredocs, ANSI-C quoting, comments, and quoted substitutions accurately, handles spaced JSON keys without `jq`, and fails closed when neither `jq` nor `python3` is available.
+- **Doctor and update edge cases:** Fixed trailing-newline and multiline target-path handling, SIGPIPE under `pipefail` on large council rosters, interrupted stamp/Codex rollback recovery, and link-containment refusals.
+
+### Removed
+
+- **`skill-router` skill (breaking — migration note):** Retired and removed from the shipped payload (61 skills, down from 62). Use `mvp-mode` instead; any local references to `/skill-router` should be updated to `mvp-mode`.
+- **`workflow_interpreter` contractor extension (breaking — migration note):** Removed the phased-out `implement/contractor.md` workflow-engine extension and its child-workflows step from `implement`. Use `implement`'s standard task/workstream/spec modes instead.

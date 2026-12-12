@@ -3,7 +3,8 @@
 Read at step 4 of `control-loop`, to write the loop's run script. One run does
 one iteration, in this order, and stops at the first step that says stop. It
 reads its settings from one file beside it (loop name, loop bead, base branch,
-branch prefix, scope, the sensor's pin, turn limit, spend cap) and keeps every
+branch prefix, scope, the sensor's pin, turn limit, spend cap, and whether the
+project mirrors beads to forge issues, as found in `SKILL.md` step 1) and keeps every
 file it writes in a run folder that git ignores (the repository's scratch
 folder, `<scratch>/loops/<loop>/runs/<run id>/`; not the git directory, where
 an agent may refuse to edit), the agent's raw output included, so a failed run
@@ -13,11 +14,13 @@ Every bead write goes through the tracker's command line; every write it makes
 is in the loop's grant (`SKILL.md`, The grant). Nothing in it merges,
 force-pushes, deletes a pushed branch or changes a gate.
 
-1. **Preflight.** Every setting is set; every path the script names exists
+1. **Preflight.** Every setting is set, the mirror setting an explicit yes
+   or no (a missing value is a miss); every path the script names exists
    (sensor, controller, actuator instructions, steering file, the commit
-   gate); every command it calls is installed; the loop bead exists and has a
-   mirrored issue to reference; the remote's fetch URL, its effective push URL
-   (exactly one) and the loop issue name one repository, host, owner and name
+   gate); every command it calls is installed; the loop bead exists and, when
+   the settings say beads mirror to issues, has a mirrored issue to reference;
+   the remote's fetch URL, its effective push URL (exactly one) and, with a
+   mirror, the loop issue name one repository, host, owner and name
    alike, on the scheme's default port (written or not; any other port is
    refused), which every forge call then names in full. Any miss: stop,
    printing all of them as counts and repository names, never a URL, which
@@ -28,9 +31,9 @@ force-pushes, deletes a pushed branch or changes a gate.
    script exits; when another run holds it, exit at once, changing nothing.
 3. **One open pull request.** Read every open pull request of the loop (its
    branch prefix, or a label of its own) in one named repository (the loop
-   issue's), the same one creation names. A read that fails or may be cut
-   short (as many entries as the listing's limit) stops the run; it never
-   counts as none. One is open: note it on the loop bead (`<loop> waiting:
+   issue's, or the remote's without a mirror), the same one creation names. A
+   read that fails or may be cut short (as many entries as the listing's
+   limit) stops the run; it never counts as none. One is open: note it on the loop bead (`<loop> waiting:
    <address> is open`) and stop.
 4. **A fresh tree.** Fetch the base and add a detached worktree of it inside
    the run folder. Every later step works there, so nothing uncommitted in the
@@ -57,7 +60,9 @@ force-pushes, deletes a pushed branch or changes a gate.
    outside the grant: every tool and path restriction is on the command line.
    Before it, measure the target's findings with suppressions ignored. Write
    the command out in the script; check each flag against the agent's own help
-   before the first real run.
+   before the first real run. If the agent's command line cannot exclude
+   settings and hooks, preflight stops and names the missing flag for the
+   owner.
 9. **Check the change**, in the tree (every git diff or status the script
    parses runs with colour off; a diff is forced to text, with no external
    driver or conversion): the agent's output parses and reports no error, and its
@@ -87,8 +92,9 @@ force-pushes, deletes a pushed branch or changes a gate.
 11. **Body, push, pull request:** build the body before anything is pushed:
     the actuator's section, the measurement before and after, each validation
     and its result, the manual checks done, the task bead, and the script's own
-    `Refs #<loop issue>` line. An issue-closing keyword (close, fix or resolve
-    in any form, followed by an issue reference) anywhere in it fails the run.
+    `Refs #<loop issue>` line when mirrored, otherwise the loop bead's ID. An
+    issue-closing keyword (close, fix or resolve in any form, followed by an
+    issue reference) anywhere in it fails the run.
     Check the push destination is still the preflight's one repository, then
     push the new branch with upstream tracking (an ordinary push) and open the
     pull request against the base, naming that repository in full. Read its

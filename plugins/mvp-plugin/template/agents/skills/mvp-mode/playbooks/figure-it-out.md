@@ -1,50 +1,3 @@
----
-trigger: A large migration, an ambitious multi-part change or long work a person reviews after stepping away, to work out and carry through, that no narrower playbook fits.
-traits: [design-workflow-before-code]
-steps:
-  - id: figure-it-out#1
-    when: always
-    actions: [{trait: phase-todos}, {trait: principles-first-todo}]
-  - id: figure-it-out#2
-    when: always
-    actions: [{trait: framing-before-run}, {trait: falsifiable-done-predicate}, {trait: quantified-scope-with-blockers}, {trait: rigor-biased-high-by-reversibility}, {trait: rigor-means-gates-and-artifacts}, {trait: framing-and-tradeoffs-shown}]
-  - id: figure-it-out#3
-    when: the framing is stated
-    actions:
-      - {trait: landable-units-or-named-group}
-      - {trait: riskiest-unknown-first}             # T5: follows sealed row 2026-11-06-batch-p1:237, largest unknown first only where dependencies allow; logged in .repo-context/unit-kinds.md (if present) §5
-      - {trait: scaffold-first}
-      - {trait: harness-with-pre-change-baseline}   # T5: follows sealed row 2026-11-06-batch-p1:239, builds the check first only when it does not exist yet; logged in .repo-context/unit-kinds.md (if present) §5
-      - {trait: alternatives-compared-on-one-way-doors}
-      - {trait: fan-out-across-seams-only}
-      - {trait: worktree-or-branch-per-worker}
-      - {trait: written-phase-list-for-review}
-      - {trait: designed-steps-as-todos}
-    calls: [{to: "skill:codebase-design", when: "a design choice that cannot be undone, not mechanical and not already settled, has materially different alternatives"}]
-  - id: figure-it-out#4
-    when: the design is written; this one whole call stays open through figure-it-out#6
-    actions: [{trait: rolling-log-rows}]
-    calls: [{to: "skill:decision-trail"}]
-  - id: figure-it-out#5
-    when: once per designed unit, in the designed order
-    actions:
-      - {trait: one-checkpoint-unless-told-not-to}
-      - {trait: hypothesis-per-unit}
-      - {trait: smallest-evidenced-change}
-      - {trait: keep-or-revert-on-predicate}
-      - {trait: verified-unit-sequence}
-      - {trait: too-easy-pass-suspicion}
-      - {trait: judge-paired-with-delegation}
-      - {trait: bounded-gate-gaming-retry}
-      - {trait: fix-wrong-gate-separately}          # T5: follows sealed row 2026-11-06-batch-p1:255, fixes a wrong gate in its own change within authority, or else reports it; logged in .repo-context/unit-kinds.md (if present) §5
-      - {trait: three-value-verdict}
-      - {trait: no-hidden-negatives}
-    calls: [{to: "skill:delegation", when: a unit goes to a worker}, {to: "skill:review", when: a delegated unit's judge is a critic}]
-  - id: figure-it-out#6
-    when: every exit
-    actions: [{trait: whole-result-on-real-product}, {trait: designed-run-reply-fields}]
----
-
 # Figure it out
 
 For a large migration, an ambitious multi-part change or long work a person will review after
@@ -52,13 +5,19 @@ stepping away, which the person asks you to work out and carry through yourself,
 playbook fits. Getting work ready without building it is plan, settled tracked work is implement,
 and driving one checkable condition by repeated attempts is autonomous-run.
 
+This playbook runs only while the person is present, and that rule takes precedence over the
+paragraph above: stated unattended work (overnight, while away) is autonomous-run when one
+checkable condition ends it, otherwise plan, then autopilot-full once the beads are settled and
+handed over.
+
 **The gate:** the design is the first deliverable. Write no code until the designed steps are
-written down in step 3. Nothing here commits: committing is the person's call, through `land`.
+written down in step 3. This playbook commits only through step 7.
 
 1. **Principles.** These six steps are the run's phases: the router's rule for running a playbook
    has already put them on the todo list, one item each, before any other todo, so this step is
-   its first item. Read the router's Principles lines and open only the principles whose
-   situation holds.
+   its first item. Step 7, Land, is the separate closeout. With no todo tool, write the numbered
+   step list in your first message and mark each step done or `skip: <reason>` as you go. Read the
+   router's Principles lines and open only the principles whose situation holds.
 2. **Frame.** Ground first: read the code and records the work touches. Do not start the run until
    you can state its framing:
    - Done, as a predicate that could come out false, with the command and its result, or the
@@ -90,7 +49,9 @@ written down in step 3. Nothing here commits: committing is the person's call, t
      gitignored scratch path under `scratchpad/`. That file, the units in order with their checks,
      is what the person reviews, and the reply names it.
    - Add the designed steps to the todo list as concrete items after the Run entry (the loop) and
-     before Hand back (the audit entry). Each runs under step 5.
+     before Hand back (the audit entry). Each runs under step 5. With no todo tool, show the
+     updated written list in a progress message, with the designed steps between Run and Hand
+     back.
 4. **Trail.** Once the design is written, before the first unit, invoke `decision-trail`. Add each
    row as its decision lands, not in a batch at the end. This one whole call stays open through
    step 6, which runs its audit and review.
@@ -98,17 +59,19 @@ written down in step 3. Nothing here commits: committing is the person's call, t
    - If the framing estimates over an hour, stop once to check with the person, carrying on with
      independent work meanwhile, unless the request says to run without stopping. That stop comes
      before the first unit.
-   - State the unit's hypothesis: what it should change in the predicate.
+   - State the unit's hypothesis: what it should change in the predicate, or for a scaffold or
+     check unit, what its own check shows.
    - Make the smallest change the evidence justifies and check the predicate on it.
-   - Keep a change that moved the predicate forward and revert one that did not, undoing only as
-     `AGENTS.md`'s Safety section allows.
+   - Keep a change that moved the predicate forward, or, for a scaffold or check unit, passed its
+     own check; revert one that did neither, undoing only as `AGENTS.md`'s Safety section allows.
    - Each unit ends in a checked state, and the next starts only when it passes
      (`principle-sequence-verifiable-units`).
    - When a check passes more easily than the change warrants, confirm it can fail before counting
      it.
-   - A unit may go to a worker through `delegation`. Give each delegated unit a judge: a check that
-     can fail, or a critic through `review`. With no second agent available, the coordinator judges
-     it and says so.
+   - A unit may go to a worker through `delegation`; give each delegated unit a check that can fail.
+   - Accept a unit, the final one included, only when its check passes and the router's review
+     gate is closed for it. A blocking finding first takes the gate's fix or evidenced-answer
+     path, within authority; take the Stopped exit only if the gate still cannot close.
    - A pass won by weakening or routing around its check does not count. Undo only the edits you
      can attribute to that and have authority to undo, keep or report the rest, harden its brief
      and retry within the retry limit `delegation` sets; once that is spent, take its existing
@@ -130,12 +93,15 @@ written down in step 3. Nothing here commits: committing is the person's call, t
    - On a Stopped exit, log the predicate as not verified or inconclusive, with why the final check
      did not run or pass and what remains, without starting new work to produce that row.
    - Then, once the trail is open, its audit and review, as `decision-trail` says.
-   - Then the reply.
+   - Then step 7 when it applies, then the reply.
+7. **Land.** On a Finished exit with changes uncommitted, invoke `land`; being called grants no
+   commit authority, so with none it returns the plan.
 
 ## Reply
 
 - **Finished:** the final check against the predicate: its command and output, or the artifact
-  it inspected.
+  it inspected. If step 7 ran, `land`'s commits, commit plan or refusal and the evidence it
+  needs.
 - **Stopped:** blocked, inconclusive, a dropped unit or the person said stop: what stopped it and
   how to continue.
 - **Not started:** no falsifiable predicate, or the framing could not be stated: why, and what is

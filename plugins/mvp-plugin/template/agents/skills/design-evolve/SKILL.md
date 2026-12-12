@@ -1,6 +1,6 @@
 ---
 name: design-evolve
-description: Use when integrating supplied discussions or decisions into a self-contained next version of existing design documents.
+description: Use when integrating supplied discussions or decisions into a self-contained next version of existing design documents; writing settled decisions up as a new spec is to-spec.
 ---
 
 # Design Evolve
@@ -31,6 +31,5 @@ preserving source precision and invariants. Integration does not authorize redes
    context; ask only when consolidation would change meaning or authority.
 
 Use `references/integration.md` for large-set mechanics and an optional handoff
-shape. No file-size threshold or per-file agent quota applies. Report integrated
-concepts, files, decisions and deferred items with source pointers. Do not label
-unresolved scratchpad proposals as approved design.
+shape. Report integrated concepts, files, decisions and deferred items with
+source pointers. Do not label unresolved scratchpad proposals as approved design.

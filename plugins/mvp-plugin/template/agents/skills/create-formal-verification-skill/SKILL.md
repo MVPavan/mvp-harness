@@ -115,8 +115,11 @@ generated skill:
    rerun: status, diff and hash list match the baseline exactly, and the
    baseline verdict returns.
 
-When the planted edit goes uncaught or a step does not work, fix the skill,
-the model or the check, never the planted edit, then rerun from step 1.
+When the planted edit goes uncaught or a step does not work, remove any
+remaining planted change, restore any proof-only model or proof edits, and
+account for any difference from the baseline. Then fix the skill, the model
+or the check, never the planted edit, record a fresh baseline, reapply the
+same planted edit and rerun from item 1 of this step.
 
 ## 6. Hand off
 
@@ -130,6 +133,7 @@ only when one close to this one turned up, in a line.
 Plain words throughout, for a reader who never opens the model:
 
 - **Verified:** the property and the harm of breaking it, one sentence each.
+- **Target:** the promise chosen, and the easier ones passed over and why.
 - **Tool:** which one, why it fits this question, and its pinned version.
 - **Scope:** what the check covers, the bounds and assumptions it holds under,
   and what it leaves out.

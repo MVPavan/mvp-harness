@@ -14,8 +14,8 @@ the sweep around it.
 
 1. **Scope.** Use the scope the person names when they give one. Otherwise
    take the branch from where it left the base branch (default `main`) through
-   the working tree, untracked files included. Say the scope back before
-   deleting anything.
+   the working tree, untracked files included. State the scope in the reply,
+   then proceed; a scope the person named is not re-asked.
 2. **Comment pass.** Change only comments, and only inside the scope; code
    fixes wait for step 3.
    - Lint and type-checker suppressions are part of the sweep.

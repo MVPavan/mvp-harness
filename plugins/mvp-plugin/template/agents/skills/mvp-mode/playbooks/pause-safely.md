@@ -1,29 +1,12 @@
----
-trigger: An explicit request to stop work now so that a later session can resume it.
-traits: [explicit-pause-only, no-irreversible-pause]   # new; the second a variant of irreversible-only-confirmation
-steps:
-  - id: pause-safely#1
-    when: always
-    actions: [{trait: safe-boundary-stop}]   # new
-  - id: pause-safely#2
-    when: a playbook run is open and pause-safely#1 reached a stop
-    actions: [{trait: running-playbook-exit}]   # new
-  - id: pause-safely#3
-    when: this run left uncommitted edits, commit authority covers them, and nothing bars a commit
-    actions: [{trait: authorized-wip-commit}]   # new; variant of commit-push-authority
-  - id: pause-safely#4
-    when: there is work to resume
-    actions: [{trait: resume-note-tree-state}, {trait: checkpoint-by-work-identity}, {trait: frozen-tree-checkpoint}]   # new; the first a variant of resume-line
-  - id: pause-safely#5
-    when: every exit
-    actions: [{trait: pause-closeout}]   # new
----
-
 # Pause safely
 
 For an explicit request to stop now so that a later session can resume: "stop for today",
 "save this for later". "Keep going" or "going to bed, keep going" asks for no pause, and
-compaction alone is none. Finished work to commit is `land`; an idea to keep is a deferred bead.
+compaction alone is none. Finished work to commit is `land`. A request to commit and stop runs
+`land` first for what is verified with its owning playbook's review gate closed (or exempt under the
+router's review gate), then this
+playbook for the rest; if work is still running, reach step 1's safe stopping point before any
+commit call. An idea to keep is a deferred bead.
 
 **The gates:** nothing irreversible happens in order to pause: no push, pull request, merge,
 amend or rewrite, and no work destroyed. Being asked to pause grants no authority.
@@ -36,13 +19,23 @@ amend or rewrite, and no work destroyed. Being asked to pause grants no authorit
    waited for, skip steps 2 and 3 and let the note and the reply say so.
 2. **Exit the running playbook.** Run its closeout whole, including an open trail's audit and
    review, which "begin nothing else" does not cover. The owner's explicit "don't wait"
-   declines that review: `not reviewed`, with that reason. Mark what the resume needs as kept.
+   declines that review: `not reviewed`, with that reason. When that review cannot run (no
+   roster entry, no reviewer, no answer), record `not reviewed: <why>` in the note as pending
+   for the resume, and go on. Pausing does not close the owning playbook's review gate: work
+   whose gate is still open never goes to `land`; it stays in the checkpoint, or in a `wip:`
+   commit step 3 authorizes, and the note names that gate as pending.
+   Mark what the resume needs as kept.
 3. **Commit only with authority.** Authority is the owner's own words covering commits on this
    work: in this conversation, a `bd human` response, or a workflow invocation that grants
    it. Without it, commit nothing. Also commit nothing under a playbook gate that commits
-   nothing (Hillclimb's) or on a frozen tree (step 4). With it, make one commit of only what
-   this run changed, on the current branch: `git add` each file this run created, then
-   `git commit -m "wip: <what stands>" -- <paths>`, with one body line if the tree is broken.
+   nothing (Hillclimb's) or on a frozen tree (step 4). When the request asked for commits and
+   `land` has not already run for this request, invoke `land` first, only for work whose owning
+   playbook's review gate has closed or that the router's review gate exempts; the `wip:` commit holds only what `land` left
+   uncommitted. A `wip:` commit needs authority that covers the
+   unfinished paths; otherwise they stay in the checkpoint. With authority, make one commit
+   of only what this run changed, on the current branch: `git add` each file this run
+   created, then `git commit -m "wip: <what stands>" -- <paths>`, with one body line if the
+   tree is broken.
    Naming the paths means a path someone else already staged stays staged, and it is named. The
    command takes each named file whole, so a file also holding another's edit stays out,
    uncommitted, and is named. A refused commit leaves the edits uncommitted, and the note says
@@ -71,9 +64,9 @@ amend or rewrite, and no work destroyed. Being asked to pause grants no authorit
    establish from its bead or a stable pointer to the work, such as its plan or trail, that it
    describes this same work. A matching `identity:` line alone does not, since two works can
    share a date and short name. Otherwise leave the file and take a distinct name for this work.
-   With `implement` running, also persist as its closeout (step 10) and the workstream walk's
-   recovery say. A failed `bd` write falls back to the file, which says so, and so does the
-   reply.
+   With `implement` running, also persist as its closeout (step 9) and
+   `implement/workstream-mode.md` ("Context and recovery") say. A failed `bd` write falls back
+   to the file, which says so, and so does the reply.
 
    **A frozen tree.** After a Hillclimb stop that leaves the tree untouched (an `attempt.py`
    non-zero exit or a path not meant to change), the freeze covers `.beads/` and its export. Write

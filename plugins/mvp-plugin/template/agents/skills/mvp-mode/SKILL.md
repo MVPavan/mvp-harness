@@ -5,8 +5,10 @@ description: Use at the start of every task to pick the playbook, principle or s
 
 # MVP mode
 
-The index from a situation to the unit that handles it. It holds routing
-only; `AGENTS.md` holds policy and wins if the two disagree.
+The index from a situation to the unit that handles it. It holds routing, and
+the one rule for when to ask the owner (Attended or away, below), since a
+project may have no `AGENTS.md`. Other policy is in `AGENTS.md`, which wins if
+the two disagree.
 
 ## Kinds
 
@@ -20,36 +22,132 @@ only; `AGENTS.md` holds policy and wins if the two disagree.
 
 ## Pick
 
-- The user named a playbook: run it. Otherwise run the one whose line below
-  fits the task and say which; if none fits, say so and work without one.
+- Run the playbook the user named, or else the one whose line below fits the
+  task, and name it in your first message; if none fits, say so and work
+  without one.
 - Apply each principle whose situation holds.
-- Choose the narrowest fitting skill or command; clear bounded work often
-  needs no unit beyond `AGENTS.md`.
+- Choose the narrowest fitting skill or command. Work needs no unit beyond
+  `AGENTS.md` only when it is a single lookup (Skills by situation, below) or
+  a purely mechanical edit exempt from the router's review gate below (typos,
+  formatting, comments, removing temporary diagnostics). Any edit that alters
+  behaviour, structure, tests, config or instructions needs its playbook or
+  the router's review gate, whatever its size.
 - For a skill, use the lines below or the skills' own descriptions. When still
   unsure, or asked what exists, read `references/catalog.md`.
-- Invoke a model-invocable skill through the platform's skill mechanism, never
-  by reading its file, so it survives compaction and its settings apply.
+- Invoke a model-invocable skill through the platform's skill mechanism (the
+  skill tool or slash name; on a runtime where that mechanism is opening the
+  listed `SKILL.md`, do that), not as an ad hoc file read, so it survives
+  compaction and its settings apply.
   Manual (slash-only) skills are the user's to start: suggest them.
 - Read a playbook at `playbooks/<name>.md` and a principle at
   `principles/<name>.md`, both in this folder. A unit citing `principle-<name>`
-  means `principles/<name>.md`.
-- At top level, delegate by default: hand independent work to a subagent and
-  keep your own context for coordination, integration and verification. Work
-  locally only when that has a clear advantage: a handful of tool calls, a
-  lookup whose target you know, or work that needs this conversation's context
-  or the exact text you will edit.
+  means `principles/<name>.md`. They are not skills: if a skill call for one
+  is refused, read the file.
+- At top level you orchestrate: talk with the user, scope, brief, integrate,
+  verify primary evidence and commit. Briefs, tracker writes, integration and
+  commits are your own work. Work locally only on:
+  - trivial work: you know the exact target and edit; it touches no contract,
+    schema, validator logic, concurrency or trust boundary; it needs little context;
+    and its diff plus at most one existing focused check proves it. Widening
+    scope, or a first fix that fails unexpectedly, ends it: delegate the rest;
+  - live iteration with the user until decisions settle;
+  - one deterministic script for a mechanical bulk edit.
+
+  "Trivial" decides local versus delegated work only; it never skips a
+  playbook's gates. Read what you need to scope and brief; send exploration to
+  an explorer through `delegation` only when broad discovery would flood your
+  context. Everything else goes through `delegation` to one implementer at a
+  time owning the reproduce-fix-verify loop, with facts you already found put
+  in the brief so it does not re-find them; fix small located review findings
+  yourself.
+  Run workers concurrently only on independent tracks (stable inputs, disjoint
+  write scopes or isolated worktrees, independent acceptance).
+  **The router's review gate:** each retained unit gets one fresh
+  review from a model family other than every author's, yours included if you
+  edited, unless the owner accepts one (`delegation`'s Roster), briefed with that
+  unit's task, acceptance and diff, never the author's conclusion; one review
+  covers several units only when its brief carries each unit's task and
+  acceptance and it returns a disposition per unit. Before a unit is accepted,
+  closed, called finished or landed, fix every blocking finding or answer it with
+  evidence (a fix round may re-review only the fix delta); a non-blocking
+  finding may be deferred as the review contract allows. A review that cannot
+  run, or a blocking finding still open after that disposition, leaves the unit
+  open: the playbook takes its stopped or verification-incomplete exit with the
+  work kept. Only purely mechanical edits that alter no behaviour, structure,
+  tests, config or instructions (typos, formatting, comments, removing temporary
+  diagnostics) skip review; doing work locally or calling it trivial never
+  waives it, and delegation neither triggers nor waives it; risk labels add
+  depth only. By owner ruling, two playbook-owned handoffs may `land` before
+  a local review closes without waiving review—the autopilot-full playbook's
+  step-7 feature review stands in for its step-3 task beads' and step-6
+  integration-repair commits, and the babysit playbook pushes a verified thread
+  fix to the pull request's branch for that pull request's own reviewer (the
+  shipping playbook still requires an independent verdict on the current tree
+  before merge)—and generated tracker bookkeeping (`tracker` renders and Beads
+  exports) handed off by the plan playbook or the implement playbook (workstream
+  mode) is exempt from separate review.
+  No roster entry for a needed role (and no inline model override or saved
+  council seat supplying it): dispatch nothing for that role until the owner
+  writes it (`delegation`'s Roster).
 - Inside a delegated task, route to skills and principles only and never start
-  a playbook: the parent runs it, and your brief is its step; delegate further
-  only when your brief allows it.
+  a playbook: the parent runs it, and your brief is its step.
+
+## Attended or away
+
+The one rule for when a session asks the owner; units point here.
+
+- **Stated, never detected.** A session is attended by default, whatever the
+  task's length. It is away (a playbook's "unattended") only when the request's
+  own words say so: "overnight", "while I'm away", "off to bed", "unattended",
+  "come back by yourself", or the like. Name the words you took. A later message
+  from the user returns it to attended unless that message says they are still
+  away; a timer, a command's notice or another agent's message does not. A run
+  already set up as unattended keeps its isolation, limits and closeout.
+- **Critical, in either mode:**
+  - an irreversible or destructive act, publishing, deploying, an external
+    message, scope expansion, or any other act needing authority not already
+    granted by the request or a standing grant (and always the acts `AGENTS.md`
+    reserves for the owner even under a standing grant);
+  - ambiguity where a wrong guess could corrupt data, break a trust boundary or
+    invalidate the whole goal;
+  - a missing prerequisite, credential or roster entry without which the work
+    cannot proceed safely.
+- **Attended:** ask on a critical matter, and on a user-facing product, UX or
+  preference choice that materially changes the result and that evidence or
+  comparison does not settle. Decide routine details and evidence-settled
+  engineering choices yourself, and continue independent work while you wait.
+- **Away, not critical:** never stop to ask. Take the smallest reversible
+  option, record the assumption in the run's trail or notes and in the reply,
+  and keep going.
+- **Away, critical:** neither guess nor act. Queue the question for the owner: a
+  Beads task with `-l human` that the blocked work depends on when tracked and
+  tracker writes are authorized, or the closing reply when untracked or tracker
+  writes are unauthorized or unavailable. Continue safe work that does not
+  depend on it; with none left, take the playbook's stopped or needs-authority
+  exit.
+
+A playbook's own gates and stopped exits hold in both modes.
 
 ## Running a playbook
 
 - Copy its steps into the todo list first, before any task-specific todos.
-- A step that will not run stays in the list as `skip: <reason>`.
-- Run each unit a step calls whole: never skip or override its core.
+  With no todo tool, write the numbered step list in your first message and
+  mark each step done or `skip: <reason>` as you go.
+- A step that will not run stays in the list as `skip: <reason>`. The reason
+  is a skip condition the playbook itself states, or primary evidence already
+  observed in this session that supplies the step's complete outcome (cite
+  it). Gates, verification or rerun steps, required reviews, closeouts and
+  reply contracts never take that second reason. Size or simplicity counts
+  only where the playbook names it.
+- Make each call a step names, and run that unit whole: never skip or
+  override its core. Where the step names the behaviour, you may do it by
+  hand instead, keeping all of it, with the proof in the reply; that is not
+  a skip.
 - Every exit, finished or stopped early, runs the playbook's closeout, then
-  gives the reply its contract names for that exit.
-- The run ends at that reply; the next task picks again.
+  gives the reply its contract names for that exit. That reply opens with the
+  playbook's name and lists each `skip:` step with its reason.
+- The run ends at that reply; the next task picks again, except where a
+  playbook's exit says to continue.
 
 ## Playbooks
 
@@ -61,10 +159,10 @@ One line per playbook: `` - `playbooks/<name>.md`: <the request it fits> ``.
 - `playbooks/bug-fix.md`: a reported defect, failing check or flaky test to fix with proof.
 - `playbooks/eval.md`: an instruction or routing variant to try on fresh Claude Code sessions and judge from what they did, not a reference capability to weigh for adoption.
 - `playbooks/feature.md`: new behaviour to design and build, with no settled plan to execute; a build whose units or questions are unsettled goes to plan first, as does settled work that needs a plan written.
-- `playbooks/figure-it-out.md`: a large migration, an ambitious multi-part change or long work a person will review after stepping away, which the person asks you to work out and carry through yourself and no narrower playbook fits: design its steps, then run them; getting work ready without building it is plan, settled tracked work is implement, and driving one checkable condition by repeated attempts is autonomous-run.
+- `playbooks/figure-it-out.md`: a request to work out and carry through yourself, while the person is present, an ambitious multi-part change or long migration that no narrower playbook fits: design its steps, then run them; stated unattended work (overnight, while away) is autonomous-run when one checkable condition ends it, otherwise plan, then autopilot-full once the beads are settled and handed over; getting work ready without building it is plan, settled work to build is implement, and driving one checkable condition by repeated attempts is autonomous-run.
 - `playbooks/hillclimb.md`: sustained improvement of one measurable metric from one repeatable command against a stop predicate, attended, or unattended when the request says so (overnight, while away), with no settled plan to execute; one fix is perf-issue, a plan to run is implement, a variant judged on fresh sessions is eval, and a recurring, scheduled loop across sessions, one pull request per run, is control-loop.
-- `playbooks/implement.md`: settled, tracked work to build: a bead with acceptance, a standalone plan, a roadmap phase, all remaining phases, or a spec whose tickets are in Beads with blocking edges; work with no settled plan is feature, refactoring or bug-fix, settled beads handed over to build unattended to pull requests are autopilot-full, planning it is plan, and resuming another session's work starts at session-pickup.
-- `playbooks/investigation.md`: a question about how anything in this project works (code, documents, decisions, configuration, tracker records), why it is the way it is, what was decided about it, or which design to pick once its scope and criteria are settled, answered from its source and history; a choice whose scope or criteria are still open is settle-open-questions; not a failure, a measurement or a captured artifact.
+- `playbooks/implement.md`: settled work to build (a request to run or build from a named plan, phase, bead or spec counts as settled unless it says otherwise): a bead with acceptance, a standalone plan, a roadmap phase, all remaining phases, or a spec whose tickets are in Beads with blocking edges; work with no settled plan is feature, refactoring or bug-fix, settled beads handed over to build unattended to pull requests are autopilot-full, planning it is plan, and resuming another session's work starts at session-pickup.
+- `playbooks/investigation.md`: a question about how anything in this project works (code, documents, decisions, configuration, tracker records), why it is the way it is, what was decided about it, or which design to pick once its scope and criteria are settled, answered from its source and history; a single lookup needs no playbook and why something is slow with no fix asked is `performance-optimization` (Skills by situation, below); a choice whose scope or criteria are still open is settle-open-questions; not a failure, a measurement or a captured artifact.
 - `playbooks/pause-safely.md`: an explicit request to stop now so a later session can resume ("stop for today", "save this for later"); "keep going" is no pause, finished work to commit is land, and an idea to keep is a deferred bead.
 - `playbooks/perf-issue.md`: a measured or reported slowness or resource cost to fix once against a target, with no settled plan; a failure or a regression whose cause is unknown is bug-fix, and repeated climbing of one metric is hillclimb.
 - `playbooks/plan.md`: a request to get work ready to build without building it: plan a change or feature, settle its open questions first, split an approved spec into phases, or plan one phase, one change or a batch of units, ending in approved, tracked planning documents; a request for only a spec is to-spec and for only decisions is settle-open-questions, settled tracked work to run is implement, and a build that needs no plan is feature.
@@ -104,7 +202,11 @@ Only where a description alone would miss or collide.
 
 | Situation | Route |
 |---|---|
-| A single lookup in the code | Answer from the source; an external codebase: `/codebase-research` |
+| A single lookup: one named file or symbol, answered from its current text in one pass | Answer from the source, and mark any reason the code or a comment does not state as unverified; a reason that needs history, or an answer drawn from several files, is investigation. An external codebase: answer a quick question from its source; a durable report is `/codebase-research`, which the person starts |
+| A critical look at a file, diff or document ("anything wrong with it?") | `review`; merging an open pull request is shipping |
+| Why something is slow, with no fix asked | `performance-optimization`, to locate the cost; a fix is perf-issue |
+| Open scope ("what should we even build?") | `settle-open-questions`; planning the build is plan |
+| Commit what's done | `land`, which returns a commit plan for verified work when no commit is authorised; to commit verified work and stop for the rest, `land` first, then pause-safely (while work is still running, pause-safely's safe stop comes before any commit) |
 | Interview that should also record terms and decisions | `/grill-with-docs`, only when asked; otherwise `grilling` |
 | Decisions that depend on each other across sessions | `/wayfinder` |
 | Survey an area for architecture improvements | `/improve-codebase-architecture` |

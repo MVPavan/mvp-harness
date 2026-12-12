@@ -56,4 +56,5 @@ tool, a pattern the steering file might want>
 The run script builds the rest of the body around that section: the target,
 the measurement before and after, each validation it ran and its result, the
 manual checks the commit gate printed, the run's task bead and the
-`Refs #<loop issue>` line.
+`Refs #<loop issue>` line when beads mirror to issues, otherwise the loop
+bead's id.

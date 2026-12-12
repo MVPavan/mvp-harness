@@ -141,5 +141,6 @@ right, with the title in the file's front matter.
 - Give the command that regenerates the files, pointing `--out` at a fresh
   folder.
 - Where the model stands for real code, replay each counterexample against that
-  code one action at a time, as a test or a reproduction. Treat a step the code
-  cannot take as a modelling error until the code shows otherwise.
+  code one action at a time, by reading it or with a scratch test outside
+  tracked files. Treat a step the code cannot take as a modelling error until
+  the code shows otherwise.

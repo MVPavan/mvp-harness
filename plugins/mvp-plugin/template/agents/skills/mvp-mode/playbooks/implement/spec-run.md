@@ -1,14 +1,7 @@
 # Spec scope — a spec's tickets on one integration branch
 
-Enter only for a request to implement a spec as a whole whose tickets already
-exist in Beads with blocking edges. An explicit workstream request, a named
-phase or a bounded task keeps its own scope. A spec seeded as a workstream
-(epics anchored on a roadmap) runs under the Workstream or Phase scope: say
-which request is due (run all remaining phases, or a named phase) and ask
-nothing else. A spec whose tickets are one epic with stages and edges runs
-here if its work is significant (step 3), else as task scope in the current
-checkout with no worktree. No tickets yet, or none with edges, is `to-roadmap`
-(several phases) or `to-plan` then `tracker` (one phase).
+Entry: `implement.md` section 1 decides this scope, including the route for a
+spec with no tickets or no blocking edges.
 
 ## Setup
 
@@ -43,8 +36,11 @@ checkout with no worktree. No tickets yet, or none with edges, is `to-roadmap`
    keeping direct children), one at a time, in the spec's worktree. Each runs
    through the task loop; a delegated implementer works in that worktree, and
    only one implementer runs at a time: none in parallel. On this scope, start a
-   new implementer for each ticket and another for the final review's fixes;
-   never hand a second ticket to one that has finished a ticket.
+   new implementer for each ticket the router sends to a worker, and a new fix
+   implementer only for outstanding findings of that ticket's review
+   (`implement.md` §5) that go to a worker; never hand a second ticket to one
+   that has finished a ticket. The steps below add no review beyond the ticket's
+   §5 path, its fix rounds included.
 6. On this scope the spec's worktree replaces the shared checkout of
    `task-engine.md` (Dispatch): tell each worker it works in the worktree, not
    the shared checkout, and that the shared checkout's edits are not its own.

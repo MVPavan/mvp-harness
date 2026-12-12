@@ -1,6 +1,6 @@
 ---
 name: improve-codebase-architecture
-description: Find evidence-backed architecture improvements within a named area or requested codebase survey.
+description: Survey a named area or codebase for evidence-backed architecture improvements and recommend them, changing nothing; one interface or module decision is codebase-design.
 disable-model-invocation: true
 ---
 
@@ -19,7 +19,7 @@ For each worthwhile candidate, identify affected files, the concrete friction,
 a proposed direction, expected benefit, compatibility/migration cost and evidence.
 Name each candidate and its friction in the project's domain terms. State each
 benefit in codebase-design terms (depth, locality, seams), not generic claims such
-as easier to maintain. Apply codebase-design's deletion test to each candidate. Distinguish a supported
+as easier to maintain. Apply codebase-design's Design checks (what deleting the layer would do) to each candidate. Distinguish a supported
 recommendation from an untested hypothesis.
 
 Present a concise comparison and strongest recommendation. Use an inline visual

@@ -7,8 +7,8 @@ description: "Use when asked to set up a recurring, scheduled loop that drives o
 
 Deliverable: one loop for one property of one repository, designed with the
 owner and built by hand: its charter on a loop bead, its parts committed in a
-loop folder, each part run on its own, one dry run that opened one real pull
-request, and a timer only if the owner asks for one.
+loop folder, each part run on its own, one first real run that opened one real
+pull request, and a timer only if the owner asks for one.
 
 A loop is a small control system. Explain these terms to the owner before
 designing anything; the interview uses them.
@@ -33,9 +33,10 @@ only the separation the design has.
   its description is the charter: set point, scope, sensor, controller,
   cadence, base branch, steering file and loop folder. Each run that acts
   creates a child task bead and opens one pull request that names it and
-  references the feature's issue (`Refs #<n>`, never `Closes`). Each run notes
-  its target on the loop bead, one line: `<loop> done|skipped|failed|reopened
-  <target> <pull request or reason>`. The controller reads those lines: a
+  references the feature's issue (`Refs #<n>`, never `Closes`) when beads
+  mirror to forge issues; otherwise the body names the loop bead's id. Each
+  run notes its target on the loop bead, one line:
+  `<loop> done|skipped|failed|reopened <target> <pull request or reason>`. The controller reads those lines: a
   target noted done or skipped, or failed twice, is not chosen again until a
   later `reopened` line.
 - **One open pull request per loop.** A run that finds one open notes it on
@@ -67,8 +68,9 @@ only the separation the design has.
    its commit gate file, its CI, any existing loops or scheduled automation,
    and the analysis tools that could be a sensor, with the configuration each
    one actually resolves. Done when you can name the install and validation
-   commands, the commit gate, the base branch and a candidate tool for each
-   part.
+   commands, the commit gate, the base branch, whether beads are mirrored to
+   forge issues, and a candidate tool for each part. No candidate sensor: say
+   so and offer `build-a-lever` to build one before the interview.
 2. **Interview, with proposals.** Take the parts one at a time. For each,
    offer the options this repository supports with their trade-offs, recommend
    one, and record the owner's answer:
@@ -97,7 +99,8 @@ only the separation the design has.
    - the actuator instructions, from [references/actuator.md](references/actuator.md);
    - the steering file, from [references/steering.md](references/steering.md);
    - the run script, from [references/run-script.md](references/run-script.md),
-     its settings (base branch, loop bead, scope, limits, pins) in one file
+     its settings (base branch, loop bead, scope, limits, pins, and whether
+     the project mirrors beads to forge issues, as found in step 1) in one file
      beside it.
    Each rule has one home: the golden pattern and body format in the actuator
    instructions, standing corrections in the steering file, selection in the
@@ -110,8 +113,9 @@ only the separation the design has.
    chosen target, in a throwaway worktree with the allowlist a run uses,
    inspecting its diff and running the validations. Done when each part works
    on its own.
-6. **Dry run, on the owner's go:** one real run of the run script on real
-   output, opening one real pull request for the owner to review. Fix what it
+6. **First real run, on the owner's go:** one real run of the run script (not
+   `--dry-run`) on real output, opening one real pull request for the owner to
+   review. Fix what it
    showed and repeat until a run's pull request needs no correction.
 7. **Schedule, only when the owner asks:** a local timer at the owner's
    cadence, from [references/local-timer.md](references/local-timer.md). A CI
@@ -128,8 +132,8 @@ only the separation the design has.
 ## Reply
 
 - The charter (its bead), the loop folder and each part's path.
-- Each by-hand run and its result; the dry run's pull request by its full web
-  address and what the owner corrected.
+- Each by-hand run and its result; the first real run's pull request by its
+  full web address and what the owner corrected.
 - The timer: installed (its unit or entry, cadence, and how to stop it) or not
   installed.
 - What is held for the owner.

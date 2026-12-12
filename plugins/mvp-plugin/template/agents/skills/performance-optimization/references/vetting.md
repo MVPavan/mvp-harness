@@ -2,7 +2,10 @@
 
 Load condition: `SKILL.md`'s vetting branch fired. `principle-explain-the-number` says what
 makes a number evidence; apply it by name. This is the procedure around it. Settle every
-question from a run's data, never from reading the code.
+question from a run's data, never from reading the code. For an artifact captured earlier,
+its own data is the run; take no new capture (trace-forensics). For such a capture, answer the
+checks below from its data and report missing evidence; run-and-measure instructions below
+apply only to fresh measurements.
 
 - **Before the runs.** First write the claim to publish, metric and dataset in; questions
   test it. Read the measuring script: what it times, counts and skips.

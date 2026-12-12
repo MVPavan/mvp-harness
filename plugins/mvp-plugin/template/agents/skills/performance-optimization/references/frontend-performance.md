@@ -1,8 +1,7 @@
 # Frontend performance
 
 Load condition: the slow path renders in a browser. The SKILL.md method is
-unchanged — baseline, profile, one change per measurement, keep-or-revert,
-guard. This file supplies the browser-specific targets, measurements, and
+unchanged; this file supplies the browser-specific targets, measurements and
 fix patterns.
 
 ## Targets — Core Web Vitals
@@ -19,7 +18,7 @@ Two complementary sources — the baseline needs the first, a claimed
 user-facing win needs the second:
 
 - **Synthetic** (Lighthouse, DevTools Performance trace): controlled and
-  reproducible — this is the Step 1 baseline command and the CI guard.
+  reproducible — this is the step 2 baseline command and the CI guard.
   `npx lighthouse <url> --output json --output-path report.json`
 - **RUM** (`web-vitals` library, CrUX): real users on real devices — the
   only proof a fix improved what users feel.
@@ -48,7 +47,7 @@ What is slow in the browser?
 │   ├─ Large bundle       → bundle analysis; check splitting
 │   ├─ TTFB > 800ms       → network waterfall: DNS long → dns-prefetch/preconnect;
 │   │                       TCP/TLS long → HTTP/2, keep-alive, edge; server
-│   │                       (Waiting) long → backend path: SKILL.md Step 2
+│   │                       (Waiting) long → backend path: SKILL.md step 3
 │   └─ Render-blocking    → waterfall: CSS/JS blocking first paint
 ├─ Interaction sluggish
 │   ├─ Freezes on click   → main-thread long tasks in the trace

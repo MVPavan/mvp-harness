@@ -24,12 +24,17 @@ Cleanup, Helpers, Use rules); removing one is out of scope.
 Every pass ends in exactly one, stated in the reply:
 
 - **clean:** every feature was covered from source and live, and nothing proven
-  needs fixing. A feature with one driven case is covered; its unreachable cases
-  are reported, not blocking.
+  needs fixing. A feature is covered for this pass when every entry point was
+  read from source and at least one case was driven live; its unreachable cases
+  are reported, not blocking. The map's Coverage bar is for proving a change,
+  not for this pass.
 - **changed:** one set of proven fixes to the skill, its helpers or its map.
 - **blocked:** some feature went uncovered, a proven fix was not safe to ship,
   or a credential scan or evidence hash check failed; say exactly what stopped
   it and the next action that would unblock it.
+
+A product regression is reported under any outcome; on its own it leaves the
+outcome clean.
 
 ## 1. Locate the target
 
@@ -76,7 +81,11 @@ the reply. A feature with no result is a coverage gap, never a pass.
   named by run ID gives its revision from that run's kept record when it still
   exists. Report one as missing only with the source path that shows it.
 - Check the skill against both references as they are now. Each gap is a
-  follow-up, fixed only when a drive proves it; missing Isolation blocks.
+  follow-up, fixed only when a drive proves it; missing Isolation blocks. For
+  each, the reply names the route: a fix by hand on the person's word, or
+  moving every active copy of the target outside all skills discovery folders
+  (a rename in place still matches), kept for recovery, then running
+  `/create-verification-skill`.
 
 ## 5. Live
 
@@ -91,15 +100,17 @@ Only you, the coordinator, drive the product; helpers never do.
   controls of generated-skill Isolation (clean environment, refused env file,
   endpoint proved before the first write, listed commands only), do not drive:
   **blocked**, naming the missing control.
-- **Doctor** before the first drive, on each fresh session and after any failed
-  drive, one that confirms drift included, before the next drive. Where the
-  doctor cannot see the fault (a stuck screen on a live process), return the
+- **Doctor** before the first drive, on each fresh session, and after every
+  failed drive (one that confirms drift included), before the next drive. Where
+  the doctor cannot see the fault (a stuck screen on a live process), return the
   product to a known starting state, or launch it again.
 - **Failed drive:** one whose exit, output or state differs from its feature
-  file, or that errored. After its session's credential scan, clean up what it
-  left, whether its session hung, ended or is shared; on a shared instance take
-  only this pass's residue, never the instance. Only its residue check (a state
-  delta) may precede the doctor.
+  file, or that errored. After it, in order: its session's credential scan, its
+  residue check (a state delta), cleanup of what it left, whether its session
+  hung, ended or is shared (on a shared instance only this pass's residue, never
+  the instance), then the doctor on the surviving instance before the next
+  drive. If cleanup ended the instance or session the doctor needs, start the
+  next isolated one and run the doctor there first.
 - **Doctor fails from drift** in the skill: fix it within Scope, restart only
   what the fix invalidated, after that session's credential scan, retry once,
   then **blocked**. The fix restores what source shows the product is now; it
@@ -115,21 +126,27 @@ Only you, the coordinator, drive the product; helpers never do.
   the saved item itself (feature-map Proof by surface). A view of counts or a
   fingerprint, or the helper's own query, is not one, whatever the feature file
   calls it. With none, the feature file says so and the report lists the change
-  unverified, never clean; that alone does not block a changed or blocked
-  outcome. Keep such an observation as a file under the run's evidence, labelled
-  a helper observation, never as the readback; when the helper only prints it,
-  saving it is a harness gap: fix and re-drive, or report it.
+  unverified. An unverified change rules out clean: with independently proven
+  fixes safe to ship, report changed and list the observation; with none,
+  report blocked and name the missing readback. Keep such an observation as a
+  file under the run's evidence, labelled a helper observation, never as the
+  readback; when the helper only prints it, saving it is a harness gap: fix and
+  re-drive, or report it.
 - **Credentials.** Never print, log or keep one, generated ones included: none
   in evidence, notes, the reply or a helper diff. Output that can hold one is
   parsed inside the helper and never saved (generated-skill Evidence). Before
   any cleanup or restart destroys a session's generated credentials, search
   every kept file for each of them through the helper, printing and saving no
-  match. A match, or a session whose credentials can no longer be checked (an
-  incomplete scan), ends the pass blocked; the reply names the file and the kind
-  of match, or the session, never the credential.
-- **Missing tool.** Install one only by the recipe the target records, project
-  local or per user and pinned, never system-wide; with no recipe, mark the work
-  that needs it blocked and name the tool.
+  match. For a session that generates credentials, a missing scan command
+  is a harness gap (step 6), fixed before any cleanup or restart that would
+  destroy those credentials. A match, or a session whose credentials
+  can no longer be checked (an incomplete scan), ends the pass blocked; the
+  reply names the file and the kind of match, or the session, never the
+  credential.
+- **Missing tool.** Install one only with the person's approval, and only by
+  the recipe the target records, project-local or per user and pinned, never
+  system-wide. Without approval or a recipe, mark the work that needs it blocked
+  and name the tool.
 
 ## 6. Triage
 
@@ -175,7 +192,9 @@ the pass blocked, naming the file.
 
 ## Reply
 
-- **Outcome:** clean, changed or blocked, and for blocked what stopped it.
+- **Outcome:** clean, changed or blocked. For blocked: what stopped it, each
+  edit already made and whether it was verified, and the action that resumes
+  the pass.
 - **Target:** the skill's path and how it was found.
 - **Coverage:** each feature, source result and live result; unreachable ones
   with route and prerequisite; unverified changes and self-read features named.

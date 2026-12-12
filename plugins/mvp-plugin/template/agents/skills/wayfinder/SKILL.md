@@ -1,6 +1,6 @@
 ---
 name: wayfinder
-description: Map and resolve material decision dependencies across a multi-session effort.
+description: Map a multi-session effort's open decisions as tracked tickets and resolve them one by one. For decisions this session can settle, use settle-open-questions; for a plan, the plan playbook.
 disable-model-invocation: true
 ---
 
@@ -35,8 +35,8 @@ coherence and dependencies, not an assumed context-window size.
   prerequisite task the facts later tickets depend on, such as URLs or where
   credentials live, never the secrets.
 
-Do not substitute the agent's answer for a required human decision. Documentation
-and memory follow task authority; domain-modeling is optional, not automatic.
+Do not substitute the agent's answer for a required human decision.
+Domain-modeling is optional, not automatic.
 If Beads is unavailable, report the blocker and continue safe investigation;
 do not silently create a competing Markdown tracker.
 

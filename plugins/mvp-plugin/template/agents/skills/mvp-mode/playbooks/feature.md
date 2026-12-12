@@ -1,45 +1,21 @@
----
-trigger: New behaviour to design and build, with no settled plan to execute.
-traits: [lead-owns-design, contested-design-gate]   # new
-steps:
-  - id: feature#1
-    when: always
-    calls: [{to: "skill:how"}]
-  - id: feature#2
-    when: the change crosses a function boundary, two shapes pass the two-shape test, or a person asked for a council
-    calls: [{to: "skill:model-council", when: "a person asked for a council; its branch delivers the sketch"}, {to: "skill:codebase-design", when: "no council was asked for; with two shapes it compares them by design-it-twice and recommends one"}]
-  - id: feature#3
-    when: always
-    actions: [{trait: throughput-checkpoint}]   # new
-  - id: feature#4
-    when: always
-    actions: [{trait: build-brief-shape}, {trait: implement-against-sketch}, {trait: shared-fix-ported}]   # the first and third new; the second when feature#2 sketched
-    calls: [{to: "skill:delegation", when: the router's delegation rule sends the code-writing to a subagent}, {to: "skill:review", when: feature#2 ran}]
-  - id: feature#5
-    when: feature#4 changed code
-    actions: [{trait: matching-surface-verify}]   # new
-  - id: feature#6
-    when: a dispute by the dispute test is open after feature#5
-    calls: [{to: "skill:interrogate", needs: [run-proven-finding], when: "a verified finding against the design returns to feature#2 and one against the build to feature#4"}]
-  - id: feature#7
-    when: every exit
-    actions: [{trait: build-closeout}]   # new
-  - id: feature#8
-    when: finished and verified with no open dispute, after feature#7
-    calls: [{to: "skill:land"}]
----
-
 # Feature
 
 For new behaviour to design and build, with no settled plan to execute. A plan or
 roadmap phase to run is `implement`. A build whose units or questions are unsettled
 goes to the plan playbook first, as does settled work that needs a plan written.
+A new flag, option or code path is new behaviour, whatever its size.
 
 **The gate:** the lead settles the design and reviews the result, whoever writes the
 code. This playbook does not call `implement`, so a Feature build keeps no run
-ledger. A council runs only when a person asks; this playbook never starts one. Each
-step runs whatever the change's size; a step whose condition is false stays
-`skip: <reason>`.
+ledger. A council runs only when a person asks; this playbook never starts one. A step
+whose condition is false stays `skip: <reason>`.
+
+**Asking.** The router's "Attended or away" rule decides when to ask. Where step 2 has the
+lead pick a shape, the lead picks evidence-settled engineering choices itself and, when
+attended, asks first on critical matters or user-facing preferences that comparison cannot
+settle. Away, take the smallest reversible option on non-critical choices, record it, and
+stop only on a critical matter or at this playbook's own stopped exits, such as an empty
+council or an open dispute.
 
 **Two-shape test.** Two shapes means you can write, in one sentence each, two shapes that
 both meet the brief and differ materially to a caller, in behaviour or in maintenance cost,
@@ -55,10 +31,12 @@ and evidence in hand does not settle it. The lead's own doubt never fires it: th
 resolves that itself and says so. The reply quotes the objection and who raised it. Being
 small waives nothing.
 
-1. **Explain.** Invoke `how` on the affected subsystem.
+1. **Explain.** Invoke `how` on the affected subsystem unless this session already holds
+   current primary evidence of its callers, behaviour and verification surface (skip: cites it).
 2. **Design.** A person's request for a council comes first, whatever the shapes: its rows
-   below decide. With none, one clear shape across a function boundary: invoke
-   `codebase-design` for a sketch, with no comparison. Anything else: this table decides.
+   below decide. With none, a shape the person names takes its row. Otherwise, one clear shape across a function boundary: invoke
+   `codebase-design` for a sketch, with no comparison. One shape inside one function:
+   `skip: no boundary crossed`. Anything else: this table decides.
 
    | What happens | Feature does | Reply says |
    |---|---|---|
@@ -67,7 +45,8 @@ small waives nothing.
    | The council ends with no artifact | Go to step 7 and stop, candidates kept, no solo sketch in their place. A person's next message resumes here | why it ended, candidates' paths |
    | A council asked for after the build | Back to this step with the council; later steps rerun as needed | that the built work may be redone |
    | The person names a shape | That shape, sketched; on to step 3 | "your pick; no council" |
-3. **Checkpoint.** Write four todo items, each with its answer. An item that does not
+3. **Checkpoint.** Write four checkpoint items, each with its answer, in the todo list
+   when there is one, otherwise in your message. An item that does not
    apply stays, as `n/a: <reason>`.
    - **Blocking first:** what must run before any parallel work.
    - **Independent work:** which files, services or layers can proceed at once, and
@@ -82,12 +61,16 @@ small waives nothing.
    choices inside one function, returns to step 2 and does not choose alone. When step
    2 sketched, build against that sketch as the contract: surface any departure, and
    revise the sketch first when the code must diverge. Port a fix to shared code to
-   every consumer and verify each one. When step 2 ran, invoke `review` on the result.
+   every consumer and verify each one.
 5. **Verify.** Run the change on the surface where it will be used. An inconclusive
    result, or a pass on another surface, is not a pass. A failure returns to step 4.
    When the matching surface is unavailable or the result stays inconclusive, say so
    and go to step 7.
    When the project has a verify skill for this surface, drive the change through it; with none, suggest `/create-verification-skill` to the person.
+   On a pass, the verified change passes the router's review gate, briefed against any
+   step-2 sketch (departures from it, cases the success criteria miss). A confirmed
+   finding returns to step 4; a gate that cannot close goes to step 7, verification
+   incomplete.
 6. **Dispute.** When a dispute by the dispute test is open, invoke `interrogate`:
    adversaries try to break the design and only a run counts. A verified finding against
    the design returns to step 2, and one against the build to step 4. After a fix, rerun the
@@ -117,7 +100,7 @@ small waives nothing.
 - **Stopped at step 6:** the objection, why it could not be tested or which finding stands,
   and what is needed.
 - **Verification incomplete:** the change, and which surface was unavailable or
-  inconclusive.
+  inconclusive, or why the review gate could not close.
 
 Every reply also names Feature, says what the closeout removed and what it left unfinished,
 gives each skipped step with its reason, and quotes any dispute with who raised it.

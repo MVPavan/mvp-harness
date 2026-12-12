@@ -38,7 +38,8 @@ consistent within the workstream.
 2. **Flat stage children** — one per deliverables row:
    `stage_id=$(bd create "<stage>" --parent "$epic_id" -t task --acceptance "<the row's Verify cell>" --actor … --silent) || exit; test -n "$stage_id" || exit 1`
    → dotted ids `<epic>.N`; keep each returned ID for step 3, never guess `.N`.
-   No sub-tasks. Every stage carries acceptance.
+   No sub-tasks at seeding; unit children come later from an approved plan (the Unit
+   beads paragraph of `SKILL.md`). Every stage carries acceptance.
 3. **Dependencies** — after every bead exists, wire real edges only, by the IDs
    `bd create` returned: `bd dep add <issue> <prereq> --actor …`; stage→stage where
    one genuinely needs another's output; epic→epic where a phase gates another.

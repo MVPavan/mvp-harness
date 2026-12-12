@@ -29,4 +29,4 @@ For each option the sources describe, find what they show about:
 
 ## Source Confidence Ladder
 
-Use in every final report — the four levels (High / Medium / Low / Speculative) are defined in `synthesis-engine.md` § Confidence Calibration.
+Use when a report states confidence: the four levels (High / Medium / Low / Speculative) are defined in `synthesis-engine.md` § Confidence Calibration.

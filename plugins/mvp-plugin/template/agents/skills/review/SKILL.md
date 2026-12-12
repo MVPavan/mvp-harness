@@ -1,15 +1,15 @@
 ---
 name: review
-description: Use for a critic review of any artifact, a substantive review of code or of a spec or plan, or to verify and act on review findings. Skip routine final diff inspection; to question the author instead, use grilling.
+description: Use for a critic review of any artifact, a substantive review of code or of a spec or plan, or to verify and act on review findings; attacking a change with runs to break it is `interrogate`. Skip routine final diff inspection; to question the author instead, use grilling.
 ---
 
 # Review
 
-Routine final diff inspection follows AGENTS.md without requiring this workflow.
-
 ## Critic review
 
-A critic is an independent reviewer, never the author; the user chooses its model.
+A critic is an independent reviewer, never the author, dispatched through
+`delegation`, which chooses its model and says what happens when none can run.
+No critic ran: report the work as not reviewed and why; never approve it yourself.
 Give a thorough opinion, then every finding with its severity and supporting
 evidence; for code, cite `file:line`. The coordinator filters by severity afterward.
 `APPROVE` means no open BLOCKER or MAJOR; otherwise `REVISE`. APPROVE covers only

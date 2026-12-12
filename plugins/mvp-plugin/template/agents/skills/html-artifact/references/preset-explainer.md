@@ -8,7 +8,7 @@ Always lead with a TL;DR box — three bullets: what the thing is, why it matter
 
 Then three to six narrative sections, each headed by a question the reader might ask: "How does the bucket refill?" beats "Bucket refill mechanics" — readers match their own question to the section. State the core insight — "the trick" — as one early sentence with the load-bearing word emphasized; never bury the punchline.
 
-Always include a glossary, even if the audience is technical (spec below). Ground the abstract with a short "where you'll meet it" — real systems that use the thing. For explainers about this repo's code, end with a short FAQ and "where to look next" links into the codebase.
+Include a glossary when the reader is new to the terms (spec below); drop it for a known audience and say so. Ground the abstract with a short "where you'll meet it" — real systems that use the thing. For explainers about this repo's code, end with a short FAQ and "where to look next" links into the codebase.
 
 ## TL;DR box
 
@@ -28,7 +28,7 @@ When the same idea has multiple representations (curl / Python / TypeScript; con
 
 ## Glossary
 
-A two-column dl: term on the left in bold, definition on the right in muted color. 4-6 terms minimum. Hover-link relevant body terms to their glossary entries via anchor IDs. Place it in the margin at wide viewports — bottom glossaries are never read — falling back to the bottom under 720px.
+A two-column dl: term on the left in bold, definition on the right in muted color. Hover-link relevant body terms to their glossary entries via anchor IDs. Place it in the margin at wide viewports — bottom glossaries are never read — falling back to the bottom under 720px.
 
 ## Comparison table
 
@@ -37,5 +37,4 @@ When teaching a choice ("X vs Y"), compare with numbers, not adjectives — "mov
 ## Acceptable deviations
 
 - Small interactive diagram (e.g. animated token bucket) when the concept is dynamic and a frozen frame doesn't carry it. Keep under ~30 lines of JS — bigger is an `editor` — and the static first frame must carry the point on its own.
-- Drop the glossary for known-audience docs (ask first).
 - Floating mini-TOC at wide viewports for explainers above ~5000 words.

@@ -21,9 +21,11 @@ chat or error report the record links to.
 
 1. **Route.** First rule out three other tasks and hand each back to the router
    without mining: resuming one known piece of work (`session-pickup`), turning
-   habits into a durable skill, and writing a summary of the work for a person to
-   read. If the person already gave the state (paths, branch, the change), use it
-   as given and do no mining.
+   habits into a durable skill (the project's curation playbook when it has one,
+   otherwise `authoring-for-agents`), and writing a summary of
+   the work for a person to read (write it directly, then `unslop`). If the
+   person already gave the state (paths, branch, the change), use it as given and
+   do no mining.
 2. **Lock the scope** before any search: the window ("recent" is a real range,
    default the last 7 days), the topic if one is named, and the workspace (default
    this one; read another project's chats only when asked). State the scope back.

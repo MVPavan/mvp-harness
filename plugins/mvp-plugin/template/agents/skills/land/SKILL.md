@@ -1,6 +1,6 @@
 ---
 name: land
-description: "Use when verified work should become commits: split, order and title them, and commit only with authority. Skip pushing, merging and pull requests, and a merge already in conflict."
+description: "Use when verified work is finished and uncommitted, whether or not commits are authorised: split, order and title its commits; make them with authority, else return the commit plan. Skip pushing, merging and pull requests, and a merge already in conflict."
 ---
 
 # Land
@@ -16,21 +16,27 @@ incomplete, lands nothing. Unmerged paths in the tree belong to
 
 Check that your evidence covers the final form of every path you would land. If a
 closeout or any later edit changed executable content after the last check, rerun
-the behaviour check first. If the final form is still unverified, refuse: commit
-nothing, plan nothing, and report the gap and the check that would close it.
+the behaviour check first. For any retained change not exempt under `mvp-mode`'s
+review gate (nor under a playbook-owned handoff that gate names as deferring or
+substituting review), confirm that the review gate closed on the final form. If
+the final form is still unverified or its review gate is open, refuse: commit
+nothing, plan nothing, and report the gap and the check or review that would
+close it.
 
 ## 2. Partition the tree
 
 Read `git status --short` and the diff. Assign to commits only the paths this task
 changed. Leave every other change in the tree as it is and name each one in your
-report, including any path you cannot attribute.
+report, including any path you cannot attribute. `.beads/issues.jsonl`, when this
+task's `bd` writes changed it, goes in the last commit (`beads` usage §14); name
+any rows from other sessions.
 
 If one file holds changes for two commits, say so and commit them together, because
 interactive staging is unavailable.
 
 ## 3. Split and order
 
-Size and order the commits by `principle-sequence-verifiable-units`. Work from
+Size and order the commits by `mvp-mode/principles/sequence-verifiable-units.md`. Work from
 uncommitted changes; existing commits stay as they are unless the request names a
 reorder.
 

@@ -10,4 +10,5 @@ Build on the simplest base the change allows.
   pointing elsewhere.
 - Keep each meaning in one authoritative place, so changing it is a
   one-place edit.
-- Reach the minimum version before investing in its quality.
+- Reach the minimum scope first, and finish the quality of what that scope
+  includes (`principle-experience-first`).

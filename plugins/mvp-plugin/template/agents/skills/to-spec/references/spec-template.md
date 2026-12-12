@@ -24,8 +24,8 @@ that makes it worth doing now. Two or three sentences. Not the solution.
 ## Solution
 
 The solution, from the user's perspective — what changes for them, not how it
-is built. If an idea doc exists (`docs/ideas/<name>.md`), cite it in one line;
-the directions that lost and the strategic bets live there, not here.
+is built. If a decision record settled this (`docs/decisions/…`), cite it in one
+line. Rejected directions the next reader needs go in Out of Scope as `rejected`.
 
 ## User Stories
 

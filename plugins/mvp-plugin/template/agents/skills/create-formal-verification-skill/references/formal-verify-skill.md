@@ -87,8 +87,8 @@ skill installed (it ships with this stack); `check.py` needs none of it.
 ## How other units recognise it
 
 By content, not name: a `SKILL.md` beside a `coverage.json` whose `format` is
-`formal-coverage/1`. maintain-formal-verification-skill and the setup and help
-units search every skills folder the project's hosts read for that pair.
+`formal-coverage/1`. maintain-formal-verification-skill searches every skills
+folder the project's hosts read for that pair.
 A formal skill older than this format has no `coverage.json`: it is a skill
 whose command runs a model, proof, verifier harness or property test it keeps.
 Such a skill, an occupied `<area>-verification/` folder, or a match that cannot

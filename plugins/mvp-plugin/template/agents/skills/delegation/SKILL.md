@@ -25,18 +25,56 @@ not load this skill.
 
 ## Roster
 
-`.delegation/roster.toml` at the repository root (untracked) maps each role to a
-vendor, model and settings; start from `roster.example.toml`. A model the owner
-names in the conversation overrides the roster for that dispatch. A role with no
-entry and no named model: ask the owner, never pick one yourself.
+`.delegation/roster.toml` at the repository root, committed with the repository,
+maps each role to a vendor, model and settings; start from `roster.example.toml`.
+An optional git-ignored `.delegation/roster.local.toml` replaces it whole on that
+machine: no per-role merge. A roster never holds credentials (keys, tokens,
+secrets, private endpoints); `scripts/models.py roster` refuses them. A model the
+owner names in the conversation overrides the roster for that dispatch.
 
-A reviewer or critic should come from a different model family than the
-implementer whose work it judges. When the roster or a request puts them in the
-same family, ask the owner to approve that explicitly before dispatching.
+No roster, or no entry for a role you need (unless the owner named a model
+inline or a saved council supplies the seat's dispatch entry below): dispatch
+nothing for that role. Write the entry with the owner from the example, then
+check it with `models.py roster`; never pick a model yourself.
+
+**Named councils (optional).** `.delegation/councils.toml`, committed, names
+reusable councils for `model-council` (`[model.<name>]`) and `perspective-council`
+(`[perspective.<name>]`); `councils.example.toml` shows the format. A git-ignored
+`.delegation/councils.local.toml` replaces it whole on that machine, and may exist
+without it. The credentials rule above applies. Neither file is needed to run a
+council: write one only when the owner wants a council saved. Saved council seats
+supply their own dispatch configuration (vendor, model and settings) while keeping
+the `explorer` access contract and vendor checks, so dispatching a saved council
+does not require a `[roles.explorer]` entry; `perspective-council` needs
+`[roles.explorer]` only when no saved council or inline models are used. After any
+change, and before dispatching from either file, run `python3 scripts/models.py councils`;
+when it exits non-zero, dispatch nothing from them and report the failing lines.
+If required council selections cannot be resolved (for example while the owner is
+away), dispatch no council and report what is missing.
+
+**Review eligibility.** A reviewer or critic must come from a model family
+other than that of every author of the work it judges: the implementer, and
+the coordinator if it edited the work. A same-family reviewer needs one of two
+things: `same_family_review = "accepted"` at the top of the roster (the owner's
+standing acceptance, for an owner on a single vendor) or the owner's explicit
+approval for that dispatch. Otherwise ask the owner first.
+
+Nobody can answer (an unattended run, or a brief that forbids asking), or the
+owner declines: dispatch nothing for that role and tell the caller
+`not dispatched: <role>, <why>`. The caller's own exit for missing review
+applies; if it has none, its result is reported as not reviewed. Never take the
+role yourself on work you wrote.
 
 ## Dispatch
 
-1. Read the role's contract, its roster entry and `vendors/<vendor>/dispatch.md`.
+Paths to `scripts/` and the `*.example.toml` files are relative to this skill's folder
+(`.agents/skills/delegation/` here). Council members, advisors, chairs and judges go
+out on the explorer contract, with the council brief's report format in place of
+its return order; a pick-and-graft member's brief also permits writing its
+candidate in its assigned location.
+
+1. Read the role's contract, its dispatch entry (from `[roles.<role>]`, a saved
+   council seat, or an inline override) and `vendors/<vendor>/dispatch.md`.
 2. Check the model and settings against the vendor's current list as its file
    says. A value not on the list stops the dispatch: report it, never substitute
    a nearby one.
@@ -81,7 +119,8 @@ same family, ask the owner to approve that explicitly before dispatching.
    check could not attribute such a change.
 
 If your harness has its own subagent tool that can run the roster's model with
-its settings, you may use it instead; it needs no vendor file.
+its settings, you may use it instead, under that harness's own rules on foreground
+and background; it needs no vendor file.
 
 ## Vendors
 
@@ -92,7 +131,8 @@ its settings, you may use it instead; it needs no vendor file.
 | Claude CLI | `python3 scripts/models.py refresh claude-cli`, else a reviewed seed | `vendors/claude-cli/dispatch.md` |
 
 `python3 scripts/models.py roster` checks every roster row: CLI rows against
-their lists, T3 rows for shape. A new vendor gets a folder whose `dispatch.md`
+their lists (`--shape` skips the lists), T3 rows for shape; `councils` checks
+council entries the same way. A new vendor gets a folder whose `dispatch.md`
 says how to list models, launch, follow up, keep a role read-only and read what
 ran, plus a lister in `scripts/models.py` when the vendor has a machine-readable
 list.

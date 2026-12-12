@@ -13,7 +13,7 @@ citation it lost. Leave code, commands and quotations as they are.
 Three limits outrank every rule below:
 
 - Change wording only, never facts, citations or code.
-- Keep the tier words and hedges that mark uncertainty when editing a finished answer. They state how far a claim is known, so they are content and not filler.
+- Keep the tier words and hedges that mark uncertainty. They state how far a claim is known, so they are content and not filler.
 - Never supply what the draft lacks. When a rule asks for a source, mechanism, figure or plan, use one only if the draft or its evidence holds it; otherwise take the rule's cut.
 
 Source of the principles this pass applies to human prose: the Pruning section of `references/writing-principles.md` in `authoring-for-agents`.

@@ -1,6 +1,6 @@
 ---
 name: systematic-debugging
-description: Use to find the cause of a failure when it is unclear, after a fix did not hold, or for a flaky or production-only failure; it reports a diagnosis and changes no production code. To fix a reported bug end to end, run the bug-fix playbook instead; it calls this skill.
+description: "Use to find the cause of a failure: a flaky or intermittent test, a production-only failure, a fix that did not hold, or any failure a deterministic command's output does not explain. It returns a diagnosis and changes no production code. The bug-fix playbook's diagnose step calls it; a whole bug fix is that playbook."
 ---
 
 # Systematic Debugging
@@ -51,7 +51,9 @@ without a known regression belongs to performance-optimization; do not require a
 failed bisect before switching when evidence already supports that distinction.
 
 When hypotheses run out, get a critic review (review skill); pass artifacts (the
-reproduction, its output, attempts), not conclusions.
+reproduction, its output, attempts), not conclusions. No critic can run: report
+`not reviewed: <reason>`, as `delegation` says; the status stays Provisional with
+the hypotheses exhausted unless the Unresolved criteria below hold.
 
 ## The diagnosis
 

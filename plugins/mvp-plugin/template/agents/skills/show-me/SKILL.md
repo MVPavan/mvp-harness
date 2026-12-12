@@ -14,7 +14,7 @@ Explain the current topic visually, inline, with the smallest view that makes th
 - **Call tree** — runtime control flow: caller above, callees indented below. One branch per line.
 - **Component tree** — UI or module structure, with the file path and the hooks/state that matter in parentheses on the owning line.
 - **File tree** — responsibility layout: a shallow tree with a `# one-phrase role` comment per entry. Show only the directories the question touches.
-- **Mermaid** — interaction, sequence, or data flow between components. Renders only where the client supports it — never in a plain terminal (rule below); keep it under ~10 nodes.
+- **Mermaid** — interaction, sequence, or data flow between components. Renders only where the client supports it; in a plain terminal use a text form. Keep it under ~10 nodes.
 - **Whole block** — real code, when most of it is new or the user needs a copyable target shape.
 
 ## Diff shaped to the topic
@@ -27,9 +27,3 @@ The strongest device here: when the point is *what changes* and the surrounding 
 - Real names from the actual code — never invented placeholders.
 - Prefer the text forms over Mermaid when the reader is in a terminal; prefer a table over any of these when the content is a flat list or comparison.
 - Escalate to the **html-artifact** skill only when its own trigger holds (explicitly requested, or a standalone visual materially helps) — a report or plan alone is not one. Its `references/svg-craft.md` owns rendered figures; this skill never emits HTML.
-
-## Discovery
-
-This is a manual skill. Some Codex integrations do not link this entrypoint;
-when explicitly requested by path, read this file directly. Adding a discovery
-link is separate integration work and must fit the authorized write scope.

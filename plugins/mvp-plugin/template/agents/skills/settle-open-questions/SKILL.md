@@ -1,6 +1,6 @@
 ---
 name: settle-open-questions
-description: Use when material scope or behavior decisions are still open and need settling, or the user requests a brainstorm. Skip a single factual lookup or one routine detail, which need no run; writing settled decisions up as a spec is to-spec; settling them on the way to a plan is the plan playbook, which calls this.
+description: Use when what to build or which way to go is still open ("what should we even build?", "which approach?"), when material scope or behavior choices need settling first, or when the user asks for a brainstorm. Skip a single factual lookup or one routine detail, which need no run; writing settled decisions up as a spec is to-spec; settling them on the way to a plan is the plan playbook, which calls this.
 ---
 
 # Settle open questions
@@ -17,7 +17,8 @@ the rest, and write a checked record.
 - Decisions already settled: do not reopen them; a durable spec of them is `to-spec`.
 - Requested interview: use `grilling`. A written critique is a review, not
   permission to interview or edit documents.
-- Decisions that will span sessions as a tracked map: `wayfinder`.
+- Decisions that will span sessions as a tracked map: `/wayfinder`, which the person
+  starts; suggest it, then settle only this session's questions here.
 
 Read only the relevant code, authoritative docs and constraints needed to tell
 the live choices apart, and name the closest existing solution before proposing
@@ -96,11 +97,14 @@ in chat. A filled example is `references/record-example.md`.
    short note in parentheses.
 3. `Run:` is fresh per run, `<session id>-<nonce>`, reused only to continue that
    run; write to the path
-   `scripts/check_record.py --next <path> --run <id>` prints. Never replace an
+   `.agents/skills/settle-open-questions/scripts/check_record.py --next <path> --run <id>`
+   prints, run from the repository root. Never replace an
    earlier run's record without the owner or the caller naming it to revise,
    noted as `Revises: <authority>`.
-4. Run `scripts/check_record.py <file>` and fix every line it prints; for a record
-   under `docs/decisions/`, then run `scripts/check_record.py --index docs/decisions`.
+4. From the repository root, run
+   `.agents/skills/settle-open-questions/scripts/check_record.py <file>` and fix
+   every line it prints; for a record under `docs/decisions/`, then run
+   `.agents/skills/settle-open-questions/scripts/check_record.py --index docs/decisions`.
 
 ## End
 

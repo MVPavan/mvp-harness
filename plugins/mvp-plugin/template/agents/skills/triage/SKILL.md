@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Evaluate untriaged beads and decide each one — agent-ready under a parent, owner's work, questions for the owner, deferred, or a wontfix close. Use to review what needs attention or to triage a specific bead.
+description: Decide each untriaged bead (agent-ready under a parent, owner's work, owner questions, deferred, or closed as already built, duplicate or wontfix) and each untracked issue or pull request in the mirror digest; routine tracking of known work is beads. Use to review what needs attention or to triage a specific bead.
 disable-model-invocation: true
 ---
 
@@ -45,10 +45,11 @@ request did not establish a scope.
    proceeding.
 4. **Verify the claim.** For bugs: reproduce it, or record exactly why you could
    not. An unreproduced bug does not pass the gate.
-5. **Decide within authority.** Recommend an outcome with evidence. Apply it
-   when the user already authorized that decision or bulk triage; otherwise
-   obtain the missing approval. An unreproduced bug gets questions for the
-   owner, not an automatic wontfix.
+5. **Decide within authority.** Recommend an outcome with evidence.
+   `/triage <id>` authorizes that bead's outcome, except a wontfix close and any
+   comment or close on GitHub, which need the owner's word for that item. A bare
+   `/triage` shows the buckets and asks which to take. An unreproduced bug gets
+   questions for the owner, not an automatic wontfix.
 6. **Apply the outcome** (all writes with `--actor`):
 
    | Outcome | Commands |
@@ -138,5 +139,5 @@ where the request is ambiguous.
 - Never make a bead agent-executable past a failing gate: an open bead with
   acceptance criteria is what autonomous claiming trusts.
 - Do not create labels other than `human`.
-- Analysis-only requests remain read-only. Carry existing triage authority
-  through clear items; escalate material ambiguities separately.
+- Analysis-only requests remain read-only. Step 5 sets what an invocation
+  authorizes; escalate material ambiguities separately.

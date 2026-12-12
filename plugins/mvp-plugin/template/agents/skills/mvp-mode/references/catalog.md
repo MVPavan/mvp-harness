@@ -6,7 +6,7 @@ this harness exposes each one. Check actual runtime discovery before relying on
 a skill being available, and use the harness's own syntax for manual ones.
 
 Legacy entrypoints (`receiving-code-review`, `document-review`, `grill-me`,
-`grill-with-docs`, `teach-session`, `skill-router`) are thin pointers to the
+`grill-with-docs`, `teach-session`) are thin pointers to the
 unit that owns the work. `verification-before-completion` and
 `cost-estimate` keep only migration guidance; never suggest their retired
 workflows as steps.
@@ -25,30 +25,29 @@ Principles are not skills, so they are not listed here; the router lists them.
 
 | Surface | Use |
 |---|---|
-| `/brief-me` | Use when the user invokes /brief-me. |
-| `/check-invariants` | Run mechanically checkable invariants from the project overlay and report pass or fail. |
-| `/codebase-research` | Graduated research on an external codebase — survey its capabilities, map its architecture, or trace one mechanism — into durable reports under docs/research/codebases/. |
+| `/brief-me` | Shape every reply for a reader with ADHD (next action first, numbered steps, one closing action) until told to stop; editing a finished document's prose is unslop. |
+| `/check-invariants` | Use for /check-invariants to run the commands listed in `.repo-context/invariants.md` and report pass or fail for each; the full gate for a change is `.repo-context/verification.md`. |
+| `/codebase-research` | Graduated research on an external codebase — survey its capabilities, map its architecture, or trace one mechanism — into durable reports under docs/research/codebases/. Descriptive rather than a refactor proposal; improvement proposals use improve-codebase-architecture, explaining how this repository's own code works is how, and why it has its shape is why. The person starts it with /codebase-research; a quick question about an external codebase needs no report and is answered from its source. |
 | `/cost-estimate` | Legacy entrypoint; the uncalibrated code-volume and commit-based estimation method is retired. |
-| `/create-formal-verification-skill` | Use for /create-formal-verification-skill when a promise whose breaking harms users and that tests rarely reach needs checking across every case in a stated scope; keeping an existing formal check current is maintain-formal-verification-skill, and driving the real app is create-verification-skill. |
-| `/create-verification-skill` | Use for /create-verification-skill when a project has no scripted way to drive its real app; updating an existing verify skill is maintain-verification-skill, and proving one change on its surface needs no new skill. |
+| `/create-formal-verification-skill` | Use for /create-formal-verification-skill when a promise whose breaking harms users and that tests rarely reach needs checking across every case in a stated scope; keeping an existing formal check current is maintain-formal-verification-skill, and driving the real app is create-verification-skill. Picks the strongest such promise, checks one property with the tool its question needs, and leaves a project skill that reruns the check, with a coverage and sync record, proven against a planted break. |
+| `/create-verification-skill` | Use for /create-verification-skill when a project has no scripted way to drive its real app; updating an existing verify skill is maintain-verification-skill, and proving one change on its surface needs no new skill. Generates a project skill that launches the real app, drives a feature as a user would and keeps proof, with a starter feature map, then runs it once end to end. |
 | `/document-review` | Use when explicitly invoking the legacy document-review entrypoint; spec and plan review is owned by review. |
 | `/grill-me` | Start a decision interview using the shared grilling workflow. |
 | `/grill-with-docs` | Start a grilling interview and record authorized domain terminology and architectural decisions. |
-| `/implement` | Run settled, tracked work through the implement playbook: a bead, a plan, a roadmap phase, all remaining phases, or a spec. |
-| `/improve-codebase-architecture` | Find evidence-backed architecture improvements within a named area or requested codebase survey. |
-| `/maintain-formal-verification-skill` | Use for /maintain-formal-verification-skill when a project's formal verify skill may no longer describe its code after changes made without it; with none, /create-formal-verification-skill makes one, and checking your own change uses the verify skill itself. |
-| `/maintain-verification-skill` | Use for /maintain-verification-skill when a project's verify skill that drives its real app may have drifted from the product; with no verify skill, /create-verification-skill makes one, and proving one change uses the verify skill itself. |
+| `/implement` | Run settled work through the implement playbook: a bead, a plan, a roadmap phase, all remaining phases, or a spec. Thin entry point. |
+| `/improve-codebase-architecture` | Survey a named area or codebase for evidence-backed architecture improvements and recommend them, changing nothing; one interface or module decision is codebase-design. |
+| `/maintain-formal-verification-skill` | Use for /maintain-formal-verification-skill when a project's formal verify skill may no longer describe its code after changes made without it; with none, /create-formal-verification-skill makes one, and checking your own change uses the verify skill itself. Sorts every change to covered code since the sync commit, updates the model from the code, reruns, and gives each check one outcome: in sync, updated, bug or blocked. |
+| `/maintain-verification-skill` | Use for /maintain-verification-skill when a project's verify skill that drives its real app may have drifted from the product; with no verify skill, /create-verification-skill makes one, and proving one change uses the verify skill itself. Reads every mapped feature from source, drives each one live, fixes proven drift in the skill and its map, and ends clean, changed or blocked. |
 | `/migrate-claude-to-codex` | Adapt Claude harness assets for Codex while preserving shared AGENTS.md policy and canonical skills. |
-| `/no-comments` | Sweep a scope for comments that should go, judged by principle-no-comments, then fix what the sweep exposes and offer checks for real constraints. |
-| `/recall` | Rebuild recent work in this project from past chats and the shared record (beads, commits) into one brief of where things stand and the next move. |
+| `/no-comments` | Sweep a scope for comments that should go, judged by principle-no-comments, then fix what the sweep exposes and offer checks for real constraints. Use for /no-comments; reviewing a change for bugs or design is review. |
+| `/recall` | Rebuild recent work in this project from past chats and the shared record (beads, commits) into one brief of where things stand and the next move. Use for /recall; resuming one known piece of work is session-pickup. |
 | `/receiving-code-review` | Use when explicitly invoking the legacy receiving-code-review entrypoint; incoming feedback is owned by review. |
-| `/reflect` | Review a session, a sample of a delegated run's sessions, or on request the project's history of repeated mistakes, for changes to the agents' instructions, checks and tools that would have prevented them, and apply the ones the person approves. |
-| `/restate` | Restate what you take the person's aim and problem to be, then stop. |
-| `/sharpen` | Make a task deeper, not bigger: answer four questions about it, then rewrite the prompt. |
-| `/show-me` | Show the current topic visually, inline in the conversation. |
-| `/skill-router` | Legacy entrypoint; routing moved to mvp-mode. |
-| `/teach` | Teach a concept, walk through a session, or conduct an explicitly requested ongoing course. |
-| `/teach-session` | Walk through the current session using the shared teach workflow. |
-| `/triage` | Evaluate untriaged beads and decide each one — agent-ready under a parent, owner's work, questions for the owner, deferred, or a wontfix close. |
+| `/reflect` | Review a session, a sample of a delegated run's sessions, or on request the project's history of repeated mistakes, for changes to the agents' instructions, checks and tools that would have prevented them, and apply the ones the person approves. Use for /reflect; finding the cause of one failure is systematic-debugging, and reviewing a change is review. |
+| `/restate` | Restate what you take the person's aim and problem to be, then stop. Use for /restate; resolving an open choice is settle-open-questions. |
+| `/sharpen` | Make a task deeper, not bigger: answer four questions about it, then rewrite the prompt. Use for /sharpen to deepen a task prompt within its scope; settling open scope or behaviour choices is settle-open-questions. |
+| `/show-me` | Show the current topic visually, inline in the conversation. Use when the user asks to see the shape of code, a flow, an architecture, or a change ("/show-me", "show me", "sketch it", "draw the flow", "what does the structure look like"). For a rendered standalone document, use html-artifact instead. |
+| `/teach` | Teach a concept or walk through a session for a learner, at their depth, or run an explicitly requested ongoing course. Use for /teach; explaining how this project's code works, with citations, is how. |
+| `/teach-session` | Walk through the current session using the shared teach workflow. Use for /teach-session; a brief of where work stands is /recall. |
+| `/triage` | Decide each untriaged bead (agent-ready under a parent, owner's work, owner questions, deferred, or closed as already built, duplicate or wontfix) and each untracked issue or pull request in the mirror digest; routine tracking of known work is beads. Use to review what needs attention or to triage a specific bead. |
 | `/verification-before-completion` | Use only when explicitly invoking this legacy entrypoint; verification policy is owned by AGENTS.md. |
-| `/wayfinder` | Map and resolve material decision dependencies across a multi-session effort. |
+| `/wayfinder` | Map a multi-session effort's open decisions as tracked tickets and resolve them one by one. For decisions this session can settle, use settle-open-questions; for a plan, the plan playbook. |

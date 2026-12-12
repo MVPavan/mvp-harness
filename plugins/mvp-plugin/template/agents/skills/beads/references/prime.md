@@ -98,7 +98,8 @@ default, 4 the lowest.
 
 ## Never
 
-- `bd gc`, `prune`, `purge` or `admin cleanup`: they delete closed beads.
+- `bd gc` (except `bd gc --skip-decay`), `prune`, `purge` or `admin cleanup`:
+  they delete closed beads.
 - `bd init` on an existing project: use `bd bootstrap`.
 - `bd setup`.
 - `bd doctor`.
@@ -110,7 +111,8 @@ default, 4 the lowest.
 - **End:**
   1. Close finished beads.
   2. Unclaim the rest, each with a resume line.
-  3. Run the quality gates.
+  3. If files changed, run the repository's checks for them.
   4. Make sure `.beads/issues.jsonl` is current.
   5. Run `git status` and report.
-  6. Commit, push or `bd dolt push` only with the owner's authority.
+  6. Commit, push or `bd dolt push` only with the owner's or an active
+     workflow's authority; otherwise report them as pending.

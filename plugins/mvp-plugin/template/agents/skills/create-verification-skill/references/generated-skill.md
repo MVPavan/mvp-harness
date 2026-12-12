@@ -39,6 +39,10 @@ agent working on that surface finds it. No other field is required.
 - Launch from an empty data folder: migrations, seed data and sign-in setup are
   part of it, so the launch works on a fresh checkout.
 - Pair the launch with its teardown, in the same section.
+- For each driving tool, record its observed version and, where one was
+  tested, its pinned per-project or per-user install command. For a
+  host-provided tool or one with no tested recipe, record the prerequisite and
+  "no tested install command".
 - For a short-lived command-line or terminal program, launch is one build or
   install, then an isolated session per drive (its own working folder, config
   and data, set by the helper). A command line that needs a long-lived service
@@ -84,6 +88,10 @@ something looks wrong, before guessing at a cause.
 ## Evidence
 
 - Name what each proof captures and the folder it is kept in, one per run.
+- Record the last proof run: its run ID and the product revision it ran on.
+  Until the first proof, record "No proof run yet"; after a successful proof
+  and cleanup, record its run ID and revision. Updating this record alone does
+  not need a repeat proof.
 - Prove a feature through the path a real user takes; never through internal
   setters, test-only endpoints or direct database writes.
 - Capture the action taken and the state that resulted, not only the final
@@ -119,7 +127,9 @@ something looks wrong, before guessing at a cause.
 
 Ship one control helper in `scripts/`, the single command every drive goes
 through, plus any others the product needs. Each is executable, and the skill
-body gives its exact invocation and what it prints.
+body gives its exact invocation and what it prints. When a run generates
+credentials, the control helper also offers a scan command: it searches given
+files for them and prints only each file's name and the kind of match.
 
 ## Use rules
 
@@ -138,6 +148,6 @@ is not blocked for lacking a screen recorder.
 ## How other units recognise it
 
 By content, not name: a `SKILL.md` with Launch, Doctor, Drive, Evidence and
-Cleanup sections, beside a `features/README.md` index. maintain-verification-skill
-and the setup and help units search every skills folder the project's hosts
+Cleanup sections, beside a `features/README.md` index.
+maintain-verification-skill searches every skills folder the project's hosts
 read for that shape.

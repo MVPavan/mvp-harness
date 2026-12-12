@@ -41,5 +41,4 @@ flake tree above walked. Then an external or environmental root cause
 is reported to the user as **UNRESOLVED FINDING** with the written
 investigation attached — branches tried, rates reached, hypotheses falsified.
 Never present a mitigation (retry, timeout, monitoring) as the fix; whether to
-ship one is the user's decision to make on the finding. 95% of "no root
-cause" is incomplete investigation.
+ship one is the user's decision to make on the finding.

@@ -1,7 +1,15 @@
-# Copy to .delegation/roster.toml at the repository root (untracked), then edit.
+# Copy to .delegation/roster.toml at the repository root, edit with the owner,
+# and commit it. An optional .delegation/roster.local.toml (git-ignored)
+# replaces it whole on one machine.
+# Never put credentials here (keys, tokens, secrets, private endpoints).
 # One table per role; a role needs a roles/<role>.md contract in this skill.
 # vendor: a folder under vendors/ (t3, codex-cli, claude-cli).
 # Check with: python3 scripts/models.py roster
+
+# Optional: the owner accepts a reviewer or critic from an author's model family
+# (an owner on a single vendor); see the skill's Review eligibility. Only
+# "accepted"; omit it otherwise.
+# same_family_review = "accepted"
 
 # T3 Code: model and options exactly as T3's live catalog lists them; options
 # keep T3's own IDs and are passed through unchanged.

@@ -59,8 +59,10 @@ scans for what is suboptimal or risky for the owner's attention and does not red
 It flags weak or absent evidence, checks skipped or claimed without proof, choices risky in
 hindsight, and gaps a casual read would miss; flags, no verdict. Its inputs: the trail and
 the evidence each row points at (an evidence-pointer review), or, when your caller names a
-verified record, the trail and that record (a full audit). With no other family, ask the
-owner to approve the same family, as `delegation` says. Declined, or no agent can run,
+verified record, the trail and that record (a full audit). With no other family, use a
+same-family critic the owner explicitly approved; otherwise, attended, ask the owner to
+approve one; unattended, or no answer: `not reviewed: no other-family critic`,
+as `delegation` says. Declined, or no agent can run,
 including inside a delegated task whose brief forbids one: `not reviewed` with the reason.
 Never review your own run. A delegate reports the review as owed to its parent.
 

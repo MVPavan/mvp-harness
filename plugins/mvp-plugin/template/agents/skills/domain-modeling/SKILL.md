@@ -1,21 +1,22 @@
 ---
 name: domain-modeling
-description: Build and sharpen a project's domain model. Use when the user wants to pin down domain terminology or a ubiquitous language, record an architectural decision, or when another skill needs to maintain the domain model. Trigger on ADR phrases (record, write, supersede an ADR).
+description: "Build and sharpen a project's domain model: challenge and record its terms, or record a hard-to-reverse architectural decision as an ADR. Merely reading the glossary needs no skill, and a decision tracked with the work is a Beads `decision`."
 ---
 
 # Domain Modeling
 
-Actively build and sharpen the project's domain model as you design. This is the *active* discipline — challenging terms, inventing edge-case scenarios, and writing the glossary and decisions down the moment they crystallise. (Merely *reading* `GLOSSARY.md` for vocabulary is not this skill — that's a one-line habit any skill can do. This skill is for when you're changing the model, not just consuming it.)
+Actively build and sharpen the project's domain model as you design. This is the *active* discipline — challenging terms, inventing edge-case scenarios, and writing the glossary and decisions down the moment they crystallise.
 
 ## File structure
 
 Select the glossary by the order in [GLOSSARY-FORMAT.md](./GLOSSARY-FORMAT.md)
 § Single vs multi-context repos, and use the selected path both to read terms
-and to create the file. Decisions go in `docs/adr/`.
+and to create the file. Decisions go in `docs/adr/` unless the project already
+has an ADR convention (`ADR-FORMAT.md`).
 
 Create files lazily — only when documentation work is authorized and you have
 something to write: the selected glossary when the first term is resolved,
-`docs/adr/` when the first ADR is needed. Below, `GLOSSARY.md` means the
+the selected ADR directory when the first ADR is needed. Below, `GLOSSARY.md` means the
 selected glossary, not necessarily a root file.
 
 ## During the session

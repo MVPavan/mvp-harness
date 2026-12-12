@@ -42,7 +42,9 @@ equal surfaces matters more), and say why the code could not answer it.
   tests, expect scripts, HTTP fixtures); only when it has none, pick a generic
   recipe for the surface (browser control, a terminal multiplexer, plain HTTP).
   Installing a missing driving tool needs the person's approval first, and then
-  goes per project or per user, never system-wide.
+  goes per project or per user, never system-wide. A host-provided or untested
+  driver records its prerequisite instead of an install command
+  (generated-skill Launch).
 - **Evidence.** List the kinds of proof the product can give: screenshots,
   terminal transcripts, response bodies, logs, exit codes, stored state.
 - **Isolation.** Find out whether two instances can run side by side, through
@@ -69,9 +71,7 @@ and the generated cleanup removes it.
 Write `verify-<app>/SKILL.md` by `references/generated-skill.md`: its
 frontmatter and writing rules, then its fixed sections Launch, Doctor, Drive,
 Evidence, Cleanup, Helpers and Use rules. Every command, path, port, route and
-helper name is one you found in the code or ran. Write for an agent that meets
-the project cold, in the middle of another task: lead each section with what to
-run, not with background.
+helper name is one you found in the code or ran.
 
 ## 4. Seed the feature map
 
@@ -86,8 +86,8 @@ was skipped is never claimed through another route.
 
 A generated skill nobody has run is a draft. Runs made while writing it are
 development runs: clean each up and report it, but none is the proof. The proof
-is a fresh run from step 1 once the text is final, made as its next reader
-would, reading only what it says:
+is a fresh run, from item 1 below, once the text is final, made as its next
+reader would, reading only what it says:
 
 1. Launch from empty data, as the skill's Launch section says.
 2. Run the doctor.
@@ -95,12 +95,14 @@ would, reading only what it says:
    the evidence the skill names. One feature proven end to end is enough for
    the handover; the rest of the map is for later runs.
 4. Clean up, then confirm every evidence file is still where the skill says it
-   is. A missing one fails this step.
+   is. A missing one fails this step. Then record the run ID and product
+   revision in the skill's Evidence; that edit alone needs no repeat proof.
 
 When a step fails, clean up before the next attempt too, so no process or port is
-left stranded, then fix the skill (not the product) and rerun from step 1. When
-the skill's check fails on the product itself, report the failure; never weaken
-the journey, its check or its expected value to make it pass.
+left stranded, then fix the skill (not the product) and rerun from item 1
+(Launch). When the skill's check fails on the product itself, report the
+failure; never weaken the journey, its check or its expected value to make it
+pass.
 
 When the proof ran somewhere other than the real target (a stand-in database,
 a fake service, a substitute account), list each setup step it did that the real
@@ -119,6 +121,8 @@ changes is `/maintain-verification-skill`.
 - **Map:** the features seeded, one line each.
 - **Proof run:** the feature, each entry point driven, the evidence paths, and
   the doctor and cleanup results.
-- **Unverified:** stand-in steps, surfaces not covered, questions still open.
+- **Development runs:** each one and its cleanup result.
+- **Unverified:** stand-in steps, surfaces not covered, questions still open,
+  and questions asked and why the code could not answer them.
 - **Blocked or draft:** when the base or the proof run failed, the exact failure,
   and that the skill is a draft.

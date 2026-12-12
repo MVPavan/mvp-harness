@@ -67,8 +67,7 @@ that already is the unit is reused, never duplicated. The units hang under:
 - a one-phase epic: the stage; a stage that one plan task maps to is itself the
   unit (epic, stage, unit uses bd's one subtask level);
 - a spec: the ticket;
-- a workstream or phase: the stage, which `implement` then runs itself, never
-  through the contractor.
+- a workstream or phase: the stage, which `implement` then runs itself.
 
 **Decision map.** The approved map, supplied or handed over by a `wayfinder` run,
 gives the map body, each ticket's question, type and title, and the genuine
