@@ -39,7 +39,7 @@ plugin   skills/doctor/
 retire   agents
 
 # --- counts asserted after copy (payload: source skills minus repo-owned; plugin-owned)
-expect   template/agents/skills  61
+expect   template/agents/skills  62
 expect   skills  3
 
 # --- provider-neutrality audit over every shipped *.md/*.sh/*.py/*.yaml in the payload and skills/
