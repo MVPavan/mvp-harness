@@ -11,8 +11,7 @@ overwriting local edits; `doctor` verifies the wiring.
 
 ## What you get
 
-`mvp-plugin` is one plugin in the **mvp-harness** marketplace (siblings: `code-intel`,
-`codex-adapter`). It ships:
+`mvp-plugin` is one plugin in the **mvp-harness** marketplace (sibling: `code-intel`). It ships:
 
 | Component | Claude Code | Codex |
 |---|---|---|

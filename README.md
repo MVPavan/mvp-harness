@@ -9,7 +9,6 @@ installable from both **Claude Code** and **Codex**.
 | --- | --- | --- |
 | [`mvp-plugin`](plugins/mvp-plugin/) | One curated agent-coding harness: 62 skills (brainstorming, planning, execution, code review, debugging, TDD, research, security, …) that `adopt` lays into a repository's `.agents/skills`, which both tools read. The plugin's own `skills/` holds `adopt`, `update` and `doctor`. `adopt` lays the skills and the per-repo residue (hooks, `CLAUDE.md`/`AGENTS.md`, project overlay, beads); `update` re-syncs it non-destructively; `doctor` verifies the wiring. | Claude Code + Codex |
 | [`code-intel`](plugins/code-intel/) | Graph-first code intelligence: serena & CBM MCP servers + ast-grep. Query the symbol graph before reading files to cut tokens on large repos. | Claude Code |
-| [`codex-adapter`](plugins/codex-adapter/) | Call OpenAI Codex (gpt-5.x) from Claude Code via `codex exec` — roles, native review, flag pass-through, agent-quiet output, true concurrency, no broker. | Claude Code |
 
 Versions live in [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)
 (Claude Code catalog) and [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
@@ -26,7 +25,6 @@ marketplace only makes plugins discoverable; it does not install anything.
 /plugin marketplace add MVPavan/mvp-harness      # or a local clone path
 /plugin install mvp-plugin@mvp-harness           # user scope (everywhere) or project scope (this repo; teammates prompted)
 /plugin install code-intel@mvp-harness
-/plugin install codex-adapter@mvp-harness
 ```
 
 **Codex** (CLI ≥ 0.122; user-level only)
@@ -63,8 +61,7 @@ mvp-harness/
 ├── .agents/plugins/marketplace.json     # Codex catalog: mvp-plugin
 └── plugins/
     ├── mvp-plugin/                      # .claude-plugin/ + .codex-plugin/ manifests, skills/ (adopt, update, doctor), template/ (what adopt lays)
-    ├── code-intel/                      # .claude-plugin/plugin.json
-    └── codex-adapter/                   # .claude-plugin/plugin.json
+    └── code-intel/                      # .claude-plugin/plugin.json
 ```
 
 Each plugin is referenced in-tree: `"source": "./plugins/<name>"` in the Claude
