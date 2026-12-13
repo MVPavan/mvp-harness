@@ -3,6 +3,16 @@
 All notable changes to `mvp-plugin` are documented here.
 This project follows semantic versioning based on observable effects on adopted repositories.
 
+## [1.1.0] - 2026-12-13
+
+### Added
+
+- **Slash-only `/socratic-tutor` skill:** Added a non-model-invocable tutoring skill (`disable-model-invocation: true`, Codex `allow_implicit_invocation: false`) for strict question-led mastery drills with diagnostic placement, a 0–5 text skill map, unannounced spaced-review downgrades, a gated final mixed assessment, and pasteable `"save state"` / `"resume from:"` session blocks (62 shipped skills).
+
+### Changed
+
+- **`/teach` boundary:** Clarified `/teach`'s description to point strict question-led mastery drills to `/socratic-tutor` while keeping plain explanations, session walkthroughs, and file-based durable courses in `/teach`.
+
 ## [1.0.0] - 2026-12-12
 
 ### Added
