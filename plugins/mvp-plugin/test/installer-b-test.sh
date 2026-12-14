@@ -49,29 +49,30 @@ chk "Claude view resolves ($LAYOUT)" 'view_ok "$F" grilling && view_ok "$F" mvp-
 chk "no agent folders, no legacy overlay or Codex links" '[ ! -e "$F/.claude/agents" ] && [ ! -e "$F/.codex/agents" ] && [ ! -e "$F/.claude/project" ] && [ ! -e "$F/.codex/project" ] && [ ! -L "$F/.codex/project" ] && [ ! -e "$F/.codex/rules/core" ] && [ ! -e "$F/.codex/rules/python" ] && [ ! -e "$F/.claude/rules" ]'
 missing=""; for s in $STUBS; do [ -e "$F/$s" ] || missing="$missing $s"; done
 chk "every --list-stubs path written${missing:+ (missing:$missing)}" '[ -z "$missing" ]'
-chk ".repo-context holds exactly the listed stubs" '[ "$(cd "$F" && ls -A .repo-context | sed "s|^|.repo-context/|" | LC_ALL=C sort)" = "$(printf "%s\n" $STUBS | grep "^\.repo-context/" | LC_ALL=C sort)" ]'
+chk ".repo-context holds exactly the listed stubs and the installer's records" '[ "$(cd "$F" && ls -A .repo-context | sed "s|^|.repo-context/|" | LC_ALL=C sort)" = "$({ printf "%s\n" $STUBS | grep "^\.repo-context/"; printf ".repo-context/harness-%s.txt\n" manifest wiring; } | LC_ALL=C sort)" ]'
+chk "the stamp and wiring record are in .repo-context/; no .harness-*.txt in the repo root" '[ -f "$F/.repo-context/harness-manifest.txt" ] && [ -f "$F/.repo-context/harness-wiring.txt" ] && [ -z "$(cd "$F" && ls -A | grep "^\.harness-")" ]'
 up="$(awk -F'\t' '$1=="upstream"{print $2}' "$PC/publish-info.txt")"
 chk "harness-settings.txt carries upstream from publish-info.txt" '[ -n "$up" ] && grep -qxF "upstream	$up" "$F/.repo-context/harness-settings.txt"'
 chk "coding-style.md from overrides/python" 'cmp -s "$F/.repo-context/coding-style.md" "$PC/scripts/overrides/python/coding-style.md"'
 chk "GLOSSARY.md stub" 'grep -q "^# Glossary" "$F/.repo-context/GLOSSARY.md"'
 chk "routes.md stub has no Replaces line" '[ -f "$F/.agents/skills/mvp-mode/routes.md" ] && ! grep -q "^- Replaces" "$F/.agents/skills/mvp-mode/routes.md"'
 if [ "$LAYOUT" = per-skill ]; then
-  chk "wiring records the view links" 'grep -qxF "link	.claude/skills/grilling	../../.agents/skills/grilling" "$F/.harness-wiring.txt"'
+  chk "wiring records the view links" 'grep -qxF "link	.claude/skills/grilling	../../.agents/skills/grilling" "$F/.repo-context/harness-wiring.txt"'
 else
-  chk "wiring records the view link" 'grep -qxF "link	.claude/skills	../.agents/skills" "$F/.harness-wiring.txt"'
+  chk "wiring records the view link" 'grep -qxF "link	.claude/skills	../.agents/skills" "$F/.repo-context/harness-wiring.txt"'
 fi
-chk "wiring records the marketplace file" 'grep -qxF "created	.agents/plugins/marketplace.json	$(sha256sum < "$F/.agents/plugins/marketplace.json" | cut -d" " -f1)" "$F/.harness-wiring.txt"'
-chk "wiring records the gitignore block" 'grep -q "^gitignore-block	-	[0-9a-f]\{64\}$" "$F/.harness-wiring.txt"'
+chk "wiring records the marketplace file" 'grep -qxF "created	.agents/plugins/marketplace.json	$(sha256sum < "$F/.agents/plugins/marketplace.json" | cut -d" " -f1)" "$F/.repo-context/harness-wiring.txt"'
+chk "wiring records the gitignore block" 'grep -q "^gitignore-block	-	[0-9a-f]\{64\}$" "$F/.repo-context/harness-wiring.txt"'
 chk ".gitignore ignores the local roster, local councils and model lists, not the committed ones" \
   'git -C "$F" check-ignore -q .delegation/roster.local.toml && git -C "$F" check-ignore -q .delegation/councils.local.toml && git -C "$F" check-ignore -q .delegation/models/x.json && ! git -C "$F" check-ignore -q .delegation/roster.toml && ! git -C "$F" check-ignore -q .delegation/councils.toml'
 CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$F" bash "$PC/scripts/install-harness.sh" --fork-skills >/dev/null 2>&1; rc=$?
 chk "--fork-skills is gone (unknown option, exit 2)" '[ "$rc" -eq 2 ]'
 
 hdr "customised .repo-context/repo-map.md survives update"
-echo "MY-REPO-MAP" >> "$F/.repo-context/repo-map.md"; wiring_before="$(cat "$F/.harness-wiring.txt")"; adopt "$F"
+echo "MY-REPO-MAP" >> "$F/.repo-context/repo-map.md"; wiring_before="$(cat "$F/.repo-context/harness-wiring.txt")"; adopt "$F"
 chk "repo-map edit kept" 'grep -q MY-REPO-MAP "$F/.repo-context/repo-map.md"'
 chk "update creates no .claude/project, .codex/project, .codex/rules links" '[ ! -e "$F/.claude/project" ] && [ ! -L "$F/.codex/project" ] && [ ! -L "$F/.codex/rules/core" ] && [ ! -L "$F/.codex/rules/python" ]'
-chk "wiring record stable on re-run" '[ "$(cat "$F/.harness-wiring.txt")" = "$wiring_before" ]'
+chk "wiring record stable on re-run" '[ "$(cat "$F/.repo-context/harness-wiring.txt")" = "$wiring_before" ]'
 
 hdr "legacy layout: D2 moves only where absent, old links removed only on exact target"
 L="$WORK/legacy"; mkfix "$L"
@@ -82,7 +83,7 @@ ln -s ../.claude/project "$L/.codex/project"; ln -s ../../.claude/rules/core "$L
 ln -s ../../elsewhere/python "$L/.codex/rules/python"
 echo "A" > "$L/.claude/rules/core/a.md"; echo "B" > "$L/.claude/rules/core/b.md"
 { printf '# old stamp\n'; printf 'claude/rules/core/a.md\t%s\n' "$(sha256sum < "$L/.claude/rules/core/a.md" | cut -d' ' -f1)"
-  printf 'claude/rules/core/b.md\t%s\n' "$(sha256sum < "$L/.claude/rules/core/b.md" | cut -d' ' -f1)"; } > "$L/.harness-manifest.txt"
+  printf 'claude/rules/core/b.md\t%s\n' "$(sha256sum < "$L/.claude/rules/core/b.md" | cut -d' ' -f1)"; } > "$L/.repo-context/harness-manifest.txt"
 echo "EDITED" >> "$L/.claude/rules/core/b.md"
 adopt "$L"; rc=$?
 chk "exit 0" '[ "$rc" -eq 0 ]'
@@ -163,9 +164,9 @@ mkdir -p "$K/.agents/plugins"; cp "$F/.agents/plugins/marketplace.json" "$K/.age
 printf '\n# --- mvp-plugin (added by /mvp-plugin:adopt) ---\nscratchpad/\n**/scratchpad/*\n.serena/\n.codebase-memory/\n' > "$K/.gitignore"
 adopt "$K"; rc=$?
 chk "exit 0" '[ "$rc" -eq 0 ]'
-chk "pre-existing view link, marketplace file and gitignore block not recorded" '! grep -q -e "^link	$vrow	" -e "^created	.agents/plugins/marketplace.json	" -e "^gitignore-block	" "$K/.harness-wiring.txt" 2>/dev/null'
+chk "pre-existing view link, marketplace file and gitignore block not recorded" '! grep -q -e "^link	$vrow	" -e "^created	.agents/plugins/marketplace.json	" -e "^gitignore-block	" "$K/.repo-context/harness-wiring.txt" 2>/dev/null'
 adopt "$K"
-chk "still unclaimed after a re-run" '! grep -q -e "^link	$vrow	" -e "^created	" -e "^gitignore-block	" "$K/.harness-wiring.txt" 2>/dev/null'
+chk "still unclaimed after a re-run" '! grep -q -e "^link	$vrow	" -e "^created	" -e "^gitignore-block	" "$K/.repo-context/harness-wiring.txt" 2>/dev/null'
 
 hdr "settings merge: a repo with its own hooks and enabledPlugins"
 # tpl_rows <template> <label> [skip-command...]: the wiring identities of the
@@ -191,7 +192,7 @@ CT="$PC/template/claude/settings.json"; XT="$PC/template/codex/hooks.json"
 C_BDP="$(tcmd "$CT" bd-prime.sh)"; C_GUARD="$(tcmd "$CT" autopilot-branch-guard)"; C_MIRROR="$(tcmd "$CT" bead-mirror-session)"
 X_GUARD="$(tcmd "$XT" autopilot-branch-guard)"; X_MIRROR="$(tcmd "$XT" bead-mirror-session)"
 chk "fresh adopt records every template hook and key of the settings.json it created" \
-  '[ "$(grep "^settings-[a-z]*	\.claude/settings\.json " "$F/.harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$CT" .claude/settings.json | LC_ALL=C sort)" ]'
+  '[ "$(grep "^settings-[a-z]*	\.claude/settings\.json " "$F/.repo-context/harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$CT" .claude/settings.json | LC_ALL=C sort)" ]'
 S="$WORK/own-settings"; mkfix "$S"; mkdir -p "$S/.claude" "$S/.codex"
 OWN_C="$(C_BDP="$C_BDP" python3 -c 'import json,os; print(json.dumps({"enabledPlugins":{"mvp-plugin@mvp-harness":True,"other@m":False},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./my-own-check.sh"}]}],"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":os.environ["C_BDP"]}]}]}},indent=2))')"
 printf '%s\n' "$OWN_C" > "$S/.claude/settings.json"
@@ -205,17 +206,17 @@ chk ".claude: own hook kept, its bd-prime entry not duplicated" '[ "$(cmd_count 
 chk ".claude: enabledPlugins intact" '[ "$(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[\"enabledPlugins\"],sort_keys=True))" "$SJ")" = "{\"mvp-plugin@mvp-harness\": true, \"other@m\": false}" ]'
 chk ".codex: guard and mirror entries added once, own hook kept" '[ "$(cmd_count "$XJ" "$X_GUARD")" = 1 ] && [ "$(cmd_count "$XJ" "$X_MIRROR")" = 1 ] && [ "$(cmd_count "$XJ" ./my-codex-check.sh)" = 1 ]'
 chk ".claude rows are exactly the added entries and keys (bd-prime was there)" \
-  '[ "$(grep "^settings-[a-z]*	\.claude/settings\.json " "$S/.harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$CT" .claude/settings.json "$C_BDP" | LC_ALL=C sort)" ]'
+  '[ "$(grep "^settings-[a-z]*	\.claude/settings\.json " "$S/.repo-context/harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$CT" .claude/settings.json "$C_BDP" | LC_ALL=C sort)" ]'
 chk ".codex rows are exactly the added entries" \
-  '[ "$(grep "^settings-[a-z]*	\.codex/hooks\.json " "$S/.harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$XT" .codex/hooks.json | LC_ALL=C sort)" ]'
+  '[ "$(grep "^settings-[a-z]*	\.codex/hooks\.json " "$S/.repo-context/harness-wiring.txt" | cut -f1,2 | LC_ALL=C sort)" = "$(tpl_rows "$XT" .codex/hooks.json | LC_ALL=C sort)" ]'
 gfp="$(python3 -c 'import hashlib,json,sys; t=json.load(open(sys.argv[1])); g=next(g for gs in t["hooks"].values() for g in gs if g["hooks"][0]["command"]==sys.argv[2]); print(hashlib.sha256(json.dumps(g,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$CT" "$C_GUARD")"
-chk "the guard row carries the fingerprint of the added entry" 'grep -qxF "settings-hook	.claude/settings.json PreToolUse $C_GUARD	$gfp" "$S/.harness-wiring.txt"'
-sb="$(sha256sum "$SJ" "$XJ")"; wb="$(cat "$S/.harness-wiring.txt")"; adopt "$S"; rc=$?
-chk "re-run: exit 0, both settings files and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$SJ" "$XJ")" = "$sb" ] && [ "$(cat "$S/.harness-wiring.txt")" = "$wb" ]'
+chk "the guard row carries the fingerprint of the added entry" 'grep -qxF "settings-hook	.claude/settings.json PreToolUse $C_GUARD	$gfp" "$S/.repo-context/harness-wiring.txt"'
+sb="$(sha256sum "$SJ" "$XJ")"; wb="$(cat "$S/.repo-context/harness-wiring.txt")"; adopt "$S"; rc=$?
+chk "re-run: exit 0, both settings files and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$SJ" "$XJ")" = "$sb" ] && [ "$(cat "$S/.repo-context/harness-wiring.txt")" = "$wb" ]'
 
 hdr "settings merge: a removed .codex/hooks.json keeps its recorded removals"
 # S recorded the five .codex harness hooks it added; the repo then deletes the file.
-xrows(){ grep "^settings-[a-z]*	\.codex/hooks\.json " "$S/.harness-wiring.txt" | LC_ALL=C sort; }
+xrows(){ grep "^settings-[a-z]*	\.codex/hooks\.json " "$S/.repo-context/harness-wiring.txt" | LC_ALL=C sort; }
 wb="$(xrows)"; rm "$XJ"; adopt "$S"; rc=$?
 chk "exit 0, no recorded harness hook brought back, rows kept" \
   '[ "$rc" -eq 0 ] && { [ ! -e "$XJ" ] || [ "$(cmd_count "$XJ" "$X_GUARD")" = 0 ]; } && [ "$(xrows)" = "$wb" ]'
@@ -223,7 +224,7 @@ cp "$XT" "$WORK/hooks.json.tpl"; XNEW='bash "$(git rev-parse --show-toplevel)/.c
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["SessionStart"].append({"matcher":"","hooks":[{"type":"command","command":sys.argv[2]}]}); json.dump(d,open(p,"w"),indent=2)' "$XT" "$XNEW"
 adopt "$S"; rc=$?
 chk "a hook new in the template recreates the file with only that hook, recorded" \
-  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$XJ" "$XNEW")" = 1 ] && [ "$(python3 -c "import json,sys; print(sum(len(g[\"hooks\"]) for gs in json.load(open(sys.argv[1]))[\"hooks\"].values() for g in gs))" "$XJ")" = 1 ] && grep -qF "settings-hook	.codex/hooks.json SessionStart $XNEW	" "$S/.harness-wiring.txt"'
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$XJ" "$XNEW")" = 1 ] && [ "$(python3 -c "import json,sys; print(sum(len(g[\"hooks\"]) for gs in json.load(open(sys.argv[1]))[\"hooks\"].values() for g in gs))" "$XJ")" = 1 ] && grep -qF "settings-hook	.codex/hooks.json SessionStart $XNEW	" "$S/.repo-context/harness-wiring.txt"'
 cp "$WORK/hooks.json.tpl" "$XT"
 rm "$F/.codex/hooks.json"; adopt "$F"
 chk "without settings rows a removed .codex/hooks.json is copied back verbatim" 'cmp -s "$F/.codex/hooks.json" "$XT"'
@@ -236,7 +237,7 @@ python3 -c 'import json,sys; print(json.dumps({"hooks":{"PreToolUse":[
   {"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/block-dangerous-commands.sh"}]}]}},indent=2))' > "$L/.claude/settings.json"
 printf '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./mine.sh"}]}]}}\n' > "$L/.codex/hooks.json"
 printf 'user data 1\n' > "$L/.claude/settings.json.tmp"; printf 'user data 2\n' > "$L/.codex/hooks.json.tmp"
-printf 'user data 3\n' > "$L/.harness-wiring.txt.tmp"
+mkdir -p "$L/.repo-context"; printf 'user data 3\n' > "$L/.repo-context/harness-wiring.txt.tmp"
 chmod 600 "$L/.claude/settings.json" "$L/.codex/hooks.json"
 git -C "$L" add -A; git -C "$L" commit -qm own
 adopt "$L"; rc=$?
@@ -244,10 +245,10 @@ chk "exit 0" '[ "$rc" -eq 0 ]'
 chk "a mention-only entry does not stand in for the guard (guard added, mention kept)" \
   '[ "$(cmd_count "$L/.claude/settings.json" "$C_GUARD")" = 1 ] && [ "$(cmd_count "$L/.claude/settings.json" "echo .claude/hooks/autopilot-branch-guard.sh")" = 1 ]'
 chk "a launcher change that runs the same script adds no duplicate" \
-  '[ "$(cmd_count "$L/.claude/settings.json" "$C_BLOCK")" = 0 ] && ! grep -qF "PreToolUse $C_BLOCK" "$L/.harness-wiring.txt"'
+  '[ "$(cmd_count "$L/.claude/settings.json" "$C_BLOCK")" = 0 ] && ! grep -qF "PreToolUse $C_BLOCK" "$L/.repo-context/harness-wiring.txt"'
 chk "sibling .tmp files with user data survive byte-identical" \
-  '[ "$(cat "$L/.claude/settings.json.tmp")" = "user data 1" ] && [ "$(cat "$L/.codex/hooks.json.tmp")" = "user data 2" ] && [ "$(cat "$L/.harness-wiring.txt.tmp")" = "user data 3" ]'
-chk "the wiring record is written and not left half-named" '[ -s "$L/.harness-wiring.txt" ] && [ -z "$(find "$L" -maxdepth 1 -name ".harness-wiring.txt.??????")" ]'
+  '[ "$(cat "$L/.claude/settings.json.tmp")" = "user data 1" ] && [ "$(cat "$L/.codex/hooks.json.tmp")" = "user data 2" ] && [ "$(cat "$L/.repo-context/harness-wiring.txt.tmp")" = "user data 3" ]'
+chk "the wiring record is written and not left half-named" '[ -s "$L/.repo-context/harness-wiring.txt" ] && [ -z "$(find "$L/.repo-context" -maxdepth 1 -name "harness-wiring.txt.??????")" ]'
 chk "0600 settings files stay 0600 after the merge wrote them" \
   '[ "$(stat -c %a "$L/.claude/settings.json" "$L/.codex/hooks.json" | tr "\n" " ")" = "600 600 " ] && [ "$(cmd_count "$L/.codex/hooks.json" "$X_GUARD")" = 1 ]'
 chk "no temporary file left beside them" '[ -z "$(find "$L/.claude" "$L/.codex" -maxdepth 1 -name ".*.tmp")" ]'
@@ -259,7 +260,7 @@ printf '{"hooks": {}, "hooks": {"PreToolUse": []}}\n' > "$N/.codex/hooks.json"
 git -C "$N" add -A; git -C "$N" commit -qm own
 xb="$(sha256sum < "$N/.codex/hooks.json")"; adopt "$N"; rc=$?
 chk "explicit \"hooks\": null kept null, with the manual-merge warning, no hook rows" \
-  '[ "$rc" -eq 0 ] && [ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"hooks\"])" "$N/.claude/settings.json")" = None ] && grep -q "\"hooks\" is not an object" "$WORK/log" && ! grep -q "^settings-hook	\.claude/" "$N/.harness-wiring.txt"'
+  '[ "$rc" -eq 0 ] && [ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"hooks\"])" "$N/.claude/settings.json")" = None ] && grep -q "\"hooks\" is not an object" "$WORK/log" && ! grep -q "^settings-hook	\.claude/" "$N/.repo-context/harness-wiring.txt"'
 chk "duplicate members: bytes kept, manual-merge warning" \
   '[ "$(sha256sum < "$N/.codex/hooks.json")" = "$xb" ] && grep -q "\.codex/hooks\.json: not a JSON object" "$WORK/log"'
 printf '{"limit": NaN}\n' > "$N/.claude/settings.json"; cb="$(sha256sum < "$N/.claude/settings.json")"; adopt "$N"
@@ -268,11 +269,11 @@ chk "NaN: bytes kept, manual-merge warning" \
 
 hdr "record and config writes: no empty record on a failed read, umask and links respected"
 # sol-U12-2: a wiring rewrite whose read fails must not publish an empty record.
-R="$WORK/wiring-ro"; mkfix "$R"; adopt "$R"; rb="$(cat "$R/.harness-wiring.txt")"
-rm "$R/.agents/plugins/marketplace.json"; chmod 000 "$R/.harness-wiring.txt"; adopt "$R"; chmod 644 "$R/.harness-wiring.txt"
-chk "an unreadable record is not replaced by an empty one" '[ -n "$rb" ] && [ "$(cat "$R/.harness-wiring.txt")" = "$rb" ]'
+R="$WORK/wiring-ro"; mkfix "$R"; adopt "$R"; rb="$(cat "$R/.repo-context/harness-wiring.txt")"
+rm "$R/.agents/plugins/marketplace.json"; chmod 000 "$R/.repo-context/harness-wiring.txt"; adopt "$R"; chmod 644 "$R/.repo-context/harness-wiring.txt"
+chk "an unreadable record is not replaced by an empty one" '[ -n "$rb" ] && [ "$(cat "$R/.repo-context/harness-wiring.txt")" = "$rb" ]'
 U="$WORK/umask"; mkfix "$U"; ( umask 077; adopt "$U" )
-chk "a new record follows the umask (077 -> 600)" '[ "$(stat -c %a "$U/.harness-wiring.txt")" = 600 ]'
+chk "a new record follows the umask (077 -> 600)" '[ "$(stat -c %a "$U/.repo-context/harness-wiring.txt")" = 600 ]'
 # A linked .beads/config.yaml is left to whatever it points at (bd stubbed out).
 Y="$WORK/linked-yaml"; mkfix "$Y"; mkdir -p "$Y/.beads" "$WORK/bdstub"; : > "$Y/.beads/metadata.json"
 # The stub writes through the link the way bd config set does, so the test sees it.
@@ -351,7 +352,7 @@ DR="$WORK/doctor"; mkfix "$DR"; adopt "$DR"
 before="$(fullsnap "$DR")"; docw "$DR"; rc=$?
 chk "clean fixture: exit 0, no FAIL, no edited file" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && ! has "edited:"'
 # Every stamp row is hashed but the merged settings file (the wiring record's).
-nstamp="$(awk -F'\t' 'NF == 2 && $1 !~ /^#/ && $1 != "claude/settings.json"' "$DR/.harness-manifest.txt" | wc -l)"
+nstamp="$(awk -F'\t' 'NF == 2 && $1 !~ /^#/ && $1 != "claude/settings.json" && $1 != "agents/hooks.json"' "$DR/.repo-context/harness-manifest.txt" | wc -l)"
 chk "every stamped file hashed and matching (exactly $nstamp)" 'has "PASS  $nstamp stamped file(s) match the stamp"'
 chk "the Claude view matches skill-layout.txt ($LAYOUT)" 'has "PASS  Claude view:"'
 chk "doctor wrote nothing in the fixture (.git included)" '[ "$(fullsnap "$DR")" = "$before" ]'
@@ -515,11 +516,11 @@ chk "its .template-new leftover is listed" 'has "unresolved update conflict: .ag
 cp -p "$PC/template/agents/skills/grilling/SKILL.md" "$DR/.agents/skills/grilling/SKILL.md"; rm "$DR/.agents/skills/grilling/SKILL.md.template-new"
 mv "$DR/.agents/skills/teach" "$WORK/teach.keep"; doc "$DR"; rc=$?
 chk "control: an untombstoned removed skill fails as missing" '[ "$rc" -ne 0 ] && has "FAIL  missing: .agents/skills/teach/SKILL.md"'
-printf 'teach\n' > "$DR/.harness-retired.txt"; doc "$DR"; rc=$?
+printf 'teach\n' > "$DR/.repo-context/harness-retired.txt"; doc "$DR"; rc=$?
 # (Shipped text that still calls /teach is a broken pointer, which is right: only a
 # fork's Replaces line redirects it.)
 chk "a tombstoned skill is reported retired, not missing" 'has "INFO  retired: teach" && ! has "missing: .agents/skills/teach"'
-rm "$DR/.harness-retired.txt"; mv "$WORK/teach.keep" "$DR/.agents/skills/teach"
+rm "$DR/.repo-context/harness-retired.txt"; mv "$WORK/teach.keep" "$DR/.agents/skills/teach"
 
 hdr "doctor: repo-owned collision, Claude view, wiring, DUPLICATE"
 cp -p "$DR/.repo-context/harness-settings.txt" "$WORK/settings.keep"
@@ -645,13 +646,13 @@ mv "$WORK/mirror.tpl" "$PC/template/claude/hooks/bead-mirror.py"
 git -C "$D2" rm -q .github/workflows/bead-reference-check.yml; git -C "$D2" commit -qm 'drop workflow'
 
 hdr "doctor: exit codes (an empty stamp or bad wiring row fails; a check that cannot run is 3)"
-ST="$D2/.harness-manifest.txt"; cp -p "$ST" "$WORK/stamp.real"; printf '# comments only\n' > "$ST"; doc "$D2"; rc=$?
-chk "a comment-only stamp exits 1" '[ "$rc" -eq 1 ] && has "FAIL  .harness-manifest.txt holds no"'
+ST="$D2/.repo-context/harness-manifest.txt"; cp -p "$ST" "$WORK/stamp.real"; printf '# comments only\n' > "$ST"; doc "$D2"; rc=$?
+chk "a comment-only stamp exits 1" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-manifest.txt holds no"'
 cp -p "$WORK/stamp.real" "$ST"
-WR="$D2/.harness-wiring.txt"; cp -p "$WR" "$WORK/wiring.real"; printf 'bogus\tx\ty\n' >> "$WR"; nb="$(wc -l < "$WR")"; doc "$D2"; rc=$?
-chk "an unknown-kind wiring row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nb: unknown wiring kind"'
+WR="$D2/.repo-context/harness-wiring.txt"; cp -p "$WR" "$WORK/wiring.real"; printf 'bogus\tx\ty\n' >> "$WR"; nb="$(wc -l < "$WR")"; doc "$D2"; rc=$?
+chk "an unknown-kind wiring row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-wiring.txt:$nb: unknown wiring kind"'
 cp -p "$WORK/wiring.real" "$WR"; printf 'link\tonly-two\n' >> "$WR"; nb="$(wc -l < "$WR")"; doc "$D2"; rc=$?
-chk "a malformed wiring row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nb: malformed row"'
+chk "a malformed wiring row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-wiring.txt:$nb: malformed row"'
 cp -p "$WORK/wiring.real" "$WR"
 REALPY="$(command -v python3)"; mkdir -p "$WORK/noyaml"; printf '#!/bin/sh\nexec %s -S "$@"\n' "$REALPY" > "$WORK/noyaml/python3"; chmod +x "$WORK/noyaml/python3"
 ( PATH="$WORK/noyaml:$PATH"; doc "$D2" ); rc=$?
@@ -774,30 +775,30 @@ ln -s "$WORK/sibling-md/extra.md" "$D2/.agents/skills/grilling/extra.md"
 chk "a linked unstamped file with no PyYAML: the catalog FAIL counts (exit 1, still INCOMPLETE)" '[ "$rc" -eq 1 ] && has "FAIL  linked entry .agents/skills/grilling/extra.md" && has "#### INCOMPLETE: skill pointers did not run"'
 rm "$D2/.agents/skills/grilling/extra.md"
 printf 'AGENTS.md\tinvalid-digest\n' > "$ST"; doc "$D2"; rc=$?
-chk "a stamp of only an invalid-digest row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-manifest.txt:1: invalid stamp row" && has "FAIL  .harness-manifest.txt holds no" && ! has "0 stamped file(s) match"'
+chk "a stamp of only an invalid-digest row exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-manifest.txt:1: invalid stamp row" && has "FAIL  .repo-context/harness-manifest.txt holds no" && ! has "0 stamped file(s) match"'
 cp -p "$WORK/stamp.real" "$ST"
 mv "$WR" "$WORK/wiring.moved"; doc "$D2"; rc=$?
-chk "a deleted wiring record beside the stamp: exit 3, INCOMPLETE" '[ "$rc" -eq 3 ] && has "INCOMPLETE  no .harness-wiring.txt beside the stamp" && has "#### INCOMPLETE: wiring record did not run"'
+chk "a deleted wiring record beside the stamp: exit 3, INCOMPLETE" '[ "$rc" -eq 3 ] && has "INCOMPLETE  no .repo-context/harness-wiring.txt beside the stamp" && has "#### INCOMPLETE: wiring record did not run"'
 mv "$WORK/wiring.moved" "$WR"
 cp -p "$CS" "$WORK/settings.real2"; printf '{"hooks": \n' > "$CS"; doc "$D2"; rc=$?
 chk "a malformed .claude/settings.json named by the wiring record exits 1" '[ "$rc" -eq 1 ] && has "FAIL  .claude/settings.json is malformed"'
 cp -p "$WORK/settings.real2" "$CS"
 cp -p "$WR" "$WORK/wiring.real3"; printf 'settings-hook\t.claude/settings.json\t%064d\n' 0 >> "$WR"; nw="$(wc -l < "$WR")"; doc "$D2"; rc=$?
-chk "a settings-hook row with no event or command exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nw: malformed settings-hook row"'
+chk "a settings-hook row with no event or command exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-wiring.txt:$nw: malformed settings-hook row"'
 cp -p "$WORK/wiring.real3" "$WR"
 GFP="$(awk -F'\t' '$1 == "gitignore-block" {print $3}' "$WR")"
 for row in "settings-hook	.claude/settings.json SessionStart   	$(printf '%064d' 0)" \
            "settings-key	.claude/settings.json   	$(printf '%064d' 0)" \
            "gitignore-block	../outside	$GFP"; do
   cp -p "$WORK/wiring.real3" "$WR"; printf '%s\n' "$row" >> "$WR"; nw="$(wc -l < "$WR")"; doc "$D2"; rc=$?
-  chk "a blank or wrong identity (${row%%	*}) exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .harness-wiring.txt:$nw: malformed ${row%%	*} row"'
+  chk "a blank or wrong identity (${row%%	*}) exits 1, naming the line" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-wiring.txt:$nw: malformed ${row%%	*} row"'
 done
 cp -p "$WORK/wiring.real3" "$WR"
 if [ "$(id -u)" -ne 0 ]; then
   PD="$D2/.agents/plugins"; chmod 000 "$PD"; doc "$D2"; rc=$?; chmod 755 "$PD"
   chk "an inaccessible folder on a recorded path: exit 3, INCOMPLETE naming it, the mirror still checked" '[ "$rc" -eq 3 ] && has "INCOMPLETE  wiring: .agents/plugins/marketplace.json cannot be inspected" && has "bead mirror" && ! has "Traceback"'
   chmod 000 "$WR"; doc "$D2"; rc=$?; chmod 644 "$WR"
-  chk "an unreadable wiring record: exit 3, INCOMPLETE, later checks still run" '[ "$rc" -eq 3 ] && has "INCOMPLETE  .harness-wiring.txt cannot be read" && has "bead mirror" && ! has "Traceback"'
+  chk "an unreadable wiring record: exit 3, INCOMPLETE, later checks still run" '[ "$rc" -eq 3 ] && has "INCOMPLETE  .repo-context/harness-wiring.txt cannot be read" && has "bead mirror" && ! has "Traceback"'
   MJ="$D2/.agents/plugins/marketplace.json"; chmod 000 "$MJ"; doc "$D2"; rc=$?; chmod 644 "$MJ"
   chk "an unreadable recorded file: exit 3, INCOMPLETE naming it" '[ "$rc" -eq 3 ] && has "INCOMPLETE  wiring: .agents/plugins/marketplace.json cannot be read" && ! has "Traceback"'
 else
@@ -839,9 +840,9 @@ hdr "doctor: a linked ownership or tombstone file fails, unread (C5, minor 1)"
 printf 'repo-owned\tgrilling\n' >> "$S4"; mv "$S4" "$WORK/linked-settings.txt"; ln -s "$WORK/linked-settings.txt" "$S4"; doc "$D4"; rc=$?
 chk "a linked harness-settings.txt: a FAIL naming the link, no collision PASS" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-settings.txt is reached through the link .repo-context/harness-settings.txt" && ! has "no repo-owned unit collides"'
 rm "$S4"; cp -p "$WORK/settings4.real" "$S4"
-printf 'teach\n' > "$WORK/linked-retired.txt"; ln -s "$WORK/linked-retired.txt" "$D4/.harness-retired.txt"; doc "$D4"; rc=$?
-chk "a linked .harness-retired.txt: a FAIL naming the link" '[ "$rc" -eq 1 ] && has "FAIL  .harness-retired.txt is a link (-> $WORK/linked-retired.txt)"'
-rm "$D4/.harness-retired.txt"
+printf 'teach\n' > "$WORK/linked-retired.txt"; ln -s "$WORK/linked-retired.txt" "$D4/.repo-context/harness-retired.txt"; doc "$D4"; rc=$?
+chk "a linked .repo-context/harness-retired.txt: a FAIL naming the link" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-retired.txt is reached through the link .repo-context/harness-retired.txt (-> $WORK/linked-retired.txt)"'
+rm "$D4/.repo-context/harness-retired.txt"
 
 if [ "$HAVE_YAML" -eq 1 ]; then
 hdr "doctor: a repo-owned skill may link inside the repo (M1)"
@@ -1005,7 +1006,7 @@ ag_count(){ ag_cmds "$1" | grep -cxF -- "$2"; }
 ag_sub(){ printf 'python3 ./hooks/ag-hook.py %s' "$1"; }
 ag_edit(){ python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.dump(d,open(p,"w"),indent=2)' "$@"; }
 # agrows <fix>: its recorded handlers and keys (the settings-owner rows have their own cases).
-agrows(){ grep -E "^settings-(hook|key)	\.agents/hooks\.json " "$1/.harness-wiring.txt" | LC_ALL=C sort; }
+agrows(){ grep -E "^settings-(hook|key)	\.agents/hooks\.json " "$1/.repo-context/harness-wiring.txt" | LC_ALL=C sort; }
 SUBS="bd-prime bead-mirror-session block-dangerous-commands block-generated-edits autopilot-branch-guard"
 # agid <name> <event> <matcher or ""> <command> [<occ>]: a settings-hook row's
 # identity after the label, as merge-settings encodes it.
@@ -1025,7 +1026,7 @@ A1="$WORK/ag-fresh"; mkfix "$A1"; agopt "$A1"; rc=$?
 same_json(){ python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' "$1" "$2"; }
 chk "exit 0; .agents/hooks.json holds the template's entries, .agents/hooks/ag-hook.py executable" \
   '[ "$rc" -eq 0 ] && same_json "$A1/.agents/hooks.json" "$AT" && [ -x "$A1/.agents/hooks/ag-hook.py" ]'
-chk "both are stamped" 'grep -q "^agents/hooks.json	" "$A1/.harness-manifest.txt" && grep -q "^agents/hooks/ag-hook.py	" "$A1/.harness-manifest.txt"'
+chk "both are stamped" 'grep -q "^agents/hooks.json	" "$A1/.repo-context/harness-manifest.txt" && grep -q "^agents/hooks/ag-hook.py	" "$A1/.repo-context/harness-manifest.txt"'
 chk "the file the merge creates is recorded entry by entry: one row per template handler ($NH)" \
   '[ "$(agrows "$A1" | grep -c "^settings-hook")" = "$NH" ] && agrows "$A1" | grep -qF "settings-hook	.agents/hooks.json $(agid mvp-harness PreToolUse run_command "$(ag_sub block-dangerous-commands)")	"'
 agdoc "$A1"; rc=$?
@@ -1057,9 +1058,9 @@ chk "wiring rows are exactly the four added handlers" '[ "$(agrows "$A2" | cut -
 agfp="$(python3 -c 'import hashlib,json,sys; t=json.load(open(sys.argv[1]))["mvp-harness"]; g=next(g for g in t["PreToolUse"] if any(h["command"]==sys.argv[2] for h in g["hooks"])); g={**g,"hooks":[h for h in g["hooks"] if h["command"]==sys.argv[2]]}; print(hashlib.sha256(json.dumps(g,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$AT" "$(ag_sub block-dangerous-commands)")"
 sfp="$(python3 -c 'import hashlib,json,sys; t=json.load(open(sys.argv[1]))["mvp-harness"]; h=next(h for h in t["SessionStart"] if h["command"]==sys.argv[2]); print(hashlib.sha256(json.dumps(h,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$AT" "$(ag_sub bead-mirror-session)")"
 chk "rows carry fingerprints: a grouped handler as its one-hook group, a flat one as itself" \
-  'grep -qxF "settings-hook	.agents/hooks.json $(agid mvp-harness PreToolUse run_command "$(ag_sub block-dangerous-commands)")	$agfp" "$A2/.harness-wiring.txt" && grep -qxF "settings-hook	.agents/hooks.json $(agid mvp-harness SessionStart "" "$(ag_sub bead-mirror-session)")	$sfp" "$A2/.harness-wiring.txt"'
-sb="$(sha256sum "$AJ")"; wb="$(cat "$A2/.harness-wiring.txt")"; agopt "$A2"; rc=$?
-chk "re-run: exit 0, .agents/hooks.json and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$AJ")" = "$sb" ] && [ "$(cat "$A2/.harness-wiring.txt")" = "$wb" ]'
+  'grep -qxF "settings-hook	.agents/hooks.json $(agid mvp-harness PreToolUse run_command "$(ag_sub block-dangerous-commands)")	$agfp" "$A2/.repo-context/harness-wiring.txt" && grep -qxF "settings-hook	.agents/hooks.json $(agid mvp-harness SessionStart "" "$(ag_sub bead-mirror-session)")	$sfp" "$A2/.repo-context/harness-wiring.txt"'
+sb="$(sha256sum "$AJ")"; wb="$(cat "$A2/.repo-context/harness-wiring.txt")"; agopt "$A2"; rc=$?
+chk "re-run: exit 0, .agents/hooks.json and the wiring record unchanged" '[ "$rc" -eq 0 ] && [ "$(sha256sum "$AJ")" = "$sb" ] && [ "$(cat "$A2/.repo-context/harness-wiring.txt")" = "$wb" ]'
 agdoc "$A2"
 chk "doctor: every recorded .agents/hooks.json row present as recorded" '! has "wiring: settings-hook" && ! grep -q "  FAIL  .agents/hooks.json" "$WORK/dlog"'
 
@@ -1073,7 +1074,7 @@ rm -f "$AJ"; cp "$AT" "$WORK/ag-hooks.tpl"
 ag_edit "$AT" 'd["mvp-harness"]["SessionStart"].append({"type": "command", "command": "python3 ./hooks/ag-hook.py new-probe", "timeout": 10})'
 PC="$PAG" regen; agopt "$A2"; rc=$?
 chk "a handler new in the template recreates the file with only that handler, recorded" \
-  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$AJ")" = "mvp-harness.SessionStart $(ag_sub new-probe)" ] && grep -qF "settings-hook	.agents/hooks.json $(agid mvp-harness SessionStart "" "$(ag_sub new-probe)")	" "$A2/.harness-wiring.txt"'
+  '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$AJ")" = "mvp-harness.SessionStart $(ag_sub new-probe)" ] && grep -qF "settings-hook	.agents/hooks.json $(agid mvp-harness SessionStart "" "$(ag_sub new-probe)")	" "$A2/.repo-context/harness-wiring.txt"'
 cp "$WORK/ag-hooks.tpl" "$AT"; PC="$PAG" regen
 
 hdr "Antigravity hooks: the doctor checks .agents/hooks.json and ag-hook.py"
@@ -1123,7 +1124,7 @@ chk "exit 0; the repo's own hook and the edited harness handler stay, unedited h
 chk "the edited handler is reported kept" 'grep -qF "KEPT mvp-harness.SessionStart $(ag_sub bead-mirror-session) in .agents/hooks.json" "$WORK/log"'
 chk "the kept handler keeps ag-hook.py, .claude/hooks/bead-mirror-session.sh and bead-mirror.py" \
   '[ -f "$A4/.agents/hooks/ag-hook.py" ] && [ -f "$A4/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$A4/.claude/hooks/bead-mirror.py" ]'
-chk "control: hooks no remaining command reaches are deleted" '[ ! -e "$A4/.claude/hooks/bd-prime.sh" ] && [ ! -e "$A4/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$A4/.harness-manifest.txt" ]'
+chk "control: hooks no remaining command reaches are deleted" '[ ! -e "$A4/.claude/hooks/bd-prime.sh" ] && [ ! -e "$A4/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$A4/.repo-context/harness-manifest.txt" ]'
 
 hdr "Antigravity hooks: --remove after a fresh adopt and one edited handler"
 A11="$WORK/ag-rm-one"; mkfix "$A11"; agopt "$A11"; AJ11="$A11/.agents/hooks.json"
@@ -1187,7 +1188,7 @@ for bad in '{"mine": {"PreToolUse": [{"matcher": "x", "hooks": 3}]}}' '{"mine": 
   chk "[$bad] doctor: exit 1, .agents/hooks.json fails, no PASS for it" '[ "$rc" -eq 1 ] && has "FAIL  .agents/hooks.json" && ! has "PASS  .agents/hooks.json"'
   agopt "$B" --remove; rc=$?
   chk "[$bad] --remove refuses, nothing changed" \
-    '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && [ -f "$B/.harness-manifest.txt" ] && [ "$(sha256sum < "$B/.agents/hooks.json")" = "$sb" ]'
+    '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && [ -f "$B/.repo-context/harness-manifest.txt" ] && [ "$(sha256sum < "$B/.agents/hooks.json")" = "$sb" ]'
   printf '{"mine": {"Stop": [{"type": "command", "command": "./mine.sh"}]}}\n' > "$B/.agents/hooks.json"
   agopt "$B"; rc=$?
   chk "[$bad] repaired: re-running the same release merges every harness handler in" \
@@ -1205,7 +1206,7 @@ chk "a merged .agents/hooks.json: exit 0, ag-hook.py left in place and reported"
 A8="$WORK/ag-drop-untouched"; mkfix "$A8"; agopt "$A8"; cp "$A8/.agents/hooks.json" "$AT.a8"; rows8="$(agrows "$A8")"
 # Stamp digest equal to the file's bytes: still never retired by its hash.
 h="$(sha256sum < "$A8/.agents/hooks.json" | cut -d' ' -f1)"
-awk -F'\t' -v h="$h" 'BEGIN { OFS = "\t" } $1 == "agents/hooks.json" { $2 = h } { print }' "$A8/.harness-manifest.txt" > "$WORK/m8" && cp "$WORK/m8" "$A8/.harness-manifest.txt"
+awk -F'\t' -v h="$h" 'BEGIN { OFS = "\t" } $1 == "agents/hooks.json" { $2 = h } { print }' "$A8/.repo-context/harness-manifest.txt" > "$WORK/m8" && cp "$WORK/m8" "$A8/.repo-context/harness-manifest.txt"
 nopt "$A8"; rc=$?
 chk "an untouched .agents/hooks.json is not retired: it, its rows and ag-hook.py stay, reported" \
   '[ "$rc" -eq 0 ] && cmp -s "$A8/.agents/hooks.json" "$AT.a8" && [ -x "$A8/.agents/hooks/ag-hook.py" ] && [ "$(agrows "$A8")" = "$rows8" ] && grep -qF ".agents/hooks.json (no longer part of the harness" "$WORK/log"'
@@ -1230,7 +1231,7 @@ nmopt(){ CLAUDE_PLUGIN_ROOT="$PNM" CLAUDE_PROJECT_DIR="$1" bash "$PNM/scripts/in
 A9="$WORK/ag-names"; mkfix "$A9"; mkdir -p "$A9/.agents"
 printf '{"my-lint": {"Stop": [{"type": "command", "command": "./my-lint.sh"}]}}\n' > "$A9/.agents/hooks.json"
 git -C "$A9" add -A; git -C "$A9" commit -qm own; nmopt "$A9"; rc=$?
-names_ok(){ python3 -B - "$PNM/scripts/lib/merge-settings.py" "$A9/.harness-wiring.txt" <<'PY'
+names_ok(){ python3 -B - "$PNM/scripts/lib/merge-settings.py" "$A9/.repo-context/harness-wiring.txt" <<'PY'
 import importlib.util, sys
 sp = importlib.util.spec_from_file_location("ms", sys.argv[1]); ms = importlib.util.module_from_spec(sp); sp.loader.exec_module(ms)
 want = "mvp harness\tv1.2 @x%"
@@ -1295,24 +1296,24 @@ PC="$P1E" regen
 P="$WORK/ag-tpl-1e400"; mkfix "$P"; before="$(snap "$P")"
 CLAUDE_PLUGIN_ROOT="$P1E" CLAUDE_PROJECT_DIR="$P" bash "$P1E/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
 chk "refused in preflight (exit 1), nothing copied or stamped" \
-  '[ "$rc" -eq 1 ] && grep -q "template.s agents/hooks.json is not a valid Antigravity hooks file" "$WORK/log" && [ "$(snap "$P")" = "$before" ] && [ ! -e "$P/.harness-manifest.txt" ]'
+  '[ "$rc" -eq 1 ] && grep -q "template.s agents/hooks.json is not a valid Antigravity hooks file" "$WORK/log" && [ "$(snap "$P")" = "$before" ] && [ ! -e "$P/.repo-context/harness-manifest.txt" ]'
 
 hdr "Antigravity hooks: --remove reads only a regular, valid .agents/hooks.json"
 A13="$WORK/ag-rm-fifo"; mkfix "$A13"; agopt "$A13"; cp -p "$A13/.agents/hooks.json" "$WORK/ah13.real"
 rm "$A13/.agents/hooks.json"; mkfifo "$A13/.agents/hooks.json"
 timeout 60 bash -c 'CLAUDE_PLUGIN_ROOT="$1" CLAUDE_PROJECT_DIR="$2" bash "$1/scripts/install-harness.sh" --remove' _ "$PAG" "$A13" >"$WORK/log" 2>&1; rc=$?
 chk "a FIFO at .agents/hooks.json: refused at once (no hang), nothing changed" \
-  '[ "$rc" -eq 1 ] && grep -q "not a regular file" "$WORK/log" && [ -p "$A13/.agents/hooks.json" ] && [ -f "$A13/.harness-manifest.txt" ]'
+  '[ "$rc" -eq 1 ] && grep -q "not a regular file" "$WORK/log" && [ -p "$A13/.agents/hooks.json" ] && [ -f "$A13/.repo-context/harness-manifest.txt" ]'
 rm "$A13/.agents/hooks.json"; python3 - "$WORK/ah13.real" "$A13/.agents/hooks.json" <<'PY'
 import sys
 t = open(sys.argv[1]).read()
 open(sys.argv[2], "w").write('{"x": {"limit": 1e400},' + t.lstrip()[1:])
 PY
 h="$(sha256sum < "$A13/.agents/hooks.json" | cut -d' ' -f1)"
-awk -F'\t' -v h="$h" 'BEGIN { OFS = "\t" } $1 == "agents/hooks.json" { $2 = h } { print }' "$A13/.harness-manifest.txt" > "$WORK/m13" && cp "$WORK/m13" "$A13/.harness-manifest.txt"
+awk -F'\t' -v h="$h" 'BEGIN { OFS = "\t" } $1 == "agents/hooks.json" { $2 = h } { print }' "$A13/.repo-context/harness-manifest.txt" > "$WORK/m13" && cp "$WORK/m13" "$A13/.repo-context/harness-manifest.txt"
 agopt "$A13" --remove; rc=$?
 chk "a stamped .agents/hooks.json with 1e400 (stamp matching): refused, not deleted unread" \
-  '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && [ -f "$A13/.agents/hooks.json" ] && [ -f "$A13/.harness-manifest.txt" ]'
+  '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && [ -f "$A13/.agents/hooks.json" ] && [ -f "$A13/.repo-context/harness-manifest.txt" ]'
 
 hdr "Antigravity hooks: --remove keeps every hook a nested ag-hook.py call may run"
 A14="$WORK/ag-nested"; mkfix "$A14"; agopt "$A14"
@@ -1328,8 +1329,8 @@ mv "$R1/.claude/settings.json" "$WORK/r1-settings.json"; ln -s "$WORK/r1-setting
 CLAUDE_PLUGIN_ROOT="$PDROP" CLAUDE_PROJECT_DIR="$R1" bash "$PDROP/scripts/install-harness.sh" --update >"$WORK/log" 2>&1; rc=$?
 chk "a linked .claude/settings.json: the dropped block-dangerous-commands.sh stays, reported" \
   '[ "$rc" -eq 0 ] && [ -f "$R1/.claude/hooks/block-dangerous-commands.sh" ] && grep -qF ".claude/hooks/block-dangerous-commands.sh (removed from harness but still called by a retained hook config" "$WORK/log"'
-R2="$WORK/retained-links"; mkdir -p "$R2/.claude/hooks" "$WORK/r2-out"
-printf 'claude/hooks/a.sh\t%s\nclaude/hooks/b.sh\t%s\n' "$(printf 0 | sha256sum | cut -d' ' -f1)" "$(printf 0 | sha256sum | cut -d' ' -f1)" > "$R2/.harness-manifest.txt"
+R2="$WORK/retained-links"; mkdir -p "$R2/.claude/hooks" "$R2/.repo-context" "$WORK/r2-out"
+printf 'claude/hooks/a.sh\t%s\nclaude/hooks/b.sh\t%s\n' "$(printf 0 | sha256sum | cut -d' ' -f1)" "$(printf 0 | sha256sum | cut -d' ' -f1)" > "$R2/.repo-context/harness-manifest.txt"
 printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bash .claude/hooks/a.sh"}]}]}}\n' > "$R2/.claude/settings.json"
 printf 'exec bash .claude/hooks/b.sh\n' > "$WORK/r2-out/a.sh"; printf 'x\n' > "$R2/.claude/hooks/b.sh"
 ln -s "$WORK/r2-out/a.sh" "$R2/.claude/hooks/a.sh"; : > "$WORK/r2-new"
@@ -1349,16 +1350,16 @@ printf '{"my-lint": {"Stop": [{"type": "command", "command": "./my-lint.sh"}]}}\
 git -C "$A15" add -A; git -C "$A15" commit -qm own
 CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/install-harness.sh" >"$WORK/log" 2>&1; rc=$?
 chk "merge: exit 0, the U+2028 handler recorded on one wiring line" \
-  '[ "$rc" -eq 0 ] && [ "$(grep -c "a%E2%80%A8b" "$A15/.harness-wiring.txt")" = 1 ] && [ "$(agrows "$A15" | wc -l | tr -d " ")" = "$((NH + 1))" ]'
+  '[ "$rc" -eq 0 ] && [ "$(grep -c "a%E2%80%A8b" "$A15/.repo-context/harness-wiring.txt")" = 1 ] && [ "$(agrows "$A15" | wc -l | tr -d " ")" = "$((NH + 1))" ]'
 HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/doctor.sh" >"$WORK/dlog" 2>&1; rc=$?
 chk "doctor: exit 0, every recorded row present" '[ "$rc" -eq 0 ] && ! grep -q "  FAIL  " "$WORK/dlog" && ! has "wiring: settings-"'
-cp "$A15/.harness-wiring.txt" "$WORK/w15"
-printf 'settings-hook\t.agents/hooks.json mvp-harness.SessionStart\t%s\n' "$(printf x | sha256sum | cut -d' ' -f1)" >> "$A15/.harness-wiring.txt"
+cp "$A15/.repo-context/harness-wiring.txt" "$WORK/w15"
+printf 'settings-hook\t.agents/hooks.json mvp-harness.SessionStart\t%s\n' "$(printf x | sha256sum | cut -d' ' -f1)" >> "$A15/.repo-context/harness-wiring.txt"
 HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/doctor.sh" >"$WORK/dlog" 2>&1; rc=$?
-chk "a row with an event token and no command: doctor fails" '[ "$rc" -eq 1 ] && grep -q "FAIL  .harness-wiring.txt:[0-9]*: malformed settings-hook row" "$WORK/dlog"'
+chk "a row with an event token and no command: doctor fails" '[ "$rc" -eq 1 ] && grep -q "FAIL  .repo-context/harness-wiring.txt:[0-9]*: malformed settings-hook row" "$WORK/dlog"'
 CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/install-harness.sh" --remove >"$WORK/log" 2>&1; rc=$?
-chk "the same row: --remove refuses, nothing changed" '[ "$rc" -eq 1 ] && grep -q "is malformed" "$WORK/log" && [ -f "$A15/.harness-manifest.txt" ]'
-cp "$WORK/w15" "$A15/.harness-wiring.txt"
+chk "the same row: --remove refuses, nothing changed" '[ "$rc" -eq 1 ] && grep -q "is malformed" "$WORK/log" && [ -f "$A15/.repo-context/harness-manifest.txt" ]'
+cp "$WORK/w15" "$A15/.repo-context/harness-wiring.txt"
 CLAUDE_PLUGIN_ROOT="$PLS" CLAUDE_PROJECT_DIR="$A15" bash "$PLS/scripts/install-harness.sh" --remove >"$WORK/log" 2>&1; rc=$?
 chk "restored: --remove strips the U+2028 handler too, only the repo's hook is left" \
   '[ "$rc" -eq 0 ] && [ "$(ag_cmds "$A15/.agents/hooks.json")" = "my-lint.Stop ./my-lint.sh" ]'
@@ -1400,7 +1401,7 @@ agown(){ git -C "$1" add -A; git -C "$1" commit -qm own; }
 O1="$WORK/ag-own-identical"; mkfix "$O1"; mkdir -p "$O1/.agents"; cp "$AT" "$O1/.agents/hooks.json"; agown "$O1"; agopt "$O1"; rc=$?
 chk "byte-identical to the template: adopt records nothing and leaves the bytes" '[ "$rc" -eq 0 ] && [ -z "$(agrows "$O1")" ] && cmp -s "$O1/.agents/hooks.json" "$AT"'
 agopt "$O1" --remove; rc=$?
-chk "--remove: exit 0, the byte-identical repo file is intact" '[ "$rc" -eq 0 ] && cmp -s "$O1/.agents/hooks.json" "$AT" && [ ! -e "$O1/.harness-manifest.txt" ]'
+chk "--remove: exit 0, the byte-identical repo file is intact" '[ "$rc" -eq 0 ] && cmp -s "$O1/.agents/hooks.json" "$AT" && [ ! -e "$O1/.repo-context/harness-manifest.txt" ]'
 O2="$WORK/ag-own-identical-drop"; mkfix "$O2"; mkdir -p "$O2/.agents"; cp "$AT" "$O2/.agents/hooks.json"; agown "$O2"; agopt "$O2"; nopt "$O2"; rc=$?
 chk "an update that drops it from the template leaves the byte-identical repo file and ag-hook.py" \
   '[ "$rc" -eq 0 ] && cmp -s "$O2/.agents/hooks.json" "$AT" && [ -f "$O2/.agents/hooks/ag-hook.py" ]'
@@ -1445,10 +1446,10 @@ stopt(){ CLAUDE_PLUGIN_ROOT="$1" CLAUDE_PROJECT_DIR="$2" bash "$1/scripts/instal
 PCR="$WORK/plugin-crash"; breakms "$PCR" "    if label == AG_LABEL:" "        raise OSError('probe: merge crashed')"
 P="$WORK/ag-crash"; mkfix "$P"; stopt "$PCR" "$P"; rc=$?
 chk "fresh adopt: exit non-zero naming the file, no stamp, no skill or payload file written" \
-  '[ "$rc" -ne 0 ] && grep -q ".agents/hooks.json: merging the harness entries failed" "$WORK/log" && [ ! -e "$P/.harness-manifest.txt" ] && [ ! -e "$P/.agents" ] && [ ! -e "$P/.claude" ] && [ ! -e "$P/AGENTS.md" ]'
+  '[ "$rc" -ne 0 ] && grep -q ".agents/hooks.json: merging the harness entries failed" "$WORK/log" && [ ! -e "$P/.repo-context/harness-manifest.txt" ] && [ ! -e "$P/.agents" ] && [ ! -e "$P/.claude" ] && [ ! -e "$P/AGENTS.md" ]'
 stopt "$PAG" "$P"; rc=$?
 chk "the fault removed: the re-run adopts cleanly, every handler recorded" \
-  '[ "$rc" -eq 0 ] && [ -f "$P/.harness-manifest.txt" ] && [ -f "$P/.agents/skills/grilling/SKILL.md" ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
+  '[ "$rc" -eq 0 ] && [ -f "$P/.repo-context/harness-manifest.txt" ] && [ -f "$P/.agents/skills/grilling/SKILL.md" ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
 
 hdr "a settings file and its wiring rows are published together or not at all"
 # An update from a release without .agents/hooks.json brings the merge in.
@@ -1460,10 +1461,10 @@ ag_cleaned(){ if [ "$had" = own ]; then [ "$(ag_cmds "$P/.agents/hooks.json")" =
 for case in before-publish second-rename; do for had in absent own; do
   P="$WORK/ag-$case-$had"; mkfix "$P"
   if [ "$had" = own ]; then mkdir -p "$P/.agents"; printf '%s\n' "$OWNJ" > "$P/.agents/hooks.json"; git -C "$P" add -A; git -C "$P" commit -qm own; fi
-  nopt "$P"; wb="$(cat "$P/.harness-wiring.txt")"; mb="$(cat "$P/.harness-manifest.txt")"
+  nopt "$P"; wb="$(cat "$P/.repo-context/harness-wiring.txt")"; mb="$(cat "$P/.repo-context/harness-manifest.txt")"
   stopt "$WORK/plugin-$case" "$P" --update; rc=$?
   chk "$case, .agents/hooks.json $had: exit non-zero; it, the wiring record and the stamp unchanged, no temporary file left" \
-    '[ "$rc" -ne 0 ] && grep -q "publishing the harness entries failed" "$WORK/log" && ag_kept && [ "$(cat "$P/.harness-wiring.txt")" = "$wb" ] && [ "$(cat "$P/.harness-manifest.txt")" = "$mb" ] && [ -z "$(find "$P" -maxdepth 2 -name ".*.tmp")" ]'
+    '[ "$rc" -ne 0 ] && grep -q "publishing the harness entries failed" "$WORK/log" && ag_kept && [ "$(cat "$P/.repo-context/harness-wiring.txt")" = "$wb" ] && [ "$(cat "$P/.repo-context/harness-manifest.txt")" = "$mb" ] && [ -z "$(find "$P" -maxdepth 2 -name ".*.tmp")" ]'
   stopt "$PAG" "$P" --update; rc=$?
   chk "$case, $had: the re-run records every handler" '[ "$rc" -eq 0 ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
   stopt "$PAG" "$P" --remove; rc=$?
@@ -1472,10 +1473,10 @@ done; done
 P="$WORK/ag-fresh-pubfail"; mkfix "$P"
 stopt "$WORK/plugin-before-publish" "$P"; rc=$?
 chk "fresh adopt failing on .agents/hooks.json publish: .claude hooks already laid & executable, .agents/skills still absent" \
-  '[ "$rc" -ne 0 ] && [ -f "$P/.claude/settings.json" ] && [ -x "$P/.claude/hooks/bd-prime.sh" ] && [ -x "$P/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$P/.agents/skills" ] && [ ! -e "$P/.harness-manifest.txt" ]'
+  '[ "$rc" -ne 0 ] && [ -f "$P/.claude/settings.json" ] && [ -x "$P/.claude/hooks/bd-prime.sh" ] && [ -x "$P/.claude/hooks/block-dangerous-commands.sh" ] && [ ! -e "$P/.agents/skills" ] && [ ! -e "$P/.repo-context/harness-manifest.txt" ]'
 stopt "$PAG" "$P"; rc=$?
 chk "retrying fresh adopt after publish failure succeeds with zero skill clashes" \
-  '[ "$rc" -eq 0 ] && [ -f "$P/.harness-manifest.txt" ] && [ -f "$P/.agents/skills/grilling/SKILL.md" ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
+  '[ "$rc" -eq 0 ] && [ -f "$P/.repo-context/harness-manifest.txt" ] && [ -f "$P/.agents/skills/grilling/SKILL.md" ] && [ "$(agrows "$P" | wc -l | tr -d " ")" = "$NH" ]'
 P="$WORK/ag-race"; mkdir -p "$P"; printf '{}\n' > "$P/hooks.json"; MS="$PAG/scripts/lib/merge-settings.py"; : > "$P/w"
 python3 -B "$MS" --stage "$P/new" "$P/hooks.json" "$AT" .agents/hooks.json "$P/w" > "$P/out"
 chk "--stage leaves the settings file alone" '[ "$(cat "$P/hooks.json")" = "{}" ] && [ -s "$P/new" ]'
@@ -1484,7 +1485,7 @@ chk "--commit refuses a settings file edited since it was staged, both files unc
   '! python3 -B "$MS" --commit "$P/new" "$P/out" "$P/hooks.json" "$P/w" 2>/dev/null && [ "$(cat "$P/hooks.json")" = "{\"late\": {}}" ] && [ ! -s "$P/w" ]'
 
 hdr "Antigravity hooks: --remove deletes only the file and named hook the installer created"
-ownrows(){ grep "^settings-owner	" "$1/.harness-wiring.txt" | cut -f2,3 | LC_ALL=C sort; }
+ownrows(){ grep "^settings-owner	" "$1/.repo-context/harness-wiring.txt" | cut -f2,3 | LC_ALL=C sort; }
 s64(){ printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 GROW=".agents/hooks.json group:mvp-harness	$(s64 group)"; FROW=".agents/hooks.json file	$(s64 file)"
 for case in absent empty empty-hook identical own-hook; do
@@ -1534,13 +1535,13 @@ hdr "Antigravity hooks: a template config that is a FIFO or a link is never open
 PFI="$WORK/plugin-fifo"; cp -r "$PAG" "$PFI"; FT="$PFI/template/agents/hooks.json"
 for case in fifo link; do
   rm -f "$FT"; if [ "$case" = fifo ]; then mkfifo "$FT"; else ln -s "$AT" "$FT"; fi
-  got="$(timeout 20 python3 -B "$PFI/scripts/lib/remove-harness.py" --retained-hooks "$A1" "$A1/.harness-manifest.txt")"; rc=$?
+  got="$(timeout 20 python3 -B "$PFI/scripts/lib/remove-harness.py" --retained-hooks "$A1" "$A1/.repo-context/harness-manifest.txt")"; rc=$?
   chk "$case at template/agents/hooks.json: --retained-hooks returns at once, ag-hook.py retained" '[ "$rc" -eq 0 ] && printf "%s\n" "$got" | grep -qxF .agents/hooks/ag-hook.py'
 done
 
 hdr "--remove: the plugin's template is read through no link and may hold a malformed config"
-TO="$WORK/tpl-owner"; mkdir -p "$TO/.claude/hooks" "$TO/.codex/hooks"; : > "$TO/new"
-for f in .claude/hooks/bd-prime.sh .codex/hooks/bd-prime.sh; do printf 'x\n' > "$TO/$f"; printf '%s\t%s\n' "${f#.}" "$(s64 x)" >> "$TO/.harness-manifest.txt"; done
+TO="$WORK/tpl-owner"; mkdir -p "$TO/.claude/hooks" "$TO/.codex/hooks" "$TO/.repo-context"; : > "$TO/new"
+for f in .claude/hooks/bd-prime.sh .codex/hooks/bd-prime.sh; do printf 'x\n' > "$TO/$f"; printf '%s\t%s\n' "${f#.}" "$(s64 x)" >> "$TO/.repo-context/harness-manifest.txt"; done
 cp "$PC/template/claude/settings.json" "$TO/.claude/settings.json"
 toret(){ python3 -B "$1/scripts/lib/remove-harness.py" --retained-hooks "$TO" "$TO/new" 2>"$WORK/err" | tr '\n' ' '; }
 chk "control: a template command keeps only its own side's hook" '[ "$(toret "$PC")" = ".claude/hooks/bd-prime.sh " ]'
@@ -1555,14 +1556,14 @@ done
 printf '{"hooks":{"Stop":[{"hooks":1}]}}\n' > "$PTM/template/claude/settings.json"
 P="$WORK/tpl-malformed-rm"; mkfix "$P"; agopt "$P"; stopt "$PTM" "$P" --remove; rc=$?
 chk "a template group whose hooks is 1: --remove exits 0 and finishes" \
-  '[ "$rc" -eq 0 ] && ! grep -q Traceback "$WORK/log" && [ ! -e "$P/.harness-manifest.txt" ] && [ ! -e "$P/.agents/hooks.json" ]'
+  '[ "$rc" -eq 0 ] && ! grep -q Traceback "$WORK/log" && [ ! -e "$P/.repo-context/harness-manifest.txt" ] && [ ! -e "$P/.agents/hooks.json" ]'
 P="$WORK/repo-malformed-rm"; mkfix "$P"; agopt "$P"
 ag_edit "$P/.claude/settings.json" 'd["hooks"]["Stop"] = [{"hooks": 1}]'; stopt "$PAG" "$P" --remove; rc=$?
 chk "the same group in the repo's .claude/settings.json: --remove finishes and keeps it" \
-  '[ "$rc" -eq 0 ] && ! grep -q Traceback "$WORK/log" && [ ! -e "$P/.harness-manifest.txt" ] && grep -q "\"hooks\": 1" "$P/.claude/settings.json"'
+  '[ "$rc" -eq 0 ] && ! grep -q Traceback "$WORK/log" && [ ! -e "$P/.repo-context/harness-manifest.txt" ] && grep -q "\"hooks\": 1" "$P/.claude/settings.json"'
 
 hdr "Antigravity hooks: a settings-key row naming an event, or a repeated row, fails doctor and --remove"
-A17="$WORK/ag-rows"; mkfix "$A17"; agopt "$A17"; AJ17="$A17/.agents/hooks.json"; W17="$A17/.harness-wiring.txt"; cp "$W17" "$WORK/w17"
+A17="$WORK/ag-rows"; mkfix "$A17"; agopt "$A17"; AJ17="$A17/.agents/hooks.json"; W17="$A17/.repo-context/harness-wiring.txt"; cp "$W17" "$WORK/w17"
 ag_edit "$AJ17" 'd["mvp-harness"]["Stop"] = [{"type": "command", "command": "true"}]'; sb="$(sha256sum < "$AJ17")"
 sfp="$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1]))["mvp-harness"]["Stop"],sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$AJ17")"
 OJ=".agents/hooks.json"; s="$(s64 x)"
@@ -1583,10 +1584,10 @@ for case in event-key duplicate owner-target owner-encoding owner-digest owner-w
     printf 'settings-owner\t%s\n' "$row" >> "$W17"
   fi
   agdoc "$A17"; rc=$?
-  chk "$case row: the doctor fails it, named" '[ "$rc" -eq 1 ] && grep "FAIL  .harness-wiring.txt:[0-9]*: " "$WORK/dlog" | grep -qF "$dw"'
+  chk "$case row: the doctor fails it, named" '[ "$rc" -eq 1 ] && grep "FAIL  .repo-context/harness-wiring.txt:[0-9]*: " "$WORK/dlog" | grep -qF "$dw"'
   agopt "$A17" --remove; rc=$?
   chk "$case row: --remove refuses, nothing changed" \
-    '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && grep -qF "$rw" "$WORK/log" && [ "$(sha256sum < "$AJ17")" = "$sb" ] && [ -f "$A17/.harness-manifest.txt" ]'
+    '[ "$rc" -eq 1 ] && grep -q "nothing was changed" "$WORK/log" && grep -qF "$rw" "$WORK/log" && [ "$(sha256sum < "$AJ17")" = "$sb" ] && [ -f "$A17/.repo-context/harness-manifest.txt" ]'
 done
 
 hdr "Codex hooks.json: early merge restoring old stamp bytes never overwrites local edits"
@@ -1697,7 +1698,7 @@ chk "clean update with historical wiring rows drops obsolete hook with no .templ
   '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX4/.codex/hooks.json" "$X2")" = 0 ] && [ "$(cmd_count "$CX4/.codex/hooks.json" "$X1")" = 1 ] && [ ! -e "$CX4/.codex/hooks.json.template-new" ]'
 
 # Section 8 atomic stamp-publish failure (deterministic under root and non-root):
-# .harness-pending.txt preserves Codex conflict/skip AND newly added skills across retry.
+# .repo-context/harness-pending.txt preserves Codex conflict/skip AND newly added skills across retry.
 break_stamp(){
   cp -r "$1" "$2"
   python3 - "$2/scripts/install-harness.sh" <<'PY'
@@ -1715,14 +1716,14 @@ import json, sys
 d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
 PY
-st_before="$(sha256sum < "$CX5/.harness-manifest.txt")"
+st_before="$(sha256sum < "$CX5/.repo-context/harness-manifest.txt")"
 stopt "$WORK/plugin-codex-restore-v2-sf" "$CX5" --update; rc=$?
-chk "stamp-publish failure leaves .harness-manifest.txt intact and writes .harness-pending.txt" \
-  '[ "$rc" -ne 0 ] && [ "$(sha256sum < "$CX5/.harness-manifest.txt")" = "$st_before" ] && [ -f "$CX5/.harness-pending.txt" ]'
+chk "stamp-publish failure leaves .repo-context/harness-manifest.txt intact and writes .repo-context/harness-pending.txt" \
+  '[ "$rc" -ne 0 ] && [ "$(sha256sum < "$CX5/.repo-context/harness-manifest.txt")" = "$st_before" ] && [ -f "$CX5/.repo-context/harness-pending.txt" ]'
 rm -f "$CX5/.codex/hooks.json.template-new"
 stopt "$PCX2" "$CX5" --update; rc=$?
-chk "retry after stamp-publish failure keeps PreToolUse, writes .template-new, clears .harness-pending.txt" \
-  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX5/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX5/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX5/.codex/hooks.json.template-new" ] && [ ! -e "$CX5/.harness-pending.txt" ]'
+chk "retry after stamp-publish failure keeps PreToolUse, writes .template-new, clears .repo-context/harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX5/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX5/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX5/.codex/hooks.json.template-new" ] && [ ! -e "$CX5/.repo-context/harness-pending.txt" ]'
 
 break_stamp "$PCX3" "$WORK/plugin-codex-del-v2-sf"
 CX6="$WORK/codex-stampfail-deleted"; mkfix "$CX6"; mkdir -p "$CX6/.codex"
@@ -1730,10 +1731,10 @@ printf '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "comman
 git -C "$CX6" add -A; git -C "$CX6" commit -qm own
 stopt "$PCX1" "$CX6"; rm -f "$CX6/.codex/hooks.json" "$CX6/.codex/hooks.json.template-new"
 stopt "$WORK/plugin-codex-del-v2-sf" "$CX6" --update; rc=$?
-chk "deleted Codex recreate + stamp-publish failure leaves .harness-pending.txt" '[ "$rc" -ne 0 ] && [ -f "$CX6/.harness-pending.txt" ]'
+chk "deleted Codex recreate + stamp-publish failure leaves .repo-context/harness-pending.txt" '[ "$rc" -ne 0 ] && [ -f "$CX6/.repo-context/harness-pending.txt" ]'
 stopt "$PCX3" "$CX6" --update; rc=$?
-chk "retry after deleted-Codex stamp-publish failure keeps only X3, no .template-new, clears .harness-pending.txt" \
-  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX6/.codex/hooks.json" "$X3")" = 1 ] && [ "$(cmd_count "$CX6/.codex/hooks.json" "$X1")" = 0 ] && [ ! -e "$CX6/.codex/hooks.json.template-new" ] && [ ! -e "$CX6/.harness-pending.txt" ]'
+chk "retry after deleted-Codex stamp-publish failure keeps only X3, no .template-new, clears .repo-context/harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ "$(cmd_count "$CX6/.codex/hooks.json" "$X3")" = 1 ] && [ "$(cmd_count "$CX6/.codex/hooks.json" "$X1")" = 0 ] && [ ! -e "$CX6/.codex/hooks.json.template-new" ] && [ ! -e "$CX6/.repo-context/harness-pending.txt" ]'
 
 # Update adding a new skill + Codex commit failure: skill stays absent so retry passes preflight.
 PCX_SK="$WORK/plugin-codex-newskill"; cp -r "$PCX2" "$PCX_SK"
@@ -1755,11 +1756,11 @@ d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
 PY
 stopt "$PCX_SKF" "$CX7" --update; rc=$?
-chk "Codex commit failure leaves newly added skill absent and removes .harness-pending.txt" \
-  '[ "$rc" -ne 0 ] && [ ! -e "$CX7/.agents/skills/added-probe" ] && [ ! -e "$CX7/.harness-pending.txt" ]'
+chk "Codex commit failure leaves newly added skill absent and removes .repo-context/harness-pending.txt" \
+  '[ "$rc" -ne 0 ] && [ ! -e "$CX7/.agents/skills/added-probe" ] && [ ! -e "$CX7/.repo-context/harness-pending.txt" ]'
 stopt "$PCX_SK" "$CX7" --update; rc=$?
 chk "retry after Codex commit failure lays newly added skill with zero preflight clash" \
-  '[ "$rc" -eq 0 ] && [ -f "$CX7/.agents/skills/added-probe/SKILL.md" ] && [ "$(cmd_count "$CX7/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX7/.codex/hooks.json" "$X1")" = 1 ] && [ ! -e "$CX7/.harness-pending.txt" ]'
+  '[ "$rc" -eq 0 ] && [ -f "$CX7/.agents/skills/added-probe/SKILL.md" ] && [ "$(cmd_count "$CX7/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX7/.codex/hooks.json" "$X1")" = 1 ] && [ ! -e "$CX7/.repo-context/harness-pending.txt" ]'
 
 # Combined: new skill + exact-byte Codex restoration + stamp-publish failure (CX8).
 break_stamp "$PCX_SK" "$WORK/plugin-codex-newskill-sf"
@@ -1770,8 +1771,8 @@ d = json.load(open(sys.argv[1])); d["hooks"].pop("SessionStart")
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
 PY
 stopt "$WORK/plugin-codex-newskill-sf" "$CX8" --update; rc=$?
-chk "combined new skill + stamp-publish failure records both in .harness-pending.txt" \
-  '[ "$rc" -ne 0 ] && [ -f "$CX8/.agents/skills/added-probe/SKILL.md" ] && grep -q "^codex/hooks.json	conflict	" "$CX8/.harness-pending.txt" && grep -q "^skill	added-probe	" "$CX8/.harness-pending.txt"'
+chk "combined new skill + stamp-publish failure records both in .repo-context/harness-pending.txt" \
+  '[ "$rc" -ne 0 ] && [ -f "$CX8/.agents/skills/added-probe/SKILL.md" ] && grep -q "^codex/hooks.json	conflict	" "$CX8/.repo-context/harness-pending.txt" && grep -q "^skill	added-probe	" "$CX8/.repo-context/harness-pending.txt"'
 # User edit inside pending skill is still refused (never clobbered).
 printf '# local edit\n' >> "$CX8/.agents/skills/added-probe/SKILL.md"
 stopt "$PCX_SK" "$CX8" --update; rc=$?
@@ -1779,19 +1780,19 @@ chk "modified file inside pending skill is still refused at preflight" '[ "$rc" 
 cp -p "$PCX_SK/template/agents/skills/added-probe/SKILL.md" "$CX8/.agents/skills/added-probe/SKILL.md"
 rm -f "$CX8/.codex/hooks.json.template-new"
 stopt "$PCX_SK" "$CX8" --update; rc=$?
-chk "combined retry passes preflight, keeps PreToolUse, writes .template-new, clears .harness-pending.txt" \
-  '[ "$rc" -eq 0 ] && [ -f "$CX8/.agents/skills/added-probe/SKILL.md" ] && [ "$(cmd_count "$CX8/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX8/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX8/.codex/hooks.json.template-new" ] && [ ! -e "$CX8/.harness-pending.txt" ]'
+chk "combined retry passes preflight, keeps PreToolUse, writes .template-new, clears .repo-context/harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ -f "$CX8/.agents/skills/added-probe/SKILL.md" ] && [ "$(cmd_count "$CX8/.codex/hooks.json" "$X2")" = 1 ] && [ "$(cmd_count "$CX8/.codex/hooks.json" "$X1")" = 1 ] && [ -f "$CX8/.codex/hooks.json.template-new" ] && [ ! -e "$CX8/.repo-context/harness-pending.txt" ]'
 
-# Unrecognized .harness-pending.txt is refused untouched; missing incoming manifest refused; failed staged hash refused.
+# Unrecognized .repo-context/harness-pending.txt is refused untouched; missing incoming manifest refused; failed staged hash refused.
 CX9="$WORK/codex-unrelated-pending"; mkfix "$CX9"; stopt "$PCX1" "$CX9"
-printf 'unrelated repo notes\n' > "$CX9/.harness-pending.txt"
+printf 'unrelated repo notes\n' > "$CX9/.repo-context/harness-pending.txt"
 stopt "$PCX1" "$CX9" --update; rc=$?
-chk "unrelated .harness-pending.txt is refused at preflight and kept intact" \
-  '[ "$rc" -ne 0 ] && grep -q "unrecognised content" "$WORK/log" && [ "$(cat "$CX9/.harness-pending.txt")" = "unrelated repo notes" ]'
+chk "unrelated .repo-context/harness-pending.txt is refused at preflight and kept intact" \
+  '[ "$rc" -ne 0 ] && grep -q "unrecognised content" "$WORK/log" && [ "$(cat "$CX9/.repo-context/harness-pending.txt")" = "unrelated repo notes" ]'
 PCX_NOMAN="$WORK/plugin-no-manifest"; cp -r "$PCX2" "$PCX_NOMAN"; rm -f "$PCX_NOMAN/template/harness-manifest.txt"
 stopt "$PCX_NOMAN" "$CX9" --update; rc=$?
 chk "missing template/harness-manifest.txt is refused before touching anything" \
-  '[ "$rc" -ne 0 ] && grep -q "template manifest missing" "$WORK/log" && [ "$(cat "$CX9/.harness-pending.txt")" = "unrelated repo notes" ]'
+  '[ "$rc" -ne 0 ] && grep -q "template manifest missing" "$WORK/log" && [ "$(cat "$CX9/.repo-context/harness-pending.txt")" = "unrelated repo notes" ]'
 PCX_BADHASH="$WORK/plugin-bad-hash"; cp -r "$PCX2" "$PCX_BADHASH"
 python3 - "$PCX_BADHASH/scripts/install-harness.sh" <<'PY'
 import sys
@@ -1808,17 +1809,158 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
 PY
 xb="$(sha256sum < "$CX10/.codex/hooks.json")"
 stopt "$PCX_BADHASH" "$CX10" --update; rc=$?
-chk "failed staged hash aborts with diagnostic before writing .harness-pending.txt or mutating .codex/hooks.json" \
-  '[ "$rc" -ne 0 ] && grep -q "cannot hash staged merge" "$WORK/log" && [ ! -e "$CX10/.harness-pending.txt" ] && [ "$(sha256sum < "$CX10/.codex/hooks.json")" = "$xb" ]'
+chk "failed staged hash aborts with diagnostic before writing .repo-context/harness-pending.txt or mutating .codex/hooks.json" \
+  '[ "$rc" -ne 0 ] && grep -q "cannot hash staged merge" "$WORK/log" && [ ! -e "$CX10/.repo-context/harness-pending.txt" ] && [ "$(sha256sum < "$CX10/.codex/hooks.json")" = "$xb" ]'
 
 # Fresh adopt failing at atomic stamp publish: routes.md not yet written, retry succeeds cleanly.
 CX11="$WORK/codex-fresh-stampfail"; mkfix "$CX11"
 stopt "$WORK/plugin-codex-restore-v2-sf" "$CX11"; rc=$?
-chk "fresh adopt stamp-publish failure leaves .harness-pending.txt and defers routes.md" \
-  '[ "$rc" -ne 0 ] && [ -f "$CX11/.harness-pending.txt" ] && [ ! -e "$CX11/.agents/skills/mvp-mode/routes.md" ]'
+chk "fresh adopt stamp-publish failure leaves .repo-context/harness-pending.txt and defers routes.md" \
+  '[ "$rc" -ne 0 ] && [ -f "$CX11/.repo-context/harness-pending.txt" ] && [ ! -e "$CX11/.agents/skills/mvp-mode/routes.md" ]'
 stopt "$PCX2" "$CX11"; rc=$?
-chk "fresh adopt retry after stamp-publish failure succeeds, writes routes.md, clears .harness-pending.txt" \
-  '[ "$rc" -eq 0 ] && [ -f "$CX11/.harness-manifest.txt" ] && [ -f "$CX11/.agents/skills/mvp-mode/routes.md" ] && [ ! -e "$CX11/.harness-pending.txt" ]'
+chk "fresh adopt retry after stamp-publish failure succeeds, writes routes.md, clears .repo-context/harness-pending.txt" \
+  '[ "$rc" -eq 0 ] && [ -f "$CX11/.repo-context/harness-manifest.txt" ] && [ -f "$CX11/.agents/skills/mvp-mode/routes.md" ] && [ ! -e "$CX11/.repo-context/harness-pending.txt" ]'
+
+hdr "installer records live in .repo-context/: legacy root .harness-*.txt records move on update"
+# legacify <fix>: put the records back where releases up to 1.1 kept them.
+legacify(){ for k in manifest wiring retired pending; do
+  if [ -f "$1/.repo-context/harness-$k.txt" ]; then mv "$1/.repo-context/harness-$k.txt" "$1/.harness-$k.txt"; fi; done; }
+rootless(){ [ -z "$(cd "$1" && ls -A | grep '^\.harness-')" ]; }
+hs_with(){ CLAUDE_PLUGIN_ROOT="$1" CLAUDE_PROJECT_DIR="$2" bash "$1/scripts/install-harness.sh" "${@:3}" >"$WORK/log" 2>&1; }
+LG="$WORK/legacy-records"; mkfix "$LG"; adopt "$LG"
+printf '# withdrawn units\nno-such-unit\n' > "$LG/.repo-context/harness-retired.txt"
+legacify "$LG"
+m0="$(sha256sum < "$LG/.harness-manifest.txt")"; w0="$(sha256sum < "$LG/.harness-wiring.txt")"; r0="$(sha256sum < "$LG/.harness-retired.txt")"
+doc "$LG"; rc=$?
+chk "doctor: legacy root records and no .repo-context stamp FAIL, recommending update" \
+  '[ "$rc" -eq 1 ] && has "FAIL  legacy root harness record(s) .harness-manifest.txt, .harness-wiring.txt, .harness-retired.txt and no .repo-context/harness-manifest.txt: run update" && ! has "stray legacy"'
+before="$(snap "$LG")"
+hs_in "$LG" fork grilling as my-grill; rc=$?
+chk "fork refuses legacy root records (run update first), writing nothing" '[ "$rc" -ne 0 ] && grep -q "run update first" "$WORK/log" && [ "$(snap "$LG")" = "$before" ]'
+hs_in "$LG" --remove; rc=$?
+chk "--remove refuses legacy root records (run update first), writing nothing" '[ "$rc" -ne 0 ] && grep -q "run update first" "$WORK/log" && [ "$(snap "$LG")" = "$before" ]'
+hs_in "$LG" --update; rc=$?
+chk "update moves the legacy manifest, wiring and retired records into .repo-context/ and leaves no root copy" \
+  '[ "$rc" -eq 0 ] && rootless "$LG" && grep -qF ".harness-manifest.txt -> .repo-context/harness-manifest.txt" "$WORK/log" && grep -qF ".harness-wiring.txt -> .repo-context/harness-wiring.txt" "$WORK/log" && grep -qF ".harness-retired.txt -> .repo-context/harness-retired.txt" "$WORK/log"'
+chk "the moved records keep their content" '[ "$(sha256sum < "$LG/.repo-context/harness-manifest.txt")" = "$m0" ] && [ "$(sha256sum < "$LG/.repo-context/harness-wiring.txt")" = "$w0" ] && [ "$(sha256sum < "$LG/.repo-context/harness-retired.txt")" = "$r0" ]'
+doc "$LG"; rc=$?
+chk "doctor after the move: stamp checked from .repo-context/, nothing legacy flagged" '! has "legacy root" && has "stamped file(s) match the stamp" && ! has "FAIL  .repo-context/harness"'
+for k in manifest wiring retired pending; do
+  if [ "$k" = pending ]; then
+    printf '# mvp-plugin pending state (removed once .repo-context/harness-manifest.txt advances)\n' > "$LG/.repo-context/harness-pending.txt"
+  fi
+  cp -p "$LG/.repo-context/harness-$k.txt" "$LG/.harness-$k.txt"
+  doc "$LG"; rc=$?
+  chk "doctor: a stray root .harness-$k.txt beside .repo-context/ FAILs, naming it" '[ "$rc" -eq 1 ] && has "FAIL  stray legacy root harness record(s) .harness-$k.txt"'
+  before="$(snap "$LG")"; hs_in "$LG" --update; rc=$?
+  chk "update refuses both .harness-$k.txt and .repo-context/harness-$k.txt, writing nothing" \
+    '[ "$rc" -ne 0 ] && grep -qF "both legacy .harness-$k.txt and .repo-context/harness-$k.txt exist; keep one copy" "$WORK/log" && [ "$(snap "$LG")" = "$before" ]'
+  rm -f "$LG/.harness-$k.txt"
+done
+rm -f "$LG/.repo-context/harness-pending.txt"
+ln -s "$LG/.repo-context/harness-manifest.txt" "$LG/.harness-manifest.txt"
+hs_in "$LG" --update; rc=$?
+chk "update refuses a linked legacy root record" '[ "$rc" -ne 0 ] && grep -qF "legacy .harness-manifest.txt must be a regular file" "$WORK/log"'
+rm -f "$LG/.harness-manifest.txt"
+
+hdr "a linked .repo-context is refused by adopt, update, fork, --remove and the doctor"
+SL="$WORK/linked-ctx"; mkfix "$SL"; mkdir "$WORK/ctx-elsewhere"; ln -s "$WORK/ctx-elsewhere" "$SL/.repo-context"
+adopt "$SL"; rc=$?
+chk "adopt refuses a linked .repo-context before any write" '[ "$rc" -ne 0 ] && grep -qF ".repo-context is a link" "$WORK/log" && [ -z "$(ls -A "$WORK/ctx-elsewhere")" ] && [ ! -e "$SL/.agents" ]'
+mv "$LG/.repo-context" "$WORK/ctx-moved"; ln -s "$WORK/ctx-moved" "$LG/.repo-context"
+cs="$(cd "$WORK/ctx-moved" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)"
+hs_in "$LG" --update; rc=$?
+chk "update refuses a linked .repo-context" '[ "$rc" -ne 0 ] && grep -qF ".repo-context is a link" "$WORK/log"'
+hs_in "$LG" fork grilling as my-grill; rc=$?
+chk "fork refuses a linked .repo-context" '[ "$rc" -ne 0 ] && grep -qF ".repo-context is a link" "$WORK/log" && [ ! -e "$LG/.agents/skills/my-grill" ]'
+hs_in "$LG" --remove; rc=$?
+chk "--remove refuses a linked .repo-context" '[ "$rc" -ne 0 ] && grep -qF ".repo-context is a link" "$WORK/log" && [ -f "$LG/.agents/skills/grilling/SKILL.md" ]'
+doc "$LG"; rc=$?
+chk "doctor fails a linked .repo-context, reading no stamp through it" '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-manifest.txt is reached through the link .repo-context" && ! has "stamped file(s) match"'
+chk "nothing was written through the link" '[ "$(cd "$WORK/ctx-moved" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$cs" ]'
+rm "$LG/.repo-context"; mv "$WORK/ctx-moved" "$LG/.repo-context"
+
+hdr "an update interrupted after the move retries cleanly (a 1.1 pending record included)"
+LI="$WORK/legacy-interrupted"; mkfix "$LI"; adopt "$LI"; legacify "$LI"
+printf '# mvp-plugin pending state (removed once .harness-manifest.txt advances)\n' > "$LI/.harness-pending.txt"
+break_stamp "$PC" "$WORK/plugin-sf"
+hs_with "$WORK/plugin-sf" "$LI" --update; rc=$?
+chk "a failed stamp after the move leaves every record in .repo-context/ and none in the root" \
+  '[ "$rc" -ne 0 ] && rootless "$LI" && [ -f "$LI/.repo-context/harness-manifest.txt" ] && [ -f "$LI/.repo-context/harness-wiring.txt" ] && [ -f "$LI/.repo-context/harness-pending.txt" ]'
+hs_in "$LI" --update; rc=$?
+chk "the retry accepts the 1.1 pending record, stamps and clears it" \
+  '[ "$rc" -eq 0 ] && rootless "$LI" && [ -f "$LI/.repo-context/harness-manifest.txt" ] && [ ! -e "$LI/.repo-context/harness-pending.txt" ]'
+
+# N4: partial migration stopping points + populated 1.1 legacy pending record (skill + codex rows)
+for stop_at in 1 2 3; do
+  PM="$WORK/partial-mig-$stop_at"; mkfix "$PM"; stopt "$PCX1" "$PM"
+  printf '# retired\nno-such-unit\n' > "$PM/.repo-context/harness-retired.txt"
+  legacify "$PM"
+  # Simulate interruption after moving 1 (manifest), 2 (manifest+wiring), or 3 (manifest+wiring+retired)
+  mv "$PM/.harness-manifest.txt" "$PM/.repo-context/harness-manifest.txt"
+  [ "$stop_at" -ge 2 ] && mv "$PM/.harness-wiring.txt" "$PM/.repo-context/harness-wiring.txt"
+  [ "$stop_at" -ge 3 ] && mv "$PM/.harness-retired.txt" "$PM/.repo-context/harness-retired.txt"
+  # Populate a 1.1-format legacy pending file with both a skill row and a codex/hooks.json row
+  p_sha="$(sha256sum < "$PCX_SK/template/harness-manifest.txt" | cut -d' ' -f1)"
+  cx_cur="$(sha256sum < "$PM/.codex/hooks.json" | cut -d' ' -f1)"
+  cx_new="$(sha256sum < "$PCX_SK/template/codex/hooks.json" | cut -d' ' -f1)"
+  mkdir -p "$PM/.agents/skills/added-probe"
+  cp -p "$PCX_SK/template/agents/skills/added-probe/SKILL.md" "$PM/.agents/skills/added-probe/SKILL.md"
+  printf '# mvp-plugin pending state (removed once .harness-manifest.txt advances)\ncodex/hooks.json\tskip\t%s\t%s\t%s\nskill\tadded-probe\t%s\n' \
+    "$cx_cur" "$cx_new" "$cx_cur" "$p_sha" > "$PM/.harness-pending.txt"
+  stopt "$PCX_SK" "$PM" --update; rc=$?
+  chk "partial migration (stopped at $stop_at/4) with populated 1.1 legacy pending record completes cleanly" \
+    '[ "$rc" -eq 0 ] && rootless "$PM" && [ -f "$PM/.repo-context/harness-manifest.txt" ] && [ -f "$PM/.repo-context/harness-wiring.txt" ] && [ -f "$PM/.repo-context/harness-retired.txt" ] && [ ! -e "$PM/.repo-context/harness-pending.txt" ] && [ -f "$PM/.agents/skills/added-probe/SKILL.md" ] && [ "$(sha256sum < "$PM/.codex/hooks.json" | cut -d" " -f1)" = "$cx_cur" ]'
+done
+
+hdr "C1/M1/M2/M3: reserved legacy overlay names, linked pending, no read-before-refusal, protected wiring"
+# C1: reserved state basenames in legacy .claude/project/ (regular file + link) refused before any write
+C1F="$WORK/c1-proj-reg"; mkfix "$C1F"; mkdir -p "$C1F/.claude/project"
+printf 'repo private notes\n' > "$C1F/.claude/project/harness-pending.txt"
+adopt "$C1F"; rc=$?
+chk "C1: adopt refuses .claude/project/harness-pending.txt (regular file) and preserves it untouched" \
+  '[ "$rc" -ne 0 ] && grep -qF "collides with reserved installer record .repo-context/harness-pending.txt" "$WORK/log" && [ "$(cat "$C1F/.claude/project/harness-pending.txt")" = "repo private notes" ] && [ ! -e "$C1F/.repo-context/harness-pending.txt" ] && [ ! -e "$C1F/.agents" ]'
+C1L="$WORK/c1-proj-link"; mkfix "$C1L"; mkdir -p "$C1L/.claude/project"
+printf 'elsewhere\n' > "$WORK/c1-target.txt"
+ln -s "$WORK/c1-target.txt" "$C1L/.claude/project/harness-manifest.txt"
+adopt "$C1L"; rc=$?
+chk "C1: adopt refuses linked .claude/project/harness-manifest.txt before any write" \
+  '[ "$rc" -ne 0 ] && grep -qF "collides with reserved installer record .repo-context/harness-manifest.txt" "$WORK/log" && [ -L "$C1L/.claude/project/harness-manifest.txt" ] && [ ! -e "$C1L/.repo-context/harness-manifest.txt" ]'
+
+# M1: doctor fails on a linked .repo-context/harness-pending.txt without opening it
+M1F="$WORK/m1-linked-pending"; mkfix "$M1F"; adopt "$M1F"
+printf 'secret\n' > "$WORK/m1-secret.txt"; chmod 000 "$WORK/m1-secret.txt"
+ln -s "$WORK/m1-secret.txt" "$M1F/.repo-context/harness-pending.txt"
+doc "$M1F"; rc=$?
+chk "M1: doctor fails on linked .repo-context/harness-pending.txt without reading it" \
+  '[ "$rc" -eq 1 ] && has "FAIL  .repo-context/harness-pending.txt is reached through the link .repo-context/harness-pending.txt"'
+rm -f "$M1F/.repo-context/harness-pending.txt" "$WORK/m1-secret.txt"
+
+# M2: installer preflight does not read linked manifest or retired records after rejecting them
+M2F="$WORK/m2-no-read-link"; mkfix "$M2F"; adopt "$M2F"
+printf 'unreadable\n' > "$WORK/m2-unreadable.txt"; chmod 000 "$WORK/m2-unreadable.txt"
+rm -f "$M2F/.repo-context/harness-manifest.txt" "$M2F/.repo-context/harness-retired.txt"
+ln -s "$WORK/m2-unreadable.txt" "$M2F/.repo-context/harness-manifest.txt"
+ln -s "$WORK/m2-unreadable.txt" "$M2F/.repo-context/harness-retired.txt"
+hs_in "$M2F" --update; rc=$?
+chk "M2: update refuses linked manifest and retired records without opening them (no Permission denied)" \
+  '[ "$rc" -ne 0 ] && grep -qF ".repo-context/harness-manifest.txt is a link" "$WORK/log" && grep -qF ".repo-context/harness-retired.txt is a link" "$WORK/log" && ! grep -qi "permission denied" "$WORK/log"'
+chmod 600 "$WORK/m2-unreadable.txt"; rm -f "$WORK/m2-unreadable.txt"
+
+# M3: --remove refuses a created wiring row targeting a protected .repo-context/ file
+M3F="$WORK/m3-protected-wiring"; mkfix "$M3F"; adopt "$M3F"
+shash="$(sha256sum < "$M3F/.repo-context/harness-settings.txt" | cut -d' ' -f1)"
+printf 'created\t.repo-context/harness-settings.txt\t%s\n' "$shash" >> "$M3F/.repo-context/harness-wiring.txt"
+hs_in "$M3F" --remove; rc=$?
+chk "M3: --remove refuses created wiring row targeting .repo-context/harness-settings.txt and keeps it" \
+  '[ "$rc" -ne 0 ] && grep -qF "targets protected repo-owned path" "$WORK/log" && [ -f "$M3F/.repo-context/harness-settings.txt" ]'
+
+hdr "fork and --remove use the .repo-context/ records"
+hs_in "$LG" fork grilling as my-grill; rc=$?
+chk "fork tombstones into .repo-context/harness-retired.txt" '[ "$rc" -eq 0 ] && grep -qx grilling "$LG/.repo-context/harness-retired.txt" && rootless "$LG"'
+hs_in "$LG" --remove; rc=$?
+chk "--remove deletes the stamp and wiring record, keeps harness-retired.txt and harness-settings.txt" \
+  '[ "$rc" -eq 0 ] && [ ! -e "$LG/.repo-context/harness-manifest.txt" ] && [ ! -e "$LG/.repo-context/harness-wiring.txt" ] && grep -qx grilling "$LG/.repo-context/harness-retired.txt" && [ -f "$LG/.repo-context/harness-settings.txt" ] && rootless "$LG"'
 
 printf '\n==== installer-b: %s passed, %s failed ====\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

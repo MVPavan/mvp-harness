@@ -27,7 +27,7 @@ update(){ adopt --update; }   # what the update skill runs
 TS="$PC/template/agents/skills"; AS="$FIX/.agents/skills"
 
 printf '\n== adopt ==\n'; adopt
-[ -f "$FIX/.harness-manifest.txt" ] && ok "manifest stamped" || no "manifest missing"
+[ -f "$FIX/.repo-context/harness-manifest.txt" ] && ok "manifest stamped" || no "manifest missing"
 if command -v bd >/dev/null 2>&1; then
   grep -q 'git+git@github.com:acme/app.git' "$FIX/.beads/config.yaml" && ok "H3: SSH remote preserved" || no "H3: SSH remote corrupted"
 else
@@ -89,12 +89,12 @@ grep -q 'ROUTER-BUMP' "$AS/mvp-mode/SKILL.md" && ok "router updated" || no "rout
 [ -z "$(find "$FIX" -name '*.template-new' -not -path '*/.git/*')" ] && ok "zero .template-new" || no ".template-new left by the router bump"
 
 printf '\n== tombstone: a withdrawn skill stays absent after update ==\n'
-rm -rf "$AS/teach"; printf '# withdrawn units\nteach\n' > "$FIX/.harness-retired.txt"
+rm -rf "$AS/teach"; printf '# withdrawn units\nteach\n' > "$FIX/.repo-context/harness-retired.txt"
 echo "UPSTREAM-TEACH" >> "$TS/teach/SKILL.md"; regen; update
 [ ! -e "$AS/teach" ] && ok "tombstoned skill not laid again" || no "tombstoned skill resurrected"
 [ ! -e "$FIX/.claude/skills/teach" ] && ok "tombstoned skill absent from the Claude view" || no "tombstoned skill in the Claude view"
-grep -qx teach "$FIX/.harness-retired.txt" && ok ".harness-retired.txt untouched" || no ".harness-retired.txt changed"
-printf 'prototype\n' >> "$FIX/.harness-retired.txt"; rm -rf "$TS/prototype"; regen; update
+grep -qx teach "$FIX/.repo-context/harness-retired.txt" && ok ".repo-context/harness-retired.txt untouched" || no ".repo-context/harness-retired.txt changed"
+printf 'prototype\n' >> "$FIX/.repo-context/harness-retired.txt"; rm -rf "$TS/prototype"; regen; update
 [ -f "$AS/prototype/SKILL.md" ] && ok "a tombstoned skill kept on disk survives its removal from the payload" || no "tombstoned skill retired"
 
 printf '\n== orphan retire (unmodified removed) + safety (modified kept) ==\n'
@@ -107,7 +107,7 @@ grep -q 'agents/skills/wake/SKILL.md (removed from harness but locally modified'
 
 printf '\n== N4: path-traversal manifest entry refused ==\n'
 echo SECRET > "$WORK/VICTIM.txt"
-printf '../VICTIM.txt\t%s\n' "$(sha256sum "$WORK/VICTIM.txt"|cut -d' ' -f1)" >> "$FIX/.harness-manifest.txt"
+printf '../VICTIM.txt\t%s\n' "$(sha256sum "$WORK/VICTIM.txt"|cut -d' ' -f1)" >> "$FIX/.repo-context/harness-manifest.txt"
 update
 [ -f "$WORK/VICTIM.txt" ] && ok "traversal blocked (VICTIM survives)" || no "traversal deleted VICTIM"
 
@@ -134,7 +134,7 @@ PY
 }
 # add_hook <file> <event> <command>: append a one-hook group.
 add_hook(){ python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("hooks",{}).setdefault(sys.argv[2],[]).append({"matcher":"","hooks":[{"type":"command","command":sys.argv[3]}]}); json.dump(d,open(p,"w"),indent=2)' "$@"; }
-srows(){ grep "^settings-[a-z]*	$1 " "$FIX/.harness-wiring.txt" | cut -f2 | LC_ALL=C sort; }
+srows(){ grep "^settings-[a-z]*	$1 " "$FIX/.repo-context/harness-wiring.txt" | cut -f2 | LC_ALL=C sort; }
 CT="$PC/template/claude/settings.json"; XT="$PC/template/codex/hooks.json"
 SJ="$FIX/.claude/settings.json"; XJ="$FIX/.codex/hooks.json"
 C_GUARD="$(tcmd "$CT" autopilot-branch-guard)"; C_MIRROR="$(tcmd "$CT" bead-mirror-session)"; X_GUARD="$(tcmd "$XT" autopilot-branch-guard)"
@@ -142,7 +142,7 @@ C_GUARD="$(tcmd "$CT" autopilot-branch-guard)"; C_MIRROR="$(tcmd "$CT" bead-mirr
 printf '\n== settings merge: a settings.json from before the guard and mirror gets both, once ==\n'
 cp "$CT" "$SJ"; drop_hooks "$SJ" autopilot-branch-guard bead-mirror-session; add_hook "$SJ" PreToolUse ./my-own-check.sh
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["enabledPlugins"]={"mvp-plugin@mvp-harness":True}; json.dump(d,open(p,"w"),indent=2)' "$SJ"
-grep -v "^settings-" "$FIX/.harness-wiring.txt" > "$WORK/w" || true; cat "$WORK/w" > "$FIX/.harness-wiring.txt"   # adopted before the record
+grep -v "^settings-" "$FIX/.repo-context/harness-wiring.txt" > "$WORK/w" || true; cat "$WORK/w" > "$FIX/.repo-context/harness-wiring.txt"   # adopted before the record
 update; rc=$?
 [ "$rc" -eq 0 ] && [ "$(cmd_count "$SJ" "$C_GUARD")" = 1 ] && [ "$(cmd_count "$SJ" "$C_MIRROR")" = 1 ] \
   && ok "guard and mirror entries added once" || no "guard/mirror entries missing or duplicated (rc=$rc)"
@@ -150,8 +150,8 @@ update; rc=$?
   && ok "own hook and enabledPlugins intact" || no "own hook or enabledPlugins lost"
 [ "$(srows .claude/settings.json)" = "$(printf '%s\n' ".claude/settings.json PreToolUse $C_GUARD" ".claude/settings.json SessionStart $C_MIRROR" | LC_ALL=C sort)" ] \
   && ok "wiring record lists exactly the two added entries" || no "wiring rows: $(srows .claude/settings.json)"
-sb="$(sha256sum "$SJ")"; wb="$(cat "$FIX/.harness-wiring.txt")"; update
-[ "$(sha256sum "$SJ")" = "$sb" ] && [ "$(cat "$FIX/.harness-wiring.txt")" = "$wb" ] \
+sb="$(sha256sum "$SJ")"; wb="$(cat "$FIX/.repo-context/harness-wiring.txt")"; update
+[ "$(sha256sum "$SJ")" = "$sb" ] && [ "$(cat "$FIX/.repo-context/harness-wiring.txt")" = "$wb" ] \
   && ok "re-run adds nothing" || no "re-run changed settings.json or the wiring record"
 
 printf '\n== settings merge: a recorded harness hook or key the repo removed stays removed ==\n'
@@ -179,8 +179,8 @@ NEWH='bash "$(git rev-parse --show-toplevel)/.codex/hooks/new-hook.sh"'
 [ "$(cmd_count "$XJ" "$NEWH")" = 1 ] && [ "$(cmd_count "$XJ" ./my-codex-check.sh)" = 1 ] && [ -f "$XJ.template-new" ] \
   && srows .codex/hooks.json | grep -qxF ".codex/hooks.json SessionStart $NEWH" \
   && ok "template change: new hook added once and recorded, own hook kept, .template-new written" || no "codex hooks.json merge on a template change"
-sb="$(sha256sum "$XJ")"; wb="$(cat "$FIX/.harness-wiring.txt")"; update
-[ "$(sha256sum "$XJ")" = "$sb" ] && [ "$(cat "$FIX/.harness-wiring.txt")" = "$wb" ] \
+sb="$(sha256sum "$XJ")"; wb="$(cat "$FIX/.repo-context/harness-wiring.txt")"; update
+[ "$(sha256sum "$XJ")" = "$sb" ] && [ "$(cat "$FIX/.repo-context/harness-wiring.txt")" = "$wb" ] \
   && ok "re-run adds nothing to .codex/hooks.json" || no "re-run changed .codex/hooks.json or the wiring record"
 cp "$WORK/hooks.json.tpl" "$XT"; regen
 
@@ -215,7 +215,7 @@ mkfix(){ mkdir -p "$1"; git -C "$1" init -q; git -C "$1" config user.email t@t; 
 hs(){ CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$1" bash "$PC/scripts/install-harness.sh" "${@:2}" >"$WORK/log" 2>&1; }
 gone(){ [ ! -e "$1" ] && [ ! -L "$1" ]; }
 # udigest <fix> <stamp-path-regex>: the baseline fork records (sorted stamp lines of the unit).
-udigest(){ grep -E "^$2" "$1/.harness-manifest.txt" | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
+udigest(){ grep -E "^$2" "$1/.repo-context/harness-manifest.txt" | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
 
 printf '\n== fork an edited skill ==\n'
 K1="$WORK/fork1"; mkfix "$K1"; hs "$K1"
@@ -228,7 +228,7 @@ grep -qx 'name: my-grill' <<< "$fm" && grep -q '^description: Use instead of `gr
   && ok "fork: name and description prefix rewritten in the frontmatter" || no "fork: frontmatter not rewritten"
 gone "$K1/.agents/skills/grilling" && gone "$K1/.claude/skills/grilling" && [ -f "$K1/.claude/skills/my-grill/SKILL.md" ] \
   && ok "fork: old name absent from both views, new one visible" || no "fork: old name still visible or new one not"
-grep -qx grilling "$K1/.harness-retired.txt" 2>/dev/null && grep -qxF "repo-owned	my-grill/" "$K1/.repo-context/harness-settings.txt" \
+grep -qx grilling "$K1/.repo-context/harness-retired.txt" 2>/dev/null && grep -qxF "repo-owned	my-grill/" "$K1/.repo-context/harness-settings.txt" \
   && grep -qxF -- "- Replaces \`grilling\` with \`my-grill\` (baseline $base)" "$K1/.agents/skills/mvp-mode/routes.md" 2>/dev/null \
   && ok "fork: tombstone, repo-owned and Replaces with the stamp baseline" || no "fork: records missing or wrong baseline"
 
@@ -338,7 +338,7 @@ add_hook "$K3/.codex/hooks.json" PreToolUse ./my-own-check.sh   # an edited code
 mkdir -p "$K3/.agents/skills/own-y"; printf -- '---\nname: own-y\ndescription: mine\n---\n' > "$K3/.agents/skills/own-y/SKILL.md"
 hs "$K3" --remove; rc=$?; rm_rc=$rc
 # removed: the remove run happened (exit 0, the stamp and an unedited hook gone).
-removed(){ [ "$rm_rc" -eq 0 ] && gone "$K3/.harness-manifest.txt" && gone "$K3/.claude/hooks/bd-prime.sh"; }
+removed(){ [ "$rm_rc" -eq 0 ] && gone "$K3/.repo-context/harness-manifest.txt" && gone "$K3/.claude/hooks/bd-prime.sh"; }
 [ "$rc" -eq 0 ] && [ "$(cmd_count "$SK" ./my-own-check.sh)" = 1 ] && grep -q '"mvp-plugin@mvp-harness": true' "$SK" \
   && [ "$(cmd_count "$SK" "$USER_MIRROR")" = 1 ] \
   && ok "remove: user hook, enabledPlugins and the user's mirror entry survive" || no "remove: user settings lost (rc=$rc)"
@@ -354,7 +354,7 @@ removed && [ -f "$K3/.codex/hooks.json" ] && [ -z "$dead" ] && ok "remove: every
   || no "remove: dead hook commands: ${dead:-codex hooks.json missing}"
 removed && [ -f "$K3/.agents/skills/own-y/SKILL.md" ] && [ -f "$K3/.claude/skills/own-y/SKILL.md" ] \
   && ok "remove: the repo skill resolves in .agents/skills and the Claude view" || no "remove: repo skill or its view lost"
-gone "$K3/.harness-manifest.txt" && gone "$K3/.harness-wiring.txt" && [ -f "$K3/.repo-context/harness-settings.txt" ] \
+gone "$K3/.repo-context/harness-manifest.txt" && gone "$K3/.repo-context/harness-wiring.txt" && [ -f "$K3/.repo-context/harness-settings.txt" ] \
   && ok "remove: stamp and wiring record dropped, overlay kept" || no "remove: records left or overlay lost"
 
 printf '\n== --remove: a hook reached by a cd, and a stamped skill declared repo-owned, both kept ==\n'
@@ -364,10 +364,10 @@ printf '{}\n' > "$K4/.claude/settings.json"; add_hook "$K4/.claude/settings.json
 git -C "$K4" add -A; git -C "$K4" commit -qm settings
 hs "$K4"; printf 'repo-owned\tgrilling/\n' >> "$K4/.repo-context/harness-settings.txt"
 hs "$K4" --remove; rc=$?
-[ "$rc" -eq 0 ] && gone "$K4/.harness-manifest.txt" && [ "$(cmd_count "$K4/.claude/settings.json" "$ALT_MIRROR")" = 1 ] \
+[ "$rc" -eq 0 ] && gone "$K4/.repo-context/harness-manifest.txt" && [ "$(cmd_count "$K4/.claude/settings.json" "$ALT_MIRROR")" = 1 ] \
   && [ -f "$K4/.claude/hooks/bead-mirror-session.sh" ] && [ -f "$K4/.claude/hooks/bead-mirror.py" ] && [ -z "$(deadcmds "$K4")" ] \
   && ok "remove: a retained 'cd .claude && bash hooks/...' entry keeps its launcher and bead-mirror.py" || no "remove: the alternate hook form lost its launcher or payload (rc=$rc): $(deadcmds "$K4")"
-[ "$rc" -eq 0 ] && gone "$K4/.harness-manifest.txt" && gone "$K4/.agents/skills/mvp-mode/SKILL.md" \
+[ "$rc" -eq 0 ] && gone "$K4/.repo-context/harness-manifest.txt" && gone "$K4/.agents/skills/mvp-mode/SKILL.md" \
   && [ -f "$K4/.agents/skills/grilling/SKILL.md" ] && [ -f "$K4/.claude/skills/grilling/SKILL.md" ] \
   && ok "remove: a stamped, unedited skill declared repo-owned stays, in both views" || no "remove: the repo-owned grilling or its Claude view deleted (rc=$rc)"
 
@@ -378,7 +378,7 @@ printf '{}\n' > "$K8/.claude/settings.json"; add_hook "$K8/.claude/settings.json
 git -C "$K8" add -A; git -C "$K8" commit -qm settings
 hs "$K8"; [ -f "$K8/aliases/.claude/hooks/bead-mirror-session.sh" ] || no "setup: the alias does not reach the Codex launcher"
 hs "$K8" --remove; rc=$?
-[ "$rc" -eq 0 ] && gone "$K8/.harness-manifest.txt" && [ "$(cmd_count "$K8/.claude/settings.json" "$ALIAS_MIRROR")" = 1 ] \
+[ "$rc" -eq 0 ] && gone "$K8/.repo-context/harness-manifest.txt" && [ "$(cmd_count "$K8/.claude/settings.json" "$ALIAS_MIRROR")" = 1 ] \
   && [ -f "$K8/aliases/.claude/hooks/bead-mirror-session.sh" ] && [ -z "$(deadcmds "$K8")" ] \
   && ok "remove: the aliased command still names an existing launcher" || no "remove: the aliased hook command now names a missing file (rc=$rc): $(deadcmds "$K8")"
 
@@ -401,7 +401,7 @@ for c in "${DYN[@]}"; do
   git -C "$K12" add .claude "aliases (local)"; git -C "$K12" commit -qm settings; hs "$K12"
   reach "$K12" "$c" || no "setup: '$c' does not reach a launcher after adopt"
   hs "$K12" --remove; rc=$?
-  [ "$rc" -eq 0 ] && gone "$K12/.harness-manifest.txt" && [ "$(cmd_count "$K12/.claude/settings.json" "$c")" = 1 ] && reach "$K12" "$c" \
+  [ "$rc" -eq 0 ] && gone "$K12/.repo-context/harness-manifest.txt" && [ "$(cmd_count "$K12/.claude/settings.json" "$c")" = 1 ] && reach "$K12" "$c" \
     && ok "remove: '$c' kept and still reaches its launcher" || no "remove: '$c' now runs a missing file (rc=$rc)"
 done
 

@@ -29,8 +29,9 @@ hp_warn() { printf '  WARN %s\n' "$1"; }
 hp_die()  { printf 'harness FAIL: %s\n' "$1" >&2; exit 1; }
 
 # A repo path is "user-owned" when it holds per-repo facts the installer must NEVER
-# touch: the project overlay and settings (.repo-context/*, the legacy
-# .claude/project/*), the router's routes.md and the tombstone list. Everything
+# touch: the project overlay, settings and tombstone list (.repo-context/*, the
+# legacy .claude/project/*), the router's routes.md and the legacy root
+# tombstone list .harness-retired.txt. Everything
 # else — including CLAUDE.md/AGENTS.md and the settings.json / config.toml wiring —
 # goes through the three-way merge, which protects a repo's local edits while still
 # letting an UNTOUCHED file receive upstream improvements. See install-harness.sh copy_one.

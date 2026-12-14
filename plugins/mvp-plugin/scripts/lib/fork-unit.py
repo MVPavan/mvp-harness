@@ -10,7 +10,8 @@ skill-layout.txt (dir or per-skill).
 
 Preflight, before anything is written, refuses: the workshop (the installer's
 own detector, hp_is_workshop in common.sh); an invalid `repo-owned` line; a linked .agents,
-.agents/skills, .claude or written record; a unit that is not stamped, is
+.agents/skills, .claude, .repo-context or written record; a legacy root
+.harness-<kind>.txt record (update moves it into .repo-context/ first); a unit that is not stamped, is
 tombstoned or already replaced; a link inside the unit; and a <new> already used
 anywhere in its namespace (case-insensitively): .agents/skills entries (the
 repo's unstamped units too), a real .claude/skills entry, the stamp, the
@@ -25,14 +26,15 @@ frontmatter `name` becomes <new> and its description gains the prefix
 line by line, and every difference must be exactly one of those rewrites (so a
 local edit survives and nothing else changes); file sets, types and modes must
 match. Only then is it renamed into place and the old entry point withdrawn:
-tombstoned in .harness-retired.txt, its files deleted, the Claude view updated;
+tombstoned in .repo-context/harness-retired.txt, its files deleted, the Claude view updated;
 then `repo-owned` <new> goes to .repo-context/harness-settings.txt and
 `- Replaces `<old>` with `<new>` (baseline <sha256>)` to mvp-mode/routes.md (a
 skill operand is written `<name>/SKILL.md` when its bare name would read as a
 principle, `principle-*`; operand_id reads both forms as the skill).
 
 The baseline is unit_digest(): the sha256 of the unit's stamp lines
-(`<path>\\t<sha256>\\n`, byte-sorted) as .harness-manifest.txt holds them at fork
+(`<path>\\t<sha256>\\n`, byte-sorted) as .repo-context/harness-manifest.txt
+holds them at fork
 time. Each record is rewritten through a fresh sibling temporary file renamed
 over it, keeping its mode.
 """
@@ -56,6 +58,24 @@ ROUTER = "mvp-mode"
 
 class Refuse(Exception):
     pass
+
+
+# The installer's records, in .repo-context/ (state_rel); releases up to 1.1 kept
+# them in the repo root (legacy_rel), and update moves them.
+STATE_KINDS = ("manifest", "wiring", "retired", "pending")
+
+
+def state_rel(kind: str) -> str:
+    return f".repo-context/harness-{kind}.txt"
+
+
+def legacy_rel(kind: str) -> str:
+    return f".harness-{kind}.txt"
+
+
+def legacy_state(t: Path) -> list[str]:
+    """The legacy root records present in <t> (a link counts), repo-relative."""
+    return [legacy_rel(k) for k in STATE_KINDS if os.path.lexists(t / legacy_rel(k))]
 
 
 def prefix_text(old_label: str) -> str:
@@ -345,21 +365,25 @@ def main(argv: list[str]) -> int:
     T = Path(target)
     AS = T / ".agents" / "skills"
     CS = T / ".claude" / "skills"
-    STAMP, RETIRED = T / ".harness-manifest.txt", T / ".harness-retired.txt"
+    STAMP, RETIRED = T / state_rel("manifest"), T / state_rel("retired")
     SETTINGS = T / ".repo-context" / "harness-settings.txt"
     ROUTES = AS / ROUTER / "routes.md"
-    WIRING = T / ".harness-wiring.txt"
+    WIRING = T / state_rel("wiring")
     try:
         why = is_workshop(T)
         if why is not None:
             raise Refuse(why or f"{T} is the workshop: fork refuses to run here")
-        for p in (T / ".agents", AS, T / ".claude", STAMP, RETIRED, SETTINGS, ROUTES, WIRING):
+        for p in (T / ".agents", AS, T / ".claude", T / ".repo-context", STAMP, RETIRED, SETTINGS, ROUTES, WIRING):
             if p.is_symlink():
                 raise Refuse(f"{p.relative_to(T)} is a link; fork writes only real paths in this repo")
+        legacy = legacy_state(T)
+        if legacy:
+            raise Refuse(f"legacy root harness record(s) {', '.join(legacy)} found: run update first, "
+                         "which moves them into .repo-context/")
         if not AS.is_dir():
             raise Refuse(".agents/skills not found: adopt first")
         if not STAMP.is_file():
-            raise Refuse(".harness-manifest.txt not found: adopt first")
+            raise Refuse(".repo-context/harness-manifest.txt not found: adopt first")
         if not SETTINGS.is_file():
             raise Refuse(".repo-context/harness-settings.txt not found: run update first")
         if not (AS / ROUTER).is_dir() or (AS / ROUTER).is_symlink():
@@ -378,7 +402,7 @@ def main(argv: list[str]) -> int:
         stamp = stamp_entries(STAMP)
         exact, prefix = unit_stamp_paths(kind, old)
         if not any(p == exact or p.startswith(prefix) for p in stamp):
-            raise Refuse(f"{unit} is not a shipped unit (not in .harness-manifest.txt); it is already the repo's own")
+            raise Refuse(f"{unit} is not a shipped unit (not in .repo-context/harness-manifest.txt); it is already the repo's own")
         if kind == "skill":
             old_rel, label = old, old
             srcs = [(AS / old, AS / new)]
@@ -395,7 +419,7 @@ def main(argv: list[str]) -> int:
         tombs = tombstones(RETIRED)
         for t in tombs:
             if old_rel == t or old_rel.startswith(t + "/"):
-                raise Refuse(f"{unit} is tombstoned in .harness-retired.txt")
+                raise Refuse(f"{unit} is tombstoned in .repo-context/harness-retired.txt")
         routes = read_lines(ROUTES)
         ids = []
         for line in routes:

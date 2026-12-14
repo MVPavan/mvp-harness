@@ -95,7 +95,7 @@ Two halves — deterministic transforms are code, judgement is the model:
    report-only automation recommendations.
 
 `update` re-runs the deterministic half. A per-file manifest
-(`template/harness-manifest.txt`, stamped into the repo as `.harness-manifest.txt`)
+(`template/harness-manifest.txt`, stamped into the repo as `.repo-context/harness-manifest.txt`)
 drives a base/local/new merge: a file you edited is never overwritten; if it also
 changed upstream, yours stays and the new version lands beside it as
 `<file>.template-new`, with a report line. A file the payload dropped is removed only
@@ -147,11 +147,14 @@ settings file it names), named on the closing `INCOMPLETE:` line.
 
 ### What the repo owns
 
-- **Never overwritten:** `.repo-context/*` (the overlay, `GLOSSARY.md`,
-  `coding-style.md`, `harness-settings.txt`), `.agents/skills/mvp-mode/routes.md`
-  (the router reads it: repo route lines and `Replaces <old> with <new>` lines), and
-  `.harness-retired.txt`: units the repo withdrew, one path per line relative to
-  `.agents/skills`; `update` never lays them again and never retires them.
+- **Never overwritten:** `.repo-context/*` **except** the installer-managed
+  records below (`harness-manifest.txt`, `harness-wiring.txt`,
+  `harness-pending.txt`) — so the project overlay, `GLOSSARY.md`,
+  `coding-style.md`, `harness-settings.txt` and `harness-retired.txt` stay
+  repo-owned; `.agents/skills/mvp-mode/routes.md` (the router reads it: repo
+  route lines and `Replaces <old> with <new>` lines). `.repo-context/harness-retired.txt`
+  lists units the repo withdrew, one path per line relative to `.agents/skills`;
+  `update` never lays them again and never retires them.
 - **Three-way merged:** the skills in `.agents/skills`, `.claude/hooks`, `CLAUDE.md`,
   `AGENTS.md`, `.codex/{config.toml,hooks/,hooks.json,rules/default.rules}`,
   Antigravity's `.agents/hooks/ag-hook.py`. The hooks,
@@ -183,11 +186,16 @@ settings file it names), named on the closing `INCOMPLETE:` line.
   release changes, say, only its timeout. A file that fails validation (a non-list
   `hooks`, a handler without a `command`, an overflowing number, a lone surrogate)
   is left alone, and `update` merges again once it is repaired.
-- **Records:** `.harness-manifest.txt` (the merge base) and `.harness-wiring.txt` (the
+- **Records:** `.repo-context/harness-manifest.txt` (the merge base) and
+  `.repo-context/harness-wiring.txt` (the
   links, the marketplace file and the `.gitignore` block the installer created, and
   each settings hook entry and key it added, each with a fingerprint; and, for
   `.agents/hooks.json`, whether it created the file or a named hook in it, the only
   ones `--remove` deletes once emptied). Commit both with the rest — that commit is how teammates get the harness.
+  An interrupted update also leaves `.repo-context/harness-pending.txt` until the
+  stamp advances. No record lives in the repository root: a repository adopted by
+  release 1.1 or earlier has root `.harness-*.txt` files, which `update` moves
+  into `.repo-context/`; `doctor`, `fork` and `--remove` ask for that update first.
 - **Initialised per repo:** the beads store.
 
 ## Layout

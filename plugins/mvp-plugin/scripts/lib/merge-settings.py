@@ -6,7 +6,7 @@
 <label> is the repo path the wiring rows name (.claude/settings.json,
 .codex/hooks.json or .agents/hooks.json). A missing settings file is created from
 an empty object (only when something is added to it).
-<wiring-file> is the repo's .harness-wiring.txt: an entry it already records
+<wiring-file> is the repo's .repo-context/harness-wiring.txt: an entry it already records
 (a settings-hook or settings-key row for this label) was added by an earlier
 run, so when it is absent now the repo removed it, and it is kept removed.
 

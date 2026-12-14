@@ -33,10 +33,17 @@ mirror workflow is not incomplete.
 
 Checks worth knowing about:
 
+- **Records** — the installer's records live in `.repo-context/`; a linked
+  `.repo-context` or record (manifest, wiring, retired or pending) fails, unread.
+  Any legacy root `.harness-*.txt` (release 1.1 or earlier) fails, named: for
+  each legacy root record that has no `.repo-context/` copy yet, run `update` to
+  move it into `.repo-context/`; for a root copy that duplicates an existing
+  `.repo-context/` record, merge any entries it alone holds and then delete the
+  root copy.
 - **Stamp** — an invalid row (not a relative path and a 64-hex digest) fails
   naming its line, and a stamp with no valid row fails; every file in
-  `.harness-manifest.txt` is hashed: a missing one fails, an edited one is listed (update keeps it), a unit tombstoned in
-  `.harness-retired.txt` is reported retired, and every `*.template-new`
+  `.repo-context/harness-manifest.txt` is hashed: a missing one fails, an edited one is listed (update keeps it), a unit tombstoned in
+  `.repo-context/harness-retired.txt` is reported retired, and every `*.template-new`
   leftover under `.agents`, `.claude` and `.codex` is listed, also after a
   release retired its entry.
 - **Hook settings and launchers** — the Claude `settings.json` and the Codex
@@ -58,7 +65,7 @@ Checks worth knowing about:
   each broken caller is named `file:line` (a renamed or removed skill that a
   repo-owned unit still calls shows here). Needs PyYAML; without it the check
   is INCOMPLETE.
-- **Wiring and mirror** — a malformed or unknown `.harness-wiring.txt` row, or
+- **Wiring and mirror** — a malformed or unknown `.repo-context/harness-wiring.txt` row, or
   a settings file it names that is not valid JSON, fails naming it, and each
   entry is still present; a committed
   `.github/workflows/bead-reference-check.yml` must equal the plugin's mirror
@@ -84,5 +91,5 @@ Checks worth knowing about:
   doctor does not check this. Before using an override, run `git check-ignore
   .delegation/roster.local.toml` and, if it is not ignored, add the line below
   the block, leaving the block as it is.
-- **Residue version** — `.harness-manifest.txt` vs the plugin's template
+- **Residue version** — `.repo-context/harness-manifest.txt` vs the plugin's template
   manifest; behind means `update` is available.

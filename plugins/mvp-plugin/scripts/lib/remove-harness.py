@@ -13,7 +13,9 @@ uses it to leave a dropped hook file in place while a kept config calls it.
 
 Preflight, before anything is written, refuses: the workshop (the installer's
 own detector, hp_is_workshop in common.sh); a repo with no
-.harness-manifest.txt; a linked .agents, .claude or .codex, a linked settings
+.repo-context/harness-manifest.txt; a legacy root .harness-<kind>.txt record
+(update moves it into .repo-context/ first); a linked .agents, .claude, .codex
+or .repo-context, a linked record or settings
 file, or a link at or above a stamped path; a wiring destination that is not
 repository-relative, holds `..` or sits below a linked folder (a view link may
 itself be the link: it is unlinked, never followed); an invalid `repo-owned`
@@ -30,7 +32,7 @@ Then, in order:
    .codex/hooks.json (one the stamp no longer matches; a matching one is an
    ordinary file, step 3) it
    removes only the hook entries and keys whose current fingerprint equals their
-   settings-hook / settings-key row in .harness-wiring.txt (the merge's
+   settings-hook / settings-key row in .repo-context/harness-wiring.txt (the merge's
    fingerprint: a hook as a one-hook group with its matcher, a key by its
    value). An entry whose fingerprint differs is kept and reported; the repo's
    own entries are never touched. A .claude/settings.json left as {} is deleted.
@@ -64,10 +66,12 @@ Then, in order:
    recorded one, but a view link stays while the skills it shows remain
    (.agents/skills not empty for the dir layout, the skill folder for a
    per-skill link).
-5. The stamp and the wiring record, last.
+5. The stamp and the wiring record (.repo-context/harness-manifest.txt and
+   harness-wiring.txt), last.
 
-Never touched: .repo-context/, .agents/skills/mvp-mode/routes.md,
-.harness-retired.txt, .beads/, repo-owned and other unstamped files.
+Never touched: the rest of .repo-context/ (harness-retired.txt,
+harness-settings.txt and harness-pending.txt included),
+.agents/skills/mvp-mode/routes.md, .beads/, repo-owned and other unstamped files.
 """
 from __future__ import annotations
 
@@ -114,6 +118,14 @@ def dotted(rel: str) -> str:
 def user_owned(drel: str) -> bool:
     return (drel.startswith((".repo-context/", ".claude/project/", ".codex/project/"))
             or drel in (".agents/skills/mvp-mode/routes.md", ".harness-retired.txt"))
+
+
+# The installer's records (install-harness.sh state_rel / legacy_rel).
+STATE_KINDS = ("manifest", "wiring", "retired", "pending")
+
+
+def state_path(t: Path, kind: str) -> Path:
+    return t / ".repo-context" / f"harness-{kind}.txt"
 
 
 def read_lines(p: Path) -> list[str]:
@@ -432,14 +444,21 @@ def commands(doc, label: str | None = None) -> list[str]:
 
 def main(target: str) -> int:
     T = Path(target)
-    STAMP, WIRING = T / ".harness-manifest.txt", T / ".harness-wiring.txt"
+    STAMP, WIRING = state_path(T, "manifest"), state_path(T, "wiring")
     try:
         why = is_workshop(T)
         if why is not None:
             raise Refuse(why or f"{T} is the workshop: --remove refuses to run here")
+        if (T / ".repo-context").is_symlink():
+            raise Refuse(".repo-context is a link; --remove follows no link out of the repo")
+        legacy = [f".harness-{k}.txt" for k in STATE_KINDS if os.path.lexists(T / f".harness-{k}.txt")]
+        if legacy:
+            raise Refuse(f"legacy root harness record(s) {', '.join(legacy)} found: run update first, "
+                         "which moves them into .repo-context/")
         if not STAMP.is_file() or STAMP.is_symlink():
-            raise Refuse("no .harness-manifest.txt: nothing recorded as installed here")
-        for d in (".agents", ".claude", ".codex", ".harness-wiring.txt", ".gitignore"):
+            raise Refuse("no .repo-context/harness-manifest.txt: nothing recorded as installed here")
+        for d in (".agents", ".claude", ".codex", ".repo-context/harness-wiring.txt",
+                  ".repo-context/harness-retired.txt", ".gitignore"):
             if (T / d).is_symlink():
                 raise Refuse(f"{d} is a link; --remove follows no link out of the repo")
         stamp = {}
@@ -455,7 +474,7 @@ def main(target: str) -> int:
             if bad:
                 raise Refuse(f"{bad} is a link (it holds or is the stamped {dotted(rel)})")
         tombs = []
-        for t in read_lines(T / ".harness-retired.txt"):
+        for t in read_lines(state_path(T, "retired")):
             t = t.rstrip("\r").rstrip("/")
             if t and not t.startswith("#") and not t.startswith("/") and ".." not in t:
                 tombs.append(t)
@@ -480,20 +499,27 @@ def main(target: str) -> int:
                 else:
                     ms.decode_ag_hook_ident(rest)
             except ValueError as e:
-                raise Refuse(f"wiring row {r[0]} {r[1:2]} is malformed ({e}); repair .harness-wiring.txt")
+                raise Refuse(f"wiring row {r[0]} {r[1:2]} is malformed ({e}); repair .repo-context/harness-wiring.txt")
             if (r[0], r[1]) in seen_ag_rows:
-                raise Refuse(f"duplicate wiring row {r[0]} {r[1]!r}; repair .harness-wiring.txt")
+                raise Refuse(f"duplicate wiring row {r[0]} {r[1]!r}; repair .repo-context/harness-wiring.txt")
             seen_ag_rows.add((r[0], r[1]))
         wiring = [r for r in wiring if len(r) >= 3]
         # Every destination a wiring row lets --remove touch stays in the repo:
         # repository-relative, no `..`, no linked folder on the way; a view link
-        # may itself be the link (it is unlinked, never followed).
+        # may itself be the link (it is unlinked, never followed). A `created` row
+        # may only name the file the installer actually creates (never protected
+        # `.repo-context/` or user-owned files).
+        created_allow = {".agents/plugins/marketplace.json"}
         for r in wiring:
             if r[0] not in ("created", "link", "gitignore-block"):
                 continue
             dest = ".gitignore" if r[0] == "gitignore-block" else r[1]
             if unsafe_rel(dest):
                 raise Refuse(f"wiring row {r[0]} {r[1]!r} is not a repository-relative path")
+            if dest == ".repo-context" or dest.startswith(".repo-context/") or user_owned(dest):
+                raise Refuse(f"wiring row {r[0]} {dest!r} targets protected repo-owned path; repair .repo-context/harness-wiring.txt")
+            if r[0] == "created" and dest not in created_allow:
+                raise Refuse(f"wiring row created {dest!r} is not an installer-created path; repair .repo-context/harness-wiring.txt")
             bad = linked_ancestor(T, dest, leaf=r[0] != "link")
             if bad:
                 raise Refuse(f"{bad} is a link (on the way to the recorded {dest}); --remove follows no link")
@@ -658,7 +684,8 @@ def main(target: str) -> int:
     if WIRING.is_file():
         WIRING.unlink()
     print(f"#### remove done: {removed_n} harness files removed, {kept} kept (listed above); "
-          "the overlay, routes.md, .harness-retired.txt and beads are left in place")
+          "the rest of .repo-context/ (harness-retired.txt and harness-settings.txt included), routes.md and beads "
+          "are left in place")
     return 0
 
 
@@ -682,7 +709,7 @@ def retained_hooks_main(target: str, new_manifest: str) -> int:
     that cannot be inspected (linked, not a regular file, unreadable, invalid)
     keeps every stamped hook file."""
     T = Path(target)
-    stamp = read_stamp(T / ".harness-manifest.txt")
+    stamp = read_stamp(state_path(T, "manifest"))
     new = read_stamp(Path(new_manifest))
     managed = managed_hooks(stamp)
     cmds: list[tuple[str, str]] = []

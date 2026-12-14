@@ -90,8 +90,8 @@ git -C "$FIXAG" add README.md && git -C "$FIXAG" -c user.email=t@t -c user.name=
 CLAUDE_PLUGIN_ROOT="$AGP" CLAUDE_PROJECT_DIR="$FIXAG" bash "$AGP/scripts/install-harness.sh" >$LOGS/install-ag.log 2>&1; rc_ag=$?
 chk "Antigravity hooks laid: exit 0, .agents/hooks.json + executable .agents/hooks/ag-hook.py, portable" \
   '[ "$rc_ag" -eq 0 ] && [ -f "$FIXAG/.agents/hooks.json" ] && [ -x "$FIXAG/.agents/hooks/ag-hook.py" ] && ! grep -qE "/home/|/Users/|/data/codes" "$FIXAG/.agents/hooks.json"'
-chk "the merged .agents/hooks.json is recorded entry by entry in .harness-wiring.txt" \
-  'grep -q "^settings-hook	\.agents/hooks\.json mvp-harness\.SessionStart " "$FIXAG/.harness-wiring.txt"'
+chk "the merged .agents/hooks.json is recorded entry by entry in .repo-context/harness-wiring.txt" \
+  'grep -q "^settings-hook	\.agents/hooks\.json mvp-harness\.SessionStart " "$FIXAG/.repo-context/harness-wiring.txt"'
 DHOME_AG="$LOGS/doctor-home-ag"; mkdir -p "$DHOME_AG"   # no ~/.claude of this machine
 HOME="$DHOME_AG" CLAUDE_PLUGIN_ROOT="$AGP" CLAUDE_PROJECT_DIR="$FIXAG" bash "$AGP/scripts/doctor.sh" >$LOGS/doctor-ag.log 2>&1; rc_dag=$?
 chk "doctor on the Antigravity fixture: exit 0, .agents/hooks.json PASS and the wiring PASS" \
@@ -113,7 +113,7 @@ chk "no Bodha/gascity/gastown/coding-ritual in adopted residue" '! grep -rIqE "B
 chk "no /home/pavanmv or /data/codes in payload" '! grep -rIqE "/home/pavanmv|/data/codes" "$FIX/.claude" "$FIX/.codex" "$FIX/CLAUDE.md" "$FIX/AGENTS.md"'
 
 hdr "non-destructive update (three-way merge)"
-chk "payload manifest stamped in repo" '[ -f "$FIX/.harness-manifest.txt" ]'
+chk "payload manifest stamped in repo" '[ -f "$FIX/.repo-context/harness-manifest.txt" ]'
 UPDCORE="$FIX/.agents/skills/grilling/SKILL.md"
 echo "LOCAL-EDIT-KEPT" >> "$UPDCORE"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/install-harness.sh" --update >$LOGS/update.log 2>&1
@@ -143,7 +143,7 @@ chk "no settings.json.template-new conflict" '[ ! -e "$FIX2/.claude/settings.jso
 chk "settings.json still valid JSON" 'python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
 printf '{\n  "hooks": {"PreToolUse": []}\n}\n' > "$FIX2/.claude/settings.json"
 # A repo whose hooks block predates the record: recorded-and-absent entries stay removed.
-grep -v '^settings-' "$FIX2/.harness-wiring.txt" > "$FIX2/w.tmp"; mv "$FIX2/w.tmp" "$FIX2/.harness-wiring.txt"
+grep -v '^settings-' "$FIX2/.repo-context/harness-wiring.txt" > "$FIX2/w.tmp"; mv "$FIX2/w.tmp" "$FIX2/.repo-context/harness-wiring.txt"
 CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX2" bash "$PLUGIN/scripts/install-harness.sh" >$LOGS/install4.log 2>&1
 chk "a repo's own hooks block is kept and the harness hooks are added to it" 'grep -q bd-prime "$FIX2/.claude/settings.json" && grep -q "added .* harness entr" $LOGS/install4.log && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$FIX2/.claude/settings.json"'
 rm -rf "$FIX2"

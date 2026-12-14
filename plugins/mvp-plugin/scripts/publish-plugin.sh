@@ -421,14 +421,18 @@ ok "template/ rebuilt with the payload"
 
 # --- 7. Staged pointer check against the install inventory. ---------------------
 # Tokens outside the skill tree resolve against what an adopted repo holds: the
-# template manifest's paths (dotted), and the stubs the installer lays.
+# template manifest's paths (dotted), the stubs the installer lays, and the
+# records it keeps in .repo-context/ (install-harness.sh STATE_KINDS).
 INVENTORY="$STAGE/inventory"
 { while IFS=$'\t' read -r p _; do
     case "$p" in '#'*|'') continue ;; esac
     hp_to_dotted "$p"; printf '\n'
   done < "$PLUGIN_DIR/template/harness-manifest.txt"
-  bash "$SCRIPT_DIR/install-harness.sh" --list-stubs
 } > "$INVENTORY" || die "cannot build the install inventory"
+bash "$SCRIPT_DIR/install-harness.sh" --list-stubs >> "$INVENTORY" \
+  || die "install-harness.sh --list-stubs failed while building the install inventory"
+printf '.repo-context/harness-%s.txt\n' manifest wiring retired pending >> "$INVENTORY" \
+  || die "cannot append harness record paths to the install inventory"
 python3 "$CATALOG" --check --root "$REPO" --skills-dir "$PAYLOAD" --inventory "$INVENTORY" | sed 's/^/  /' \
   || die "skill-catalog --check failed on the staged payload (pointers resolve against the install inventory, not the workshop)"
 # The plugin-owned skills point into the payload: their references resolve

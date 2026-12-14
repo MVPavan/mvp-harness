@@ -5,7 +5,8 @@
 # names (dir: .claude/skills -> ../.agents/skills; per-skill: one link
 # .claude/skills/<n> -> ../../.agents/skills/<n> per skill). It also lays the
 # hooks + wiring, CLAUDE.md/AGENTS.md and the Codex residue, preserves anything
-# the repo owner customised (three-way merge against .harness-manifest.txt),
+# the repo owner customised (three-way merge against
+# .repo-context/harness-manifest.txt),
 # writes the .repo-context/ overlay stubs, initialises beads, and writes the
 # repo-discoverable Codex marketplace file. The plugin itself carries only adopt,
 # update and doctor.
@@ -29,14 +30,22 @@
 # is not a directory). Otherwise each legacy .claude/skills/<n> moves into .agents/skills and
 # is listed `repo-owned` in .repo-context/harness-settings.txt.
 #
+# The installer's records live in .repo-context/ beside harness-settings.txt:
+# harness-manifest.txt (the stamp), harness-wiring.txt, harness-retired.txt and,
+# while an update is interrupted, harness-pending.txt. Each legacy root copy
+# (.harness-<kind>.txt, written by releases up to 1.1) is moved there after
+# preflight; preflight refuses a linked or non-regular legacy copy, one that has
+# a .repo-context/ copy beside it (keep one), and a linked or non-directory
+# .repo-context.
+#
 # Repo files the installer never overwrites: .repo-context/* (with
-# harness-settings.txt), .agents/skills/mvp-mode/routes.md, .harness-retired.txt.
-# Units listed in .harness-retired.txt (paths relative to .agents/skills, one per
+# harness-settings.txt and harness-retired.txt), .agents/skills/mvp-mode/routes.md.
+# Units listed in harness-retired.txt (paths relative to .agents/skills, one per
 # line) are never laid again and never retired. Every link, the marketplace file
 # and the .gitignore block the installer creates, and every hook entry and key it
 # merges into .claude/settings.json, .codex/hooks.json or .agents/hooks.json
 # (Antigravity), is recorded in
-# .harness-wiring.txt, as is an .agents/hooks.json, or a named hook in it, that the
+# .repo-context/harness-wiring.txt, as is an .agents/hooks.json, or a named hook in it, that the
 # merge creates (settings-owner: --remove deletes only those). The merges are
 # computed before the first payload file is written (section 3b), so one that
 # fails leaves no unstamped skill behind for a re-run to refuse.
@@ -122,12 +131,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN="$HP_PLUGIN_DIR"
 TPL="$PLUGIN/template"
 TARGET="$(hp_target)"
-STAMP="$TARGET/.harness-manifest.txt"     # this repo's record of the last-installed payload hashes
+# The installer's records, all in .repo-context/ (state_rel <kind>). Releases up
+# to 1.1 kept them in the repo root as .harness-<kind>.txt (legacy_rel <kind>);
+# preflight below may point a variable at its legacy copy until it is moved.
+STATE_KINDS="manifest wiring retired pending"
+state_rel() { printf '.repo-context/harness-%s.txt' "$1"; }
+legacy_rel() { printf '.harness-%s.txt' "$1"; }
+STAMP="$TARGET/$(state_rel manifest)"     # this repo's record of the last-installed payload hashes
 NEW_MANIFEST="$TPL/harness-manifest.txt"  # the payload we are installing now
-WIRING="$TARGET/.harness-wiring.txt"      # what the installer created outside the stamp
-PENDING="$TARGET/.harness-pending.txt"    # interrupted update state until the stamp advances
-PENDING_MAGIC="# mvp-plugin pending state (removed once .harness-manifest.txt advances)"
-RETIRED="$TARGET/.harness-retired.txt"    # units this repo withdrew (user-owned)
+WIRING="$TARGET/$(state_rel wiring)"      # what the installer created outside the stamp
+PENDING="$TARGET/$(state_rel pending)"    # interrupted update state until the stamp advances
+PENDING_MAGIC="# mvp-plugin pending state (removed once .repo-context/harness-manifest.txt advances)"
+# A pending file an interrupted 1.1 update left (at the root, or already moved
+# into .repo-context/ by an interrupted migration) carries the old first line.
+LEGACY_PENDING_MAGIC="# mvp-plugin pending state (removed once .harness-manifest.txt advances)"
+RETIRED="$TARGET/$(state_rel retired)"    # units this repo withdrew (user-owned)
 SETTINGS="$TARGET/$SETTINGS_REL"
 SKILLS_REL=".agents/skills"
 
@@ -149,6 +167,85 @@ view_link() { printf '../../.agents/skills/%s' "$1"; }   # the per-skill layout'
 if hp_is_workshop "$TARGET"; then
   hp_die "$TARGET is the workshop (it holds mvp-harness or the plugin's publish-manifest.txt): adopt and update refuse to run here; publish with scripts/publish-plugin.sh instead"
 fi
+problems=()
+seen_dest=$'\n'
+dest_problem() {  # dest_problem <msg>: record <msg> once
+  case "$seen_dest" in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  seen_dest+="$1"$'\n'; problems+=("$1")
+}
+unsafe_rel() {  # unsafe_rel <rel>: absolute, empty, or with an empty, "." or ".." segment
+  case "/$1/" in */../*|*/./*|*//*) return 0 ;; esac
+  return 1
+}
+check_dest() {  # check_dest <dotted-rel>: links and file types on the way to it; returns 1 on problem
+  local rel="$1" acc="" part rest="$1"
+  while [ -n "$rest" ]; do
+    case "$rest" in */*) part="${rest%%/*}"; rest="${rest#*/}" ;; *) part="$rest"; rest="" ;; esac
+    acc="${acc:+$acc/}$part"
+    if [ -L "$TARGET/$acc" ]; then
+      dest_problem "$acc is a link (on the way to $rel); the installer writes no file through a link"; return 1
+    fi
+    if [ -n "$rest" ]; then
+      if [ -e "$TARGET/$acc" ] && [ ! -d "$TARGET/$acc" ]; then
+        dest_problem "$acc is not a directory (on the way to $rel)"; return 1
+      fi
+    elif [ -e "$TARGET/$acc" ] && [ ! -f "$TARGET/$acc" ]; then
+      dest_problem "$acc is not a regular file"; return 1
+    fi
+  done
+  return 0
+}
+
+# The installer's records: .repo-context must be a real directory (nothing is
+# read through, or written into, a linked one), each record a regular file. A
+# legacy root .harness-<kind>.txt is read in place here and moved into
+# .repo-context/ after preflight (MIGRATE); a legacy copy beside a .repo-context/
+# copy is refused, never merged or overwritten.
+MIGRATE=()
+CTX_OK=1
+if [ -L "$TARGET/.repo-context" ]; then
+  CTX_OK=0
+  dest_problem ".repo-context is a link to $(readlink "$TARGET/.repo-context"); it must be a real directory (the installer writes its records there)"
+elif [ -e "$TARGET/.repo-context" ] && [ ! -d "$TARGET/.repo-context" ]; then
+  CTX_OK=0
+  dest_problem ".repo-context exists and is not a directory"
+fi
+for k in $STATE_KINDS; do
+  old_rel="$(legacy_rel "$k")"; new_rel="$(state_rel "$k")"
+  read_path=""
+  if [ "$CTX_OK" -eq 1 ] && check_dest "$new_rel"; then
+    read_path="$TARGET/$new_rel"
+  fi
+  if [ -L "$TARGET/$old_rel" ] || { [ -e "$TARGET/$old_rel" ] && [ ! -f "$TARGET/$old_rel" ]; }; then
+    problems+=("legacy $old_rel must be a regular file (found a link or non-regular file); move or remove it")
+    read_path=""
+  elif [ -f "$TARGET/$old_rel" ]; then
+    if [ "$CTX_OK" -eq 0 ]; then
+      read_path=""
+    elif [ -e "$TARGET/$new_rel" ] || [ -L "$TARGET/$new_rel" ]; then
+      problems+=("both legacy $old_rel and $new_rel exist; keep one copy (merge them by hand if both hold entries, then delete the other) and re-run")
+      read_path=""
+    else
+      MIGRATE+=("$k"); read_path="$TARGET/$old_rel"
+    fi
+  fi
+  # Reserve all four installer record basenames in a legacy .claude/project/ overlay:
+  # moving a repo-owned file or link onto .repo-context/harness-<k>.txt would let
+  # the installer overwrite or delete it. Refuse before any write.
+  if [ -d "$TARGET/.claude/project" ] && [ ! -L "$TARGET/.claude/project" ]; then
+    proj_rel=".claude/project/harness-$k.txt"
+    if [ -e "$TARGET/$proj_rel" ] || [ -L "$TARGET/$proj_rel" ]; then
+      problems+=("$proj_rel collides with reserved installer record $new_rel; move or rename it before running the installer")
+    fi
+  fi
+  case "$k" in
+    manifest) STAMP="$read_path" ;;
+    wiring) WIRING="$read_path" ;;
+    retired) RETIRED="$read_path" ;;
+    pending) PENDING="$read_path"; PENDING_REL="${read_path#"$TARGET"/}" ;;
+  esac
+done
+[ -n "$PENDING" ] || PENDING_REL="$(state_rel pending)"
 
 # hp_retired <rel>: true when <rel> (relative to .agents/skills) is a tombstoned
 # unit or lies beneath one.
@@ -191,7 +288,6 @@ fi
 
 CS="$TARGET/.claude/skills"; AS="$TARGET/$SKILLS_REL"
 LEGACY=()       # real entries of a real .claude/skills (not view links) to move
-problems=()
 if [ -L "$CS" ]; then
   [ "$(readlink "$CS")" = "$DIR_LINK" ] || problems+=(".claude/skills is a link to $(readlink "$CS"), not to $DIR_LINK; move or remove it")
 elif [ -d "$CS" ]; then
@@ -215,16 +311,16 @@ done
 if [ -L "$TARGET/.agents" ] || [ -L "$AS" ] || { [ -e "$AS" ] && [ ! -d "$AS" ]; }; then
   problems+=(".agents/skills must be a real directory (found a link or a file)")
 fi
-# Validate any pre-existing .harness-pending.txt before scanning skills or
+# Validate any pre-existing pending record before scanning skills or
 # writing anything: unrecognized content belongs to the repo and is never
 # overwritten or deleted.
 PENDING_CODEX_ROW=""
 PENDING_SKILL_ROWS=""
 PENDING_SKILLS=""
 parse_pending() {
-  python3 -B - "$1" "$2" <<'PY'
+  python3 -B - "$1" "$2" "$3" <<'PY'
 import re, sys
-path, magic = sys.argv[1:3]
+path, magic, legacy_magic = sys.argv[1:4]
 sha = re.compile(r"^[0-9a-f]{64}$")
 try:
     raw = open(path, "rb").read()
@@ -237,7 +333,7 @@ try:
 except UnicodeDecodeError:
     sys.exit(1)
 lines = text.splitlines()
-if not lines or lines[0] != magic:
+if not lines or lines[0] not in (magic, legacy_magic):
     sys.exit(1)
 codex_seen = False
 skills_seen = set()
@@ -265,9 +361,9 @@ for row in out:
 PY
 }
 if [ -L "$PENDING" ] || { [ -e "$PENDING" ] && [ ! -f "$PENDING" ]; }; then
-  problems+=(".harness-pending.txt must be a regular file (found a link or non-regular file)")
-elif [ -f "$PENDING" ]; then
-  if pending_out="$(parse_pending "$PENDING" "$PENDING_MAGIC")"; then
+  problems+=("$PENDING_REL must be a regular file (found a link or non-regular file)")
+elif [ -n "$PENDING" ] && [ -f "$PENDING" ]; then
+  if pending_out="$(parse_pending "$PENDING" "$PENDING_MAGIC" "$LEGACY_PENDING_MAGIC")"; then
     while IFS= read -r pline; do
       case "$pline" in
         C$'\t'*) PENDING_CODEX_ROW="${pline#C$'\t'}" ;;
@@ -279,11 +375,11 @@ elif [ -f "$PENDING" ]; then
       esac
     done <<< "$pending_out"
   else
-    problems+=(".harness-pending.txt holds unrecognised content; move or remove it before running the installer")
+    problems+=("$PENDING_REL holds unrecognised content; move or remove it before running the installer")
   fi
 fi
 # pending_skill_clean <name>: true iff <name> was recorded in a valid
-# .harness-pending.txt and every file/directory currently under .agents/skills/<name>
+# pending record and every file/directory currently under .agents/skills/<name>
 # matches the incoming template byte-for-byte with no symlinks or extra entries.
 pending_skill_clean() {
   local n="$1"
@@ -367,32 +463,6 @@ done
 # .agents/hooks/<f>, and the .template-new beside it, is written or deleted
 # below; a link at or above one would carry that write out of the repo, and a
 # wrong file type would make it fail half-way.
-seen_dest=$'\n'
-dest_problem() {  # dest_problem <msg>: record <msg> once
-  case "$seen_dest" in *$'\n'"$1"$'\n'*) return 0 ;; esac
-  seen_dest+="$1"$'\n'; problems+=("$1")
-}
-unsafe_rel() {  # unsafe_rel <rel>: absolute, empty, or with an empty, "." or ".." segment
-  case "/$1/" in */../*|*/./*|*//*) return 0 ;; esac
-  return 1
-}
-check_dest() {  # check_dest <dotted-rel>: links and file types on the way to it
-  local rel="$1" acc="" part rest="$1"
-  while [ -n "$rest" ]; do
-    case "$rest" in */*) part="${rest%%/*}"; rest="${rest#*/}" ;; *) part="$rest"; rest="" ;; esac
-    acc="${acc:+$acc/}$part"
-    if [ -L "$TARGET/$acc" ]; then
-      dest_problem "$acc is a link (on the way to $rel); the installer writes no file through a link"; return
-    fi
-    if [ -n "$rest" ]; then
-      if [ -e "$TARGET/$acc" ] && [ ! -d "$TARGET/$acc" ]; then
-        dest_problem "$acc is not a directory (on the way to $rel)"; return
-      fi
-    elif [ -e "$TARGET/$acc" ] && [ ! -f "$TARGET/$acc" ]; then
-      dest_problem "$acc is not a regular file"
-    fi
-  done
-}
 AG_RELS=()
 [ -f "$TPL/agents/hooks.json" ] && AG_RELS+=("agents/hooks.json")
 if [ -d "$TPL/agents/hooks" ]; then
@@ -404,10 +474,8 @@ fi
 for f in ${AG_RELS[@]+"${AG_RELS[@]}"}; do
   # By segment, never by substring: agents/hooks/test..py is a legal name.
   if unsafe_rel "$f"; then dest_problem "manifest or template path $f is not a clean relative path"; continue; fi
-  check_dest ".$f"; check_dest ".$f.template-new"
+  check_dest ".$f" || true; check_dest ".$f.template-new" || true
 done
-check_dest ".harness-pending.txt"
-check_dest ".harness-manifest.txt"
 # The template's .agents/hooks.json is merged and recorded entry by entry: an
 # invalid one (an overflowing number, a lone surrogate, a malformed hook) is
 # refused here, before anything is copied, merged or stamped.
@@ -446,7 +514,7 @@ hp_base_hash() {
   awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$STAMP" 2>/dev/null || true
 }
 
-# wiring_set <kind> <path-or-> <value>: record one row in .harness-wiring.txt,
+# wiring_set <kind> <path-or-> <value>: record one row in the wiring record,
 # replacing a row with the same kind and path.
 # file_mode <file>: its permission bits, or for a new file 0666 less the umask.
 file_mode() {
@@ -571,6 +639,20 @@ else
   hp_warn "bd not found — install: npm i -g @beads/bd (≥ 1.1 — the SessionStart hook needs bd prime --hook-json), then re-run /mvp-plugin:adopt"
 fi
 
+# --- 1b. The installer's records into .repo-context/. ---------------------------
+# Each legacy root .harness-<kind>.txt preflight accepted is renamed to
+# .repo-context/harness-<kind>.txt, content unchanged, before any record is
+# written, so every write below lands in .repo-context/. Kinds move one by one: a
+# run stopped half-way leaves a mix that a re-run moves the rest of.
+mkdir -p "$TARGET/.repo-context"
+for k in ${MIGRATE[@]+"${MIGRATE[@]}"}; do
+  mv "$TARGET/$(legacy_rel "$k")" "$TARGET/$(state_rel "$k")" \
+    || hp_die "cannot move $(legacy_rel "$k") to $(state_rel "$k"); re-run once the cause is fixed"
+  hp_ok "$(legacy_rel "$k") -> $(state_rel "$k")"; moved=$((moved+1))
+done
+STAMP="$TARGET/$(state_rel manifest)"; WIRING="$TARGET/$(state_rel wiring)"
+RETIRED="$TARGET/$(state_rel retired)"; PENDING="$TARGET/$(state_rel pending)"
+
 # --- 2. Legacy layout: overlay into .repo-context/, old Codex links removed. ----
 # A file of the old .claude/project overlay moves only where .repo-context/ has no
 # file of that name; otherwise both stay and the old one is reported.
@@ -579,6 +661,11 @@ if [ -d "$TARGET/.claude/project" ] && [ ! -L "$TARGET/.claude/project" ]; then
   for e in "$TARGET/.claude/project"/* "$TARGET/.claude/project"/.[!.]*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     n="${e##*/}"
+    case "$n" in
+      harness-manifest.txt|harness-wiring.txt|harness-retired.txt|harness-pending.txt)
+        hp_warn ".claude/project/$n skipped: reserved installer record name"
+        continue ;;
+    esac
     if [ -e "$TARGET/.repo-context/$n" ] || [ -L "$TARGET/.repo-context/$n" ]; then
       hp_warn ".claude/project/$n kept: .repo-context/$n already exists (merge them by hand)"
     else
@@ -628,7 +715,7 @@ fi
 # lib/merge-settings.py adds each template hook an event lacks (matched by its
 # command, or by the hook script it runs) and each absent template key, keeping the
 # repo's own entries, and prints a wiring row per addition. An entry already
-# recorded in .harness-wiring.txt but absent from the file was removed by the
+# recorded in .repo-context/harness-wiring.txt but absent from the file was removed by the
 # repo: it is kept removed and its row stays. Nothing is published here: a merge
 # that fails stops the installer with no payload laid; section 3d publishes.
 MERGE_STAGE="$(mktemp -d)" || hp_die "cannot create a temporary directory"
@@ -655,7 +742,7 @@ if [ -f "$TPL/agents/hooks.json" ]; then stage_merge .agents/hooks.json "$TPL/ag
 # the repo removed is not added back for nothing new, or when it is absent and the
 # record has settings rows for it (section 4 then skips its verbatim copy).
 # All three settings merges publish in section 3d before section 4 copies skills
-# (so a publish failure never leaves unstamped new skills behind); .harness-pending.txt
+# (so a publish failure never leaves unstamped new skills behind); harness-pending.txt
 # persists the Codex copy decision across a failure between section 3d and section 8.
 CH="$TARGET/.codex/hooks.json"
 CODEX_COPY_ACTION=normal
@@ -808,19 +895,19 @@ publish_merge() {  # publish_merge <idx>
         PENDING_CODEX_ROW="$prev_codex_row"
         write_pending || true
       fi
-      hp_die "$rel: publishing the harness entries failed (see above); it and .harness-wiring.txt are unchanged and the stamp is not written: fix the cause and re-run"
+      hp_die "$rel: publishing the harness entries failed (see above); it and .repo-context/harness-wiring.txt are unchanged and the stamp is not written: fix the cause and re-run"
     fi ;;
   esac
   case "$status" in
     invalid) hp_warn "$rel: not a JSON object (or has duplicate members, NaN/Infinity or an overflowing number, or for .agents/hooks.json a malformed hook or a lone surrogate), left as is — repair it and re-run update, or merge the harness hooks and keys from the plugin template by hand" ;;
     created) hp_ok "$rel (hooks + keys)"; copied=$((copied+1)) ;;
-    merged)  hp_ok "$rel: added $added harness entr$([ "$added" -eq 1 ] && echo y || echo ies) (recorded in .harness-wiring.txt)"; overwritten=$((overwritten+1)) ;;
+    merged)  hp_ok "$rel: added $added harness entr$([ "$added" -eq 1 ] && echo y || echo ies) (recorded in .repo-context/harness-wiring.txt)"; overwritten=$((overwritten+1)) ;;
   esac
 }
 for ((i = 0; i < ${#MERGE_RELS[@]}; i++)); do publish_merge "$i"; done
 
 # --- 4. Copy the remaining payload (skills, harness trees, root guides). ------
-# Record newly added skills in .harness-pending.txt before laying them so a
+# Record newly added skills in .repo-context/harness-pending.txt before laying them so a
 # failure before the manifest advances (section 8) never causes preflight on
 # retry to misclassify installer-laid skills as repo-owned clashes.
 new_skill_added=0
@@ -988,7 +1075,7 @@ if cp -p "$NEW_MANIFEST" "$stmp" && publish_tmp "$stmp" "$STAMP"; then
   if [ -f "$PENDING" ] && [ ! -L "$PENDING" ]; then rm -f "$PENDING"; fi
 else
   rm -f "$stmp"
-  hp_die "cannot update $STAMP; .harness-manifest.txt is unchanged and pending state is preserved for retry"
+  hp_die "cannot update $STAMP; .repo-context/harness-manifest.txt is unchanged and pending state is preserved for retry"
 fi
 # Write the routes.md stub only after $STAMP advances, so an interrupted fresh
 # adopt never leaves an extra untracked file inside .agents/skills/mvp-mode/.

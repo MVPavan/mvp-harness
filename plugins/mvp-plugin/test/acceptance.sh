@@ -302,13 +302,14 @@ fresh_mode() {
   install "$CAND" "$F" "$WORK/fresh-adopt.log"; rc=$?
   chk "adopt exit 0" '[ "$rc" -eq 0 ]' || return
   chk "adopt committed in the fixture" 'commit_all "$F" adopt >"$WORK/fresh-commit.log" 2>&1' || return
+  chk "no .harness-*.txt record in the repository root" '[ -z "$(cd "$F" && ls -A | grep "^\.harness-")" ]'
   chk "the installed stamp lists exactly the candidate manifest's paths" \
-    '[ -f "$F/.harness-manifest.txt" ] && [ "$(stamp_set "$F/.harness-manifest.txt")" = "$(stamp_set "$CAND/template/harness-manifest.txt")" ]'
+    '[ -f "$F/.repo-context/harness-manifest.txt" ] && [ "$(stamp_set "$F/.repo-context/harness-manifest.txt")" = "$(stamp_set "$CAND/template/harness-manifest.txt")" ]'
   chk "the payload's $WANT_SKILLS skills laid (publish-info: $INV_PUB), in the Claude view per skill-layout.txt" \
     '[ "$(installed_skills "$F" | wc -l | tr -d " ")" = "$INV_PUB" ] && [ "$(payload_skills "$CAND/template")" = "$(installed_skills "$F")" ] && view_ok "$CAND" "$F"'
   rootonly="$(find "$F/.agents" "$F/.claude" "$F/.codex" \( -name 'harness-*' -o -name in-progress -o -name 'skill-curation*' -o -name 'harness-staleness-nudge*' \) -print 2>/dev/null)"
   chk "root-only units absent (harness-*, in-progress, skill-curation*, harness-staleness-nudge)" \
-    '[ -z "$rootonly" ] && ! cut -f1 "$F/.harness-manifest.txt" | grep -qE "(^|/)(harness-[^/]*|in-progress|skill-curation[^/]*)(/|$)"'
+    '[ -z "$rootonly" ] && ! cut -f1 "$F/.repo-context/harness-manifest.txt" | grep -qE "(^|/)(harness-[^/]*|in-progress|skill-curation[^/]*)(/|$)"'
   [ -z "$rootonly" ] || printf '        found: %s\n' $rootonly
   python3 "$CAND/scripts/skill-catalog.py" --root "$F" --skills-dir "$F/.agents/skills" --pointers-only --contained >"$WORK/fresh-pointers.log" 2>&1; rc=$?
   chk "skill pointers resolve (skill-catalog.py --pointers-only --contained)" '[ "$rc" -eq 0 ]'
@@ -335,7 +336,7 @@ fresh_mode() {
   install "$RB" "$F" "$WORK/fresh-update.log" --update; rc=$?
   chk "update to B: exit 0" '[ "$rc" -eq 0 ]'
   chk "the installed stamp lists exactly B's manifest paths" \
-    '[ -f "$F/.harness-manifest.txt" ] && [ "$(stamp_set "$F/.harness-manifest.txt")" = "$(stamp_set "$RB/template/harness-manifest.txt")" ]'
+    '[ -f "$F/.repo-context/harness-manifest.txt" ] && [ "$(stamp_set "$F/.repo-context/harness-manifest.txt")" = "$(stamp_set "$RB/template/harness-manifest.txt")" ]'
   chk "B's change to an untouched shipped file landed ($SHR)" 'cmp -s "$F/$SHR" "$RB/template/$SH" && ! cmp -s "$F/$SHR" "$CAND/template/$SH"'
   chk "the edited file is kept, B's version beside it ($EDR.template-new)" \
     '[ "$(sha "$F/$EDR")" = "$s_ed" ] && cmp -s "$F/$EDR.template-new" "$RB/template/$ED" && ! cmp -s "$F/$EDR.template-new" "$CAND/template/$ED"'
@@ -405,8 +406,10 @@ PY
   hdr "legacy: update the same fixture with the candidate"
   install "$CAND" "$F" "$WORK/legacy-update.log" --update; rc=$?
   chk "candidate update exit 0" '[ "$rc" -eq 0 ]'
+  chk "no .harness-*.txt record left in the repository root (the records are in .repo-context/)" \
+    '[ -z "$(cd "$F" && ls -A | grep "^\.harness-")" ] && [ -f "$F/.repo-context/harness-wiring.txt" ]'
   chk "the installed stamp lists exactly the candidate manifest's paths" \
-    '[ -f "$F/.harness-manifest.txt" ] && [ "$(stamp_set "$F/.harness-manifest.txt")" = "$(stamp_set "$CAND/template/harness-manifest.txt")" ]'
+    '[ -f "$F/.repo-context/harness-manifest.txt" ] && [ "$(stamp_set "$F/.repo-context/harness-manifest.txt")" = "$(stamp_set "$CAND/template/harness-manifest.txt")" ]'
   chk ".agents/skills holds the $INV_PUB-skill payload of publish-info.txt, every file as shipped" \
     '[ "$(installed_skills "$F" | wc -l | tr -d " ")" = "$INV_PUB" ] && [ "$(installed_skills "$F")" = "$(payload_skills "$CAND/template")" ] && payload_ok "$CAND" "$F"'
   chk "the Claude view per skill-layout.txt" 'view_ok "$CAND" "$F"'
@@ -442,7 +445,7 @@ def cmds(event):
 guard = [c for c in cmds("PreToolUse") if c.endswith("/.claude/hooks/autopilot-branch-guard.sh")]
 mirror = [c for c in cmds("SessionStart") if c.endswith("/.claude/hooks/bead-mirror-session.sh")]
 assert len(guard) == 1 and len(mirror) == 1, (guard, mirror)
-rows = [l.split("\t") for l in (root / ".harness-wiring.txt").read_text().splitlines() if l and not l.startswith("#")]
+rows = [l.split("\t") for l in (root / ".repo-context/harness-wiring.txt").read_text().splitlines() if l and not l.startswith("#")]
 recorded = {r[1] for r in rows if r[0] == "settings-hook"}
 for event, c in (("PreToolUse", guard[0]), ("SessionStart", mirror[0])):
     assert f".claude/settings.json {event} {c}" in recorded, (event, c, recorded)

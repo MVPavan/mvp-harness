@@ -13,16 +13,20 @@ Run it isolated (-E -P -B, or -I -B; doctor.sh does): it imports only plugin
 files.
 
 Checks, in order:
-- the stamp (.harness-manifest.txt): a row counts only with a safe relative
+- the installer's records live in .repo-context/ (harness-manifest.txt,
+  harness-wiring.txt, harness-retired.txt): a linked .repo-context or record
+  fails, unread. A legacy root .harness-<kind>.txt fails, naming it: with no
+  .repo-context/harness-manifest.txt beside it, update moves it (no stamped
+  file is checked until then); beside one, it is a stray copy to remove.
+- the stamp (.repo-context/harness-manifest.txt): a row counts only with a safe relative
   path and a 64-hex digest (an invalid row fails naming its line); a stamp with
   no valid row fails; every
   stamped file is hashed and counted matching, listed edited (W) or missing (F); a file reached through a link is
-  not hashed (F). A tombstoned unit (.harness-retired.txt) is reported retired,
+  not hashed (F). A tombstoned unit (harness-retired.txt) is reported retired,
   never missing. .claude/settings.json and .agents/hooks.json are merged, not
   copied: their entries are the wiring record's. A stamped file that cannot be read is incomplete. Every
   `*.template-new` under .agents, .claude, .codex (and beside the root
-  AGENTS.md/CLAUDE.md) is listed once, stamped or not. A linked
-  .harness-retired.txt fails, unread.
+  AGENTS.md/CLAUDE.md) is listed once, stamped or not.
 - repo-owned (.repo-context/harness-settings.txt, the installer's reader
   hp_read_repo_owned): an invalid line, or a repo-owned path that is, holds or
   lies under a stamped unit, fails; so does an unstamped .agents/skills entry
@@ -49,7 +53,7 @@ Checks, in order:
   through a link. Stamped launchers and the hook scripts a command runs must
   be executable; an edited stamped launcher, or an unstamped .sh/.py one a
   command runs, must parse (bash -n, or an in-memory compile).
-- .harness-wiring.txt: missing beside a stamp, or a settings file it names
+- .repo-context/harness-wiring.txt: missing beside a stamp, or a settings file it names
   that cannot be read, is incomplete; a malformed row, an unknown kind, an
   unsafe path, a settings file that is not a JSON object, or an
   .agents/hooks.json row that does not decode (merge-settings'
@@ -180,7 +184,7 @@ def check_stamp(T: Path, stamp: dict[str, str], tombs: list[str], owned: list[st
             out("F", f"{drel}: reached through the link {link}; not hashed (doctor never follows a link out of the repo)")
             continue
         if not present:
-            out("F", f"missing: {drel} (stamped; run update to restore it, or tombstone its unit in .harness-retired.txt)")
+            out("F", f"missing: {drel} (stamped; run update to restore it, or tombstone its unit in .repo-context/harness-retired.txt)")
             continue
         if not isfile:
             out("F", f"{drel}: stamped as a file, found {'a directory' if p.is_dir() else 'something else'}")
@@ -197,7 +201,7 @@ def check_stamp(T: Path, stamp: dict[str, str], tombs: list[str], owned: list[st
     if stamp:
         out("P", f"{match} stamped file(s) match the stamp")
     for t in sorted(retired):
-        out("I", f"retired: {t} (tombstoned in .harness-retired.txt; update never lays it again)")
+        out("I", f"retired: {t} (tombstoned in .repo-context/harness-retired.txt; update never lays it again)")
 
 
 CONFLICT_ROOTS = (".agents", ".claude", ".codex")
@@ -604,16 +608,18 @@ def load_json(p: Path):
 
 
 def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
-    W = T / ".harness-wiring.txt"
-    if W.is_symlink():
-        out("F", f".harness-wiring.txt is a link (-> {os.readlink(W)}); not read")
+    WREL = fu.state_rel("wiring")
+    W = T / WREL
+    wlink = linked_part(T, WREL)
+    if wlink is not None:
+        out("F", f"{WREL} is reached through the link {wlink} (-> {os.readlink(T / wlink)}); not read")
         return
     if not W.is_file():
         if stamped:
-            incomplete("wiring record", "no .harness-wiring.txt beside the stamp: what the installer wired outside the stamp "
+            incomplete("wiring record", f"no {WREL} beside the stamp: what the installer wired outside the stamp "
                        "is not checked (run update)")
         else:
-            out("W", "no .harness-wiring.txt: what the installer wired outside the stamp cannot be checked (run update)")
+            out("W", f"no {WREL}: what the installer wired outside the stamp cannot be checked (run update)")
         return
     docs = dict(docs)  # check_settings' parsed documents (None: reported there)
     bad = good = 0
@@ -622,13 +628,13 @@ def check_wiring(T: Path, stamped: bool, docs: dict[str, object]) -> None:
     try:
         rows = fu.read_lines(W)
     except OSError as e:
-        incomplete("wiring record", f".harness-wiring.txt cannot be read ({e}); what the installer wired is not checked")
+        incomplete("wiring record", f"{WREL} cannot be read ({e}); what the installer wired is not checked")
         return
     for n, line in enumerate(rows, 1):
         if not line.strip() or line.startswith("#"):
             continue
         r = line.split("\t")
-        at = f".harness-wiring.txt:{n}"
+        at = f"{WREL}:{n}"
         if len(r) != 3 or not r[1] or not r[2]:
             out("F", f"{at}: malformed row {line!r} (want <kind><TAB><path><TAB><value>)")
             bad += 1
@@ -935,7 +941,7 @@ def valid_stamp(p: Path) -> dict[str, str]:
             continue
         path, tab, digest = line.partition("\t")
         if not tab or unsafe(path) or not DIGEST.fullmatch(digest):
-            out("F", f".harness-manifest.txt:{n}: invalid stamp row {line!r} (want <relative path><TAB><64-hex sha256>); not counted")
+            out("F", f"{fu.state_rel('manifest')}:{n}: invalid stamp row {line!r} (want <relative path><TAB><64-hex sha256>); not counted")
             continue
         rows[path] = digest
     return rows
@@ -945,14 +951,24 @@ def valid_stamp(p: Path) -> dict[str, str]:
 def main(target: str, plugin: str, layout: str) -> int:
     T, P = Path(target), Path(plugin)
     AS = T / ".agents" / "skills"
-    STAMP = T / ".harness-manifest.txt"
+    SREL, RREL, PREL = fu.state_rel("manifest"), fu.state_rel("retired"), fu.state_rel("pending")
+    STAMP = T / SREL
     SETTINGS = T / ".repo-context" / "harness-settings.txt"
+    slink_stamp = linked_part(T, SREL)
+    stamp_ok = slink_stamp is None and STAMP.is_file()
+    legacy = fu.legacy_state(T)
+    plink = linked_part(T, PREL)
+    if plink is not None:
+        out("F", f"{PREL} is reached through the link {plink} (-> {os.readlink(T / plink)}); not read")
+    elif os.path.lexists(T / PREL) and not (T / PREL).is_file():
+        out("F", f"{PREL} is not a regular file; move or remove it")
     tombs: list[str] = []
-    rlink = linked_part(T, ".harness-retired.txt")
+    rlink = linked_part(T, RREL)
     if rlink is not None:
-        out("F", f".harness-retired.txt is a link (-> {os.readlink(T / rlink)}); not read, so no unit counts as retired")
+        out("F", f"{RREL} is reached through the link {rlink} (-> {os.readlink(T / rlink)}); not read, "
+                 "so no unit counts as retired")
     else:
-        tombs = fu.tombstones(T / ".harness-retired.txt")
+        tombs = fu.tombstones(T / RREL)
     owned: list[str] = []
     owned_ok = True
     slink = linked_part(T, ".repo-context/harness-settings.txt")
@@ -967,14 +983,24 @@ def main(target: str, plugin: str, layout: str) -> int:
             out("F", f".repo-context/harness-settings.txt: {e}; the repo-owned checks use no entries")
     else:
         out("W", ".repo-context/harness-settings.txt absent: no repo-owned units known (run update)")
-    if not STAMP.is_file() or STAMP.is_symlink():
-        out("F", "no .harness-manifest.txt (or it is a link): adopt has not run here, so no stamped file can be checked (run adopt)")
-        stamp: dict[str, str] = {}
+    stamp: dict[str, str] = {}
+    if slink_stamp is not None:
+        out("F", f"{SREL} is reached through the link {slink_stamp} (-> {os.readlink(T / slink_stamp)}); "
+                 "not read, so no stamped file can be checked")
+    elif not stamp_ok and fu.legacy_rel("manifest") in legacy:
+        out("F", f"legacy root harness record(s) {', '.join(legacy)} and no {SREL}: run update, which moves "
+                 "them into .repo-context/; no stamped file is checked until then")
+    elif not stamp_ok:
+        out("F", f"no {SREL}: adopt has not run here, so no stamped file can be checked (run adopt)")
     else:
         stamp = valid_stamp(STAMP)
         if not stamp:
-            out("F", ".harness-manifest.txt holds no `<path><TAB><sha256>` entry: no stamped file can be checked (run update)")
+            out("F", f"{SREL} holds no `<path><TAB><sha256>` entry: no stamped file can be checked (run update)")
         check_stamp(T, stamp, tombs, owned)
+    if legacy and (stamp_ok or fu.legacy_rel("manifest") not in legacy):
+        out("F", f"stray legacy root harness record(s) {', '.join(legacy)}: the records now live in .repo-context/; "
+                 "run update to move each one that has no .repo-context/ copy, and delete a root copy that has one "
+                 "(after merging any entries it alone holds)")
     check_conflicts(T)
     check_owned(T, AS, stamp, owned, tombs, owned_ok)
     check_view(T, AS, layout)
@@ -982,7 +1008,7 @@ def main(target: str, plugin: str, layout: str) -> int:
         check_routes(T, AS, stamp, owned)
     docs = check_settings(T)
     check_hooks(T, stamp, docs)
-    check_wiring(T, STAMP.is_file() and not STAMP.is_symlink(), docs)
+    check_wiring(T, stamp_ok, docs)
     check_mirror(T, P)
     return 0
 

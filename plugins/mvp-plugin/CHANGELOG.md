@@ -3,6 +3,12 @@
 All notable changes to `mvp-plugin` are documented here.
 This project follows semantic versioning based on observable effects on adopted repositories.
 
+## [Unreleased]
+
+### Changed
+
+- **Harness records move into `.repo-context/` (breaking — migration note):** The installer's records now live beside `.repo-context/harness-settings.txt` as `.repo-context/harness-manifest.txt`, `harness-wiring.txt`, `harness-retired.txt` and (during an interrupted update) `harness-pending.txt`; adopted repositories keep no `.harness-*.txt` file in the root. Run `/mvp-plugin:update`: it moves each root `.harness-*.txt` into `.repo-context/` with its content unchanged (an interrupted 1.1 update's pending record included), and refuses, changing nothing, when a root copy and a `.repo-context/` copy of the same record both exist or `.repo-context` is a link. Until then `doctor` fails naming the root files, and `fork` and `--remove` ask for the update first. Commit the moved files.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

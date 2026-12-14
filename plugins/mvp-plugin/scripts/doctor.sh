@@ -18,6 +18,7 @@
 # it, left unread; a linked .gitmodules (the workshop marker) is a FAIL too.
 #
 # Checks: plugin per tool and DUPLICATE skill loading (this machine only); the
+# installer's records in .repo-context/ (a legacy root .harness-*.txt fails); the
 # stamp, update conflicts, repo-owned and declared-name collisions, the Claude
 # view, routes.md Replaces lines, the hook settings files (strict JSON, portable
 # hook commands), hook launchers (executable; an edited one still parses), the
@@ -324,8 +325,8 @@ if [ ! -L "$TARGET/.delegation" ] && { [ ! -d "$TARGET/.delegation" ] || { [ -x 
 fi
 
 # 7. Update available.
-STAMP="$TARGET/.harness-manifest.txt"; NEWM="$HP_PLUGIN_DIR/template/harness-manifest.txt"
-if [ -f "$STAMP" ] && [ ! -L "$STAMP" ] && [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM"; then W "residue update available — run update"; fi
+STAMP="$TARGET/.repo-context/harness-manifest.txt"; NEWM="$HP_PLUGIN_DIR/template/harness-manifest.txt"
+if ! linked_at .repo-context/harness-manifest.txt >/dev/null && [ -f "$STAMP" ] && [ -f "$NEWM" ] && ! cmp -s "$STAMP" "$NEWM"; then W "residue update available — run update"; fi
 [ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && I "plugin build: $(grep -E '^(plugin-version|source-commit)' "$HP_PLUGIN_DIR/publish-info.txt" | cut -f2 | paste -sd' ' -)"
 
 printf '#### doctor: %s pass, %s warn, %s fail, %s incomplete\n' "$pass" "$warn" "$fail" "${#incomplete[@]}"

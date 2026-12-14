@@ -39,10 +39,15 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
    - Copies the template: the skill payload into `.agents/skills`, the Claude
      hooks and `settings.json` wiring, `CLAUDE.md`, `AGENTS.md`, and the Codex
      residue (`config.toml`, hooks, `hooks.json`, `rules/default.rules`). A unit
-     listed in `.harness-retired.txt` is never laid again. Anything the repo
+     listed in `.repo-context/harness-retired.txt` is never laid again. Anything the repo
      already owns is preserved via a three-way merge (base = last-installed
-     hash in `.harness-manifest.txt`); a file changed both locally and upstream
+     hash in `.repo-context/harness-manifest.txt`); a file changed both locally and upstream
      is kept and the new one lands beside it as `<file>.template-new`.
+     The installer keeps its records in `.repo-context/`; a repository adopted
+     by release 1.1 or earlier has them in the root as `.harness-*.txt`, and
+     the installer moves each one into `.repo-context/` (it refuses, changing
+     nothing, when a root copy and a `.repo-context/` copy of one record both
+     exist, or when `.repo-context` is a link).
    - Lays, where absent: the project-overlay skeletons, `GLOSSARY.md`,
      `coding-style.md` and `harness-settings.txt` (with `upstream`) under
      `.repo-context/`, and the router's `routes.md` in the `mvp-mode` skill
@@ -58,7 +63,7 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
      marketplace) and recommends the marketplace in `.claude/settings.json`
      (`extraKnownMarketplaces`) so teammates are prompted to install. The links,
      the marketplace file and the `.gitignore` block it creates are recorded in
-     `.harness-wiring.txt`, as is each hook entry and key it adds to either
+     `.repo-context/harness-wiring.txt`, as is each hook entry and key it adds to either
      tool's settings file (`settings-hook`, `settings-key` rows). A recorded
      entry the repo later removes stays removed: reruns do not add it back.
 
@@ -89,8 +94,8 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
 
 4. **Review.** Present `.repo-context/adoption-report.md` and stop. Do not
    commit or `git add`; let the user review first. Remind them to commit the
-   whole result including `.harness-manifest.txt` (the merge base for
-   `update`) and `.harness-wiring.txt`: **teammates get the skills, hooks and
+   whole result including `.repo-context/harness-manifest.txt` (the merge base
+   for `update`) and `.repo-context/harness-wiring.txt`: **teammates get the skills, hooks and
    the overlay only from that commit.** A teammate installs the plugin only for `adopt`, `update` and
    `doctor` (Claude Code prompts from `extraKnownMarketplaces`; Codex reads
    `.agents/plugins/marketplace.json`), which works once the marketplace repo
