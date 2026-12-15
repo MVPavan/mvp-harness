@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Open an issue in coding-ritual
+    url: https://github.com/MVPavan/coding-ritual/issues/new
+    about: All bug reports, feature requests, and questions for mvp-plugin and mvp-harness are tracked in MVPavan/coding-ritual.

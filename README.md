@@ -57,7 +57,7 @@ tests: [`plugins/mvp-plugin/README.md`](plugins/mvp-plugin/README.md).
 
 ```
 mvp-harness/
-├── .claude-plugin/marketplace.json      # Claude Code catalog: all three plugins
+├── .claude-plugin/marketplace.json      # Claude Code catalog: both plugins
 ├── .agents/plugins/marketplace.json     # Codex catalog: mvp-plugin
 └── plugins/
     ├── mvp-plugin/                      # .claude-plugin/ + .codex-plugin/ manifests, skills/ (adopt, update, doctor), template/ (what adopt lays)
@@ -67,3 +67,16 @@ mvp-harness/
 Each plugin is referenced in-tree: `"source": "./plugins/<name>"` in the Claude
 Code catalog; `{"source": "local", "path": "./plugins/mvp-plugin"}` in the Codex
 catalog.
+
+## Issues & Contributing
+
+All issues, feature requests, and skill/playbook/`AGENTS.md` pull requests are
+tracked in **[`MVPavan/coding-ritual`](https://github.com/MVPavan/coding-ritual)**
+(the source workshop that publishes `mvp-plugin`).
+
+- **Never edit `plugins/mvp-plugin/template/` directly** — it is generated build
+  output overwritten on each publish from `coding-ritual`.
+- **Direct PRs here** are only for this repo's own plugin scripts
+  (`plugins/mvp-plugin/scripts/`), plugin-owned skills (`adopt`, `update`,
+  `doctor`), or `plugins/code-intel/`. Open the issue in `coding-ritual` first
+  when discussing larger changes.
