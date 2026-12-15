@@ -45,14 +45,14 @@ Reframe problems as opportunities using the "How Might We..." format:
 
 ### First Principles Thinking
 
-Break the idea down to its fundamental truths, then rebuild from there:
+Strip a stuck or premise-heavy choice down to verified parts and binding boundaries, test the assumptions holding it up, assemble distinct options, and design the cheapest check that separates them:
 
-1. **What do we know is true?** (not assumed, not conventional — actually true)
-2. **What are we assuming?** List every assumption, even the ones that feel obvious
-3. **Which assumptions can we challenge?** For each, ask: "Is this actually a law of physics, or just how it's been done?"
-4. **Rebuild from the truths.** If you only had the fundamental truths, what would you build?
+1. **Separate breakdown from solutions.** Break the problem into its smallest load-bearing parts and how they connect before judging or proposing designs; stop splitting once finer pieces add no clarity to the choice. If a broader aim surfaces, note it as a hypothesis and keep the stated goal intact unless the owner approves changing it.
+2. **Rank, classify, and invert premises.** Order the key premises by how heavily the choice rests on them. For each one, cite its evidence, label it *verified fact*, *convention*, or *unknown* (checking primary sources where available; anything unverified stays *unknown*), and spell out what changes if it is removed or flipped. Treating a requirement, safety boundary, or approved contract as worth examining never relaxes it without authorization.
+3. **Reassemble distinct options.** Build up to three structurally different candidates from the verified parts and binding boundaries — never invent extras to hit a count. For each candidate, name the convention it breaks (or `none` for an evidence-supported baseline), the facts backing it, its main way to fail, and any new assumption it relies on. Retain the current approach when the evidence favors it; a different design earns no credit merely for being different.
+4. **Specify the cheapest separating test.** For each candidate still in play, spell out the smallest affordable check of its pivotal assumption: what to do, what to observe, the cutoff that rules it out, the outcome that keeps it alive, what either result teaches, and which premise to re-examine if every candidate fails. Clearing one check does not validate the whole design. Authorized runs that settle a question follow the parent skill's `prototype` route; propose any check that needs fresh authority.
 
-**Best for:** Breaking out of incremental thinking. When every idea feels like a small improvement on the status quo.
+**Best for:** Breaking out of incremental thinking or repeated dead ends when a consequential choice rests on a suspect premise or convention.
 
 ### Jobs to Be Done (JTBD)
 

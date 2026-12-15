@@ -3,11 +3,12 @@
 All notable changes to `mvp-plugin` are documented here.
 This project follows semantic versioning based on observable effects on adopted repositories.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-15
 
 ### Changed
 
 - **Harness records move into `.repo-context/` (breaking — migration note):** The installer's records now live beside `.repo-context/harness-settings.txt` as `.repo-context/harness-manifest.txt`, `harness-wiring.txt`, `harness-retired.txt` and (during an interrupted update) `harness-pending.txt`; adopted repositories keep no `.harness-*.txt` file in the root. Run `/mvp-plugin:update`: it moves each root `.harness-*.txt` into `.repo-context/` with its content unchanged (an interrupted 1.1 update's pending record included), and refuses, changing nothing, when a root copy and a `.repo-context/` copy of the same record both exist or `.repo-context` is a link. Until then `doctor` fails naming the root files, and `fork` and `--remove` ask for the update first. Commit the moved files.
+- **Sharper First Principles lens in `settle-open-questions`:** Upgraded the optional `First Principles Thinking` section in `settle-open-questions/references/frameworks.md` with a four-step procedure: separate problem breakdown from solutions (keeping any suspected deeper aim as a hypothesis), rank/classify/invert material premises from primary evidence, build up to three structurally distinct options naming challenged conventions with a novelty guard, and define per-candidate discriminating test criteria with a fallback premise to revisit if all fail.
 
 ## [1.1.0] - 2026-12-13
 
