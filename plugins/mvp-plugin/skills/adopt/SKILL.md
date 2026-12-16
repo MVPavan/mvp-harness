@@ -104,3 +104,8 @@ through its `.claude/skills` view). This plugin itself carries only `adopt`,
 
 If the installer warns that `bd` is missing, tell the user to run
 `npm i -g @beads/bd`, then re-run this command.
+
+If adoption or later harness use hits a failure worth reporting back to the
+workshop, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.sh" --reproducer`
+(Codex: `<plugin-root>/scripts/doctor.sh --reproducer`) to print a sanitized
+YAML reproducer template for human review — nothing is exported automatically.

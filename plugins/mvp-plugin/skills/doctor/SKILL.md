@@ -93,3 +93,30 @@ Checks worth knowing about:
   the block, leaving the block as it is.
 - **Residue version** — `.repo-context/harness-manifest.txt` vs the plugin's template
   manifest; behind means `update` is available.
+
+## Returning a failure as a reproducer
+
+When an adopted repository hits a harness bug or routing failure you want to
+report back to the workshop, generate a sanitized, human-reviewable YAML
+reproducer template on stdout (read-only; writes nothing and exports nothing
+automatically):
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.sh" --reproducer
+```
+
+(Codex: `<plugin-root>/scripts/doctor.sh --reproducer`.)
+
+It pre-fills the installed plugin version, OS/tool versions, and scrubbed
+`FAIL`/`WARN`/`INCOMPLETE` lines (with local paths, remotes, and external link
+targets redacted to `<REPO>`, `<HOME>`, `<REMOTE>`, and `<LINK_TARGET>`). Review
+every line before handing it back manually (for example in an issue or PR on the
+`upstream` repository listed in `.repo-context/harness-settings.txt`):
+
+- Set `id` to `YYYY-MM-DD-<kebab-slug>` matching the reproducer folder name.
+- Replace every `TODO:` placeholder (`runtime`, `request`, `observed`,
+  `expected`, and `notes` — or omit `notes` if not needed).
+- Choose `kind`: for `deterministic`, set `check` to a relative executable
+  script inside the reproducer folder (e.g. `check.sh`); for `behavioral`, leave
+  `check: null`.
+- Remove any remaining project-specific names or secrets.

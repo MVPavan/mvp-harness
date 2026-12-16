@@ -26,10 +26,22 @@
 # pointer in .agents/skills (skill-catalog.py --pointers-only, naming file:line);
 # Codex hook trust; beads; the overlay filled; the delegation roster; update
 # available.
+#
+# Optional mode: `doctor.sh --reproducer` prints a sanitized, human-reviewable
+# YAML reproducer template to stdout (read-only; writes nothing, exports nothing).
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
+
+REPRODUCER=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --reproducer) REPRODUCER=1 ;;
+    *) printf 'usage: doctor.sh [--reproducer]\n' >&2; exit 2 ;;
+  esac
+  shift
+done
 
 # No Python doctor starts imports from the target, the working directory or an
 # inherited PYTHONPATH, or writes bytecode (see the header).
@@ -69,6 +81,314 @@ readable(){
   F "$1 is reached through the link $l (-> $(readlink "$TARGET/$l")); not read (doctor never follows a link)"
   return 1
 }
+
+if [ "$REPRODUCER" -eq 1 ]; then
+  if hp_is_workshop "$TARGET" 2>/dev/null && [ -z "$HP_WORKSHOP_LINK" ]; then
+    printf '  SKIP  %s is the workshop (it publishes the plugin): doctor --reproducer runs in adopted repos\n' "$TARGET" >&2
+    exit 2
+  fi
+  if ! python3 -c '' 2>/dev/null; then
+    printf 'doctor --reproducer: python3 is required\n' >&2
+    exit 3
+  fi
+  pub_ver="unknown"; pub_sha=""
+  if [ -f "$HP_PLUGIN_DIR/publish-info.txt" ] && [ ! -L "$HP_PLUGIN_DIR/publish-info.txt" ]; then
+    pub_ver="$(sed -n 's/^plugin-version	//p' "$HP_PLUGIN_DIR/publish-info.txt" | head -n1)"
+    pub_sha="$(sed -n 's/^source-commit	//p' "$HP_PLUGIN_DIR/publish-info.txt" | head -n1)"
+    [ -n "$pub_ver" ] || pub_ver="unknown"
+  fi
+  bd_ver="absent"
+  if command -v bd >/dev/null 2>&1; then
+    bd_ver="$(bd version 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)"
+    [ -n "$bd_ver" ] || bd_ver="present"
+  fi
+  py_ver="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}")' 2>/dev/null || printf 'unknown')"
+  os_name="$(uname -s 2>/dev/null || printf 'unknown')"
+  utc_day="$(date -u +%Y-%m-%d 2>/dev/null || printf 'YYYY-MM-DD')"
+  REPRO_TARGET="$TARGET" REPRO_HOME="${HOME:-}" REPRO_SCRIPT="$SCRIPT_DIR/doctor.sh" \
+    REPRO_PLUGIN="$HP_PLUGIN_DIR" REPRO_PUB_VER="$pub_ver" REPRO_PUB_SHA="$pub_sha" \
+    REPRO_OS="$os_name" REPRO_BASH="${BASH_VERSION:-unknown}" REPRO_PY="$py_ver" \
+    REPRO_BD="$bd_ver" REPRO_DAY="$utc_day" \
+    python3 - <<'PY'
+import json, os, re, subprocess, sys
+
+def q(s):
+    return json.dumps(s, ensure_ascii=False)
+
+target = os.environ.get("REPRO_TARGET", "")
+home = os.environ.get("REPRO_HOME", "")
+child_env = dict(os.environ)
+child_env["CLAUDE_PLUGIN_ROOT"] = os.environ.get("REPRO_PLUGIN", "")
+child_env["CLAUDE_PROJECT_DIR"] = target
+proc = subprocess.run(
+    ["bash", os.environ["REPRO_SCRIPT"]],
+    env=child_env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    errors="replace",
+    check=False,
+)
+doc_rc = proc.returncode
+
+repls = []
+seen_vals = set()
+for val, tok in ((target, "<REPO>"), (home, "<HOME>")):
+    if not val:
+        continue
+    norm = val.rstrip("/\\")
+    if norm and norm not in seen_vals:
+        seen_vals.add(norm)
+        repls.append((norm, tok))
+    try:
+        rp = os.path.realpath(val).rstrip("/\\")
+        if rp and rp not in seen_vals:
+            seen_vals.add(rp)
+            repls.append((rp, tok))
+    except OSError:
+        pass
+# Longest first so <REPO> inside <HOME> becomes <REPO>, not <HOME>/...
+repls.sort(key=lambda pair: len(pair[0]), reverse=True)
+# Precompile overlapping root matchers (with trailing path/delimiter boundaries)
+# plus URL and SCP start matchers for interval-based remote/root redaction.
+repl_pats = [
+    (re.compile(r"(?=(" + re.escape(val) + r"(?=$|[/\\\s\"',;:)\]\}>@#?])))"), tok)
+    for val, tok in repls
+]
+URL_START_RE = re.compile(r"(?:git\+)?(?:https?|ssh|git|file)://")
+SCP_START_RE = re.compile(r"(?:(?<=\\[tnr])|(?<![A-Za-z0-9_.\\-]))[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+:")
+
+def _is_safe_view_link(dest):
+    if dest == "../.agents/skills":
+        return True
+    prefix = "../../.agents/skills/"
+    if dest.startswith(prefix):
+        name = dest[len(prefix):]
+        return bool(name) and name not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._-]+", name) is not None
+    return False
+
+def _scrub_dest(dest):
+    return dest if _is_safe_view_link(dest) else "<LINK_TARGET>"
+
+def _find_root_spans(s):
+    all_cands = []
+    spans = []
+    for pat, tok in repl_pats:
+        for m in pat.finditer(s):
+            rs, re_ = m.start(1), m.end(1)
+            all_cands.append((rs, re_, tok))
+            if rs == 0 or s[rs - 1] in ' \t\r\n"\'([{:;=,/' or (rs >= 2 and s[rs - 2 : rs] == "\\t"):
+                spans.append((rs, re_, tok))
+    # Also retain any candidate that strictly overlaps an already recognized root span
+    # (e.g. a normalized crossing-overlap path where the second root starts right after a path segment).
+    changed = True
+    while changed:
+        changed = False
+        for cand in all_cands:
+            if cand in spans:
+                continue
+            cs, ce, _ = cand
+            if any(rs < ce and cs < re_ for rs, re_, _ in spans):
+                spans.append(cand)
+                changed = True
+    return spans
+
+def _extend_remote(s, pos, root_spans):
+    end = pos
+    floor_end = pos
+    n = len(s)
+    while end < n:
+        if s[end] not in ' \t\r\n"<>':
+            end += 1
+            continue
+        bridged = end
+        for rs, re_, _ in root_spans:
+            if pos <= rs <= end < re_ and re_ > bridged:
+                bridged = re_
+        for val, _ in repls:
+            idx = pos
+            vlen = len(val)
+            while idx <= end:
+                rs = s.find(val, idx)
+                if rs == -1 or rs > end:
+                    break
+                re_ = rs + vlen
+                if re_ > bridged and (re_ == n or s[re_] in '/\\ \t\r\n"\',;:)]}>@#?'):
+                    bridged = re_
+                idx = rs + 1
+        if bridged > end:
+            end = bridged
+            if bridged > floor_end:
+                floor_end = bridged
+            continue
+        break
+    return end, floor_end
+
+def _trim_remote_end(s, start, end, floor_end):
+    while end > floor_end and end > start:
+        ch = s[end - 1]
+        if ch not in ".,;:)]}>\"'":
+            break
+        if ch == ")" and s[start:end].count("(") >= s[start:end].count(")"):
+            break
+        end -= 1
+    return end
+
+_LINK_RULES = (
+    (
+        re.compile(r"\(-> .+\)(?=(?:; (?:the Claude view|not read|its harness block|its state|the mirror state)|: the workshop marker))"),
+        lambda _m: "(-> <LINK_TARGET>)",
+    ),
+    (
+        re.compile(r"(is a link to )(.+)(; skill-layout\.txt\b)"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3),
+    ),
+    (
+        re.compile(r"(Claude view: \.claude/skills(?:/[^\n]+?)? -> )(.+)(, not (?:\.\./\.agents/skills \(skill-layout\.txt: dir\)|\.\./\.\./\.agents/skills/[^\n]+)$)"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3),
+    ),
+    (
+        re.compile(r"(wiring: link .+? -> )(.+)(, recorded -> )(.+)$"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3) + _scrub_dest(m.group(4)),
+    ),
+    (
+        re.compile(r"(wiring: link .+? -> )(.+)( is gone(?: \(a real entry is there\))?: run update$)"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3),
+    ),
+    (
+        re.compile(r"(linked entry .+? -> )(.+)( — not read \(--contained follows no link\)$)"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3),
+    ),
+    (
+        re.compile(r"(linked entry .+? -> )(.+)$"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)),
+    ),
+    (
+        re.compile(r"(dangling link: .+? -> )(.+)(\s+\(\.agents/skills is missing\)$)"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3),
+    ),
+    (
+        re.compile(r"(dangling link: .+? -> )(.+)$"),
+        lambda m: m.group(1) + _scrub_dest(m.group(2)),
+    ),
+)
+
+def scrub(line):
+    s = line.strip()
+    # 1. Redact structured symlink-target diagnostics first (targets may contain spaces, parens, commas, semicolons).
+    matched_link = False
+    for pat, repl in _LINK_RULES:
+        s2, n = pat.subn(repl, s)
+        if n:
+            s = s2
+            matched_link = True
+            break
+    if not matched_link:
+        s = re.sub(r"\(-> [^)]+\)", "(-> <LINK_TARGET>)", s)
+        s = re.sub(
+            r"(?<!\()(->\s+)(.+?)(\): run update$|, not\b|;|$)",
+            lambda m: m.group(1) + _scrub_dest(m.group(2)) + m.group(3),
+            s,
+        )
+    # 2. Interval-based remote and local-root redaction:
+    #    - Locate all (possibly overlapping) local-root spans first so remotes can bridge
+    #      spaced or overlapping roots without splitting, and so SCP/URL matches starting
+    #      inside a recognized local root cannot tear it apart.
+    #    - Accept non-overlapping remote spans first (earliest start, longest end), then
+    #      accept remaining non-overlapping local-root spans (longest first).
+    root_spans = _find_root_spans(s)
+    raw_remotes = []
+    for m in URL_START_RE.finditer(s):
+        if any(rs < m.start() < re_ for rs, re_, _ in root_spans):
+            continue
+        body_end, floor_end = _extend_remote(s, m.end(), root_spans)
+        if body_end > m.end():
+            end = _trim_remote_end(s, m.start(), body_end, floor_end)
+            if end > m.end():
+                raw_remotes.append((m.start(), end, "<REMOTE>"))
+    for m in SCP_START_RE.finditer(s):
+        if any(rs <= m.start() < re_ for rs, re_, _ in root_spans):
+            continue
+        body_end, floor_end = _extend_remote(s, m.end(), root_spans)
+        if body_end > m.end():
+            end = _trim_remote_end(s, m.start(), body_end, floor_end)
+            if end > m.end():
+                raw_remotes.append((m.start(), end, "<REMOTE>"))
+    accepted_remotes = []
+    for rs, re_, tok in sorted(raw_remotes, key=lambda x: (x[0], -x[1])):
+        if not any(rs < ae and as_ < re_ for as_, ae, _ in accepted_remotes):
+            accepted_remotes.append((rs, re_, tok))
+    rem_roots = [
+        (rs, re_, tok)
+        for rs, re_, tok in root_spans
+        if not any(rs < ae and as_ < re_ for as_, ae, _ in accepted_remotes)
+    ]
+    merged_roots = []
+    for rs, re_, tok in sorted(rem_roots, key=lambda x: (x[0], -x[1])):
+        if merged_roots and rs < merged_roots[len(merged_roots) - 1][1]:
+            ps, pe, ptok = merged_roots[len(merged_roots) - 1]
+            ntok = "<REPO>" if (ptok == "<REPO>" or tok == "<REPO>") else ptok
+            merged_roots[len(merged_roots) - 1] = (ps, max(pe, re_), ntok)
+        else:
+            merged_roots.append((rs, re_, tok))
+    accepted = sorted(accepted_remotes + merged_roots, key=lambda x: x[0])
+    if accepted:
+        out = []
+        cur = 0
+        for rs, re_, tok in accepted:
+            out.append(s[cur:rs])
+            out.append(tok)
+            cur = re_
+        out.append(s[cur:])
+        s = "".join(out)
+    # 3. Scrub any remaining generic /home/<user>, /Users/<user>, or Windows Users paths.
+    s = re.sub(r"(?<![A-Za-z0-9_.-])/(?:home|Users)/[A-Za-z0-9_.-]+", "<HOME>", s)
+    s = re.sub(r"[A-Za-z]:\\Users\\[^\\\s]+", "<HOME>", s)
+    return s
+
+summary = []
+for raw in proc.stdout.splitlines():
+    st = raw.strip()
+    if st.startswith(("FAIL  ", "INCOMPLETE  ", "WARN  ")):
+        summary.append(scrub(st))
+
+pver = os.environ.get("REPRO_PUB_VER", "unknown")
+psha = os.environ.get("REPRO_PUB_SHA", "")
+ver_str = f"{pver} ({psha})" if psha else pver
+day = os.environ.get("REPRO_DAY", "YYYY-MM-DD")
+
+lines = [
+    "# Human-reviewed adopter failure reproducer (generated read-only by doctor.sh --reproducer).",
+    "# Nothing was written or exported. Review every line, replace all TODO fields,",
+    "# scrub any remaining project-specific names or secrets, and hand back manually",
+    "# (e.g. an issue or PR on the upstream repo listed in .repo-context/harness-settings.txt).",
+    f"id: {day}-short-slug",
+    "status: open",
+    f"plugin_version: {q(ver_str)}",
+    f"runtime: {q('TODO: claude-code | codex | antigravity | installer | doctor')}",
+    "kind: deterministic  # or: behavioral",
+    f"request: {q('TODO: exact command, slash skill, or prompt that triggered the failure')}",
+    f"observed: {q('TODO: what actually happened (exit code, output, or agent action)')}",
+    f"expected: {q('TODO: expected artifact, exit code, or behavior')}",
+    "check: null  # for kind: deterministic, set to e.g. check.sh inside the reproducer folder",
+    "environment:",
+    f"  os: {q(os.environ.get('REPRO_OS', 'unknown'))}",
+    f"  bash: {q(os.environ.get('REPRO_BASH', 'unknown'))}",
+    f"  python: {q(os.environ.get('REPRO_PY', 'unknown'))}",
+    f"  bd: {q(os.environ.get('REPRO_BD', 'absent'))}",
+    f"  doctor_exit: {int(doc_rc)}",
+]
+if summary:
+    lines.append("doctor_summary:")
+    for item in summary:
+        lines.append(f"  - {q(item)}")
+else:
+    lines.append("doctor_summary: []")
+lines.append(f"notes: {q('TODO: optional sanitized context; remove any repo-specific names')}")
+sys.stdout.write("\n".join(lines) + "\n")
+PY
+  exit $?
+fi
 
 printf '#### mvp-plugin doctor — %s\n' "$TARGET"
 if hp_is_workshop "$TARGET" 2>/dev/null; then
@@ -141,7 +461,7 @@ if [ "$PY_OK" -eq 1 ]; then
       '') ;;
       *) F "doctor-check: $line" ;;
     esac
-  done <<< "$dc_out"
+  done < <(printf '%s\n' "$dc_out")
   [ "$dc_rc" -eq 0 ] || F "doctor-check.py exited $dc_rc: the stamp, view, routes, wiring and mirror checks did not all run"
 fi
 
@@ -161,7 +481,7 @@ elif [ "$PY_OK" -eq 1 ]; then
       'FAIL '*) F "broken pointer: ${line#FAIL }"; n_bad=$((n_bad+1)) ;;
       'MIGRATE '*) W "migrate: ${line#MIGRATE }" ;;
     esac
-  done <<< "$cat_out"
+  done < <(printf '%s\n' "$cat_out")
   if [ "$cat_rc" -eq 0 ] && [ "$no_yaml" -eq 0 ]; then P "skill pointers in .agents/skills resolve (skill-catalog.py --pointers-only)"
   elif [ "$cat_rc" -ne 0 ] && [ "$n_bad" -eq 0 ] && [ "$no_yaml" -eq 0 ]; then F "skill-catalog.py --pointers-only exited $cat_rc without naming a failure: $(printf '%s' "$cat_out" | tail -n1)"; fi
 fi
@@ -201,7 +521,7 @@ if [ -f "$TARGET/.codex/hooks.json" ] && [ "$PY_OK" -eq 1 ] && command -v codex 
   # Codex runs repo hooks only once the user has reviewed and trusted them; the
   # trust record lives in the user's codex config. Best-effort detection.
   trust="$(codex_trust "$TARGET" "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null || echo unknown)"
-  read -r trust_level trust_hooks n_hooks <<< "$trust"; trust_hooks="${trust_hooks:-0}"; n_hooks="${n_hooks:-?}"
+  read -r trust_level trust_hooks n_hooks < <(printf '%s\n' "$trust"); trust_hooks="${trust_hooks:-0}"; n_hooks="${n_hooks:-?}"
   case "$trust_level" in
     trusted) P "codex: project trust_level=trusted" ;;
     unset)   W "codex: this project has no trust_level in codex config — open the repo in codex and accept the trust prompt" ;;
@@ -290,11 +610,11 @@ elif [ ! -f "$MODELS_PY" ]; then
 else
   r_out="$(python3 "$MODELS_PY" --root "$TARGET" roster --shape 2>&1)"; r_rc=$?
   r_bad="$(printf '%s\n' "$r_out" | grep -E '^[^#].*: FAIL: |^error: ' || true)"
-  read -r r_hdr r_ok <<< "$(printf '%s\n' "$r_out" | parse_models_ok '# roster: ' '^[A-Za-z0-9_-]+: ok: ')"
+  read -r r_hdr r_ok < <(printf '%s\n' "$r_out" | parse_models_ok '# roster: ' '^[A-Za-z0-9_-]+: ok: ')
   if [ "$r_rc" -eq 0 ] && [ "$r_hdr" -eq 1 ] && [ "$r_ok" -ge 1 ]; then
     P "delegation roster valid ($r_ok row(s) ok; models.py roster --shape)"
   elif [ "$r_rc" -eq 1 ] && [ -n "$r_bad" ]; then
-    while IFS= read -r line; do F "delegation roster: ${line#error: }"; done <<< "$r_bad"
+    while IFS= read -r line; do [ -n "$line" ] && F "delegation roster: ${line#error: }"; done < <(printf '%s\n' "$r_bad")
   else
     N "delegation roster" "delegation roster not validated: models.py roster --shape exited $r_rc: $(printf '%s' "$r_out" | tail -n1)"
   fi
@@ -317,11 +637,11 @@ if [ ! -L "$TARGET/.delegation" ] && { [ ! -d "$TARGET/.delegation" ] || { [ -x 
   else
     c_out="$(python3 "$MODELS_PY" --root "$TARGET" councils --shape 2>&1)"; c_rc=$?
     c_bad="$(printf '%s\n' "$c_out" | grep -E '^[^#].*: FAIL: |^error: ' || true)"
-    read -r c_hdr c_ok <<< "$(printf '%s\n' "$c_out" | parse_models_ok '# councils: ' '^(default_(model|perspective)|(model|perspective)\.[a-z][a-z0-9-]*(\.(judge|chair|(members|advisors)\[[0-9]+\]( .*)?))?): ok: ')"
+    read -r c_hdr c_ok < <(printf '%s\n' "$c_out" | parse_models_ok '# councils: ' '^(default_(model|perspective)|(model|perspective)\.[a-z][a-z0-9-]*(\.(judge|chair|(members|advisors)\[[0-9]+\]( .*)?))?): ok: ')
     if [ "$c_rc" -eq 0 ] && [ "$c_hdr" -eq 1 ] && [ "$c_ok" -ge 1 ]; then
       P "delegation councils valid ($c_ok row(s) ok; models.py councils --shape)"
     elif [ "$c_rc" -eq 1 ] && [ -n "$c_bad" ]; then
-      while IFS= read -r line; do F "delegation councils: ${line#error: }"; done <<< "$c_bad"
+      while IFS= read -r line; do [ -n "$line" ] && F "delegation councils: ${line#error: }"; done < <(printf '%s\n' "$c_bad")
     else
       N "delegation councils" "delegation councils not validated: models.py councils --shape exited $c_rc: $(printf '%s' "$c_out" | tail -n1)"
     fi

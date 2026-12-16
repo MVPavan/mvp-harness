@@ -1158,6 +1158,219 @@ hdr "doctor: the workshop is not checked"
 doc "$W"; rc=$?
 chk "the workshop: exit 2, says it cannot run there" '[ "$rc" -eq 2 ] && has "is the workshop"'
 
+hdr "doctor --reproducer: sanitized read-only YAML template (cr-q8fv)"
+mkdir -p "$D4/tmp"
+pre_repro="$(fullsnap "$D4")"
+repro_ev="$(writes "$D4" bash -c 'HOME="$1" TMPDIR="$3/tmp" CLAUDE_PLUGIN_ROOT="$2" CLAUDE_PROJECT_DIR="$3" bash "$2/scripts/doctor.sh" --reproducer >"$4" 2>"$5"; echo $? >"$4.rc"' _ "$DHOME" "$PC" "$D4" "$WORK/repro.yaml" "$WORK/repro.err" 2>"$WORK/repro.wlog")"
+repro_rc="$(cat "$WORK/repro.yaml.rc")"
+chk "doctor --reproducer exits 0 and leaves fixture snapshot unchanged with project-local TMPDIR" \
+  '[ "$repro_rc" -eq 0 ] && [ "$(fullsnap "$D4")" = "$pre_repro" ]'
+if [ "$repro_ev" = unavailable ]; then printf '  SKIP  inotify unavailable (doctor --reproducer project-local TMPDIR)\n'
+else chk "doctor --reproducer made no transient write with project-local TMPDIR (inotify: $repro_ev write events)" '[ "$repro_ev" = 0 ]'; fi
+rmdir "$D4/tmp"
+chk "doctor --reproducer prints valid YAML with required keys and scrubs paths/remotes" \
+  'python3 - "$WORK/repro.yaml" "$D4" "$DHOME" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict), d
+for k in ("id", "status", "plugin_version", "runtime", "kind", "request", "observed", "expected", "environment", "doctor_summary"):
+    assert k in d, k
+assert d["status"] == "open"
+assert sys.argv[2] not in raw, "target path leaked"
+assert sys.argv[3] not in raw, "HOME path leaked"
+assert "github.com/example/app.git" not in raw, "git remote URL leaked"
+PY'
+# M1: spaced/parenthesized view link, spaced linked entry with semicolon target (preserving suffix),
+# traversal & dotdot links, comma/apostrophe HTTPS + git+file/SSH/SCP remotes scrubbed;
+# M2: 1000-row report with project-local TMPDIR generates 0 inotify write events for both doctor and --reproducer.
+RPR="$WORK/repro-scrub"; mkfix "$RPR"; adopt "$RPR"
+rm -rf -- "$RPR/.claude/skills"
+ln -sfn "/Volumes/Team Share (Archive)/ExampleClient/skills" "$RPR/.claude/skills"
+ln -sfn "/Volumes/Team Share (Archive)/ExampleClient/pending.txt" "$RPR/.repo-context/harness-pending.txt"
+ln -sfn "/Volumes/Team; Archive/CustomerBeta/docs" "$RPR/.agents/skills/grilling/old docs"
+printf 'bad\thttps://work.example/org,team/ExampleClient.git\n' >> "$RPR/.repo-context/harness-manifest.txt"
+printf "bad\thttps://work.example/O'Brien/CustomerDelta.git\n" >> "$RPR/.repo-context/harness-manifest.txt"
+printf "bad\tgit+file://%s/O'Brien/CustomerHome.git\n" "$DHOME" >> "$RPR/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://%s/CustomerGamma.git\n' "$RPR" >> "$RPR/.repo-context/harness-manifest.txt"
+printf 'bad\tssh://developer@work.example/team/app.git\n' >> "$RPR/.repo-context/harness-manifest.txt"
+printf 'bad\tgit@work.example:team/app.git\n' >> "$RPR/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file:///example/project.git\n' >> "$RPR/.repo-context/harness-manifest.txt"
+python3 - "$RPR/.repo-context/harness-manifest.txt" <<'PY'
+import sys
+with open(sys.argv[1], "a") as fh:
+    for i in range(1000):
+        fh.write(f"agents/skills/missing-{i:04d}/SKILL.md\t{'0'*64}\n")
+PY
+mkdir -p "$RPR/tmp"
+pre_big="$(fullsnap "$RPR")"
+big_doc_ev="$(writes "$RPR" bash -c 'HOME="$1" TMPDIR="$3/tmp" CLAUDE_PLUGIN_ROOT="$2" CLAUDE_PROJECT_DIR="$3" bash "$2/scripts/doctor.sh" >"$4" 2>&1; echo $? >"$4.rc"' _ "$DHOME" "$PC" "$RPR" "$WORK/repro-big-doc.out" 2>"$WORK/repro-big-doc.wlog")"
+big_repro_ev="$(writes "$RPR" bash -c 'HOME="$1" TMPDIR="$3/tmp" CLAUDE_PLUGIN_ROOT="$2" CLAUDE_PROJECT_DIR="$3" bash "$2/scripts/doctor.sh" --reproducer >"$4" 2>"$5"; echo $? >"$4.rc"' _ "$DHOME" "$PC" "$RPR" "$WORK/repro-big.yaml" "$WORK/repro-big.err" 2>"$WORK/repro-big.wlog")"
+big_rc="$(cat "$WORK/repro-big.yaml.rc")"
+chk "large (1000-row) report with project-local TMPDIR exits 0 and leaves snapshot unchanged (M2)" \
+  '[ "$big_rc" -eq 0 ] && [ "$(fullsnap "$RPR")" = "$pre_big" ]'
+if [ "$big_doc_ev" = unavailable ]; then printf '  SKIP  inotify unavailable (large-report doctor project-local TMPDIR)\n'
+else chk "large (1000-row) doctor made no transient write with project-local TMPDIR (inotify: $big_doc_ev write events) (M2)" '[ "$big_doc_ev" = 0 ]'; fi
+if [ "$big_repro_ev" = unavailable ]; then printf '  SKIP  inotify unavailable (large-report doctor --reproducer project-local TMPDIR)\n'
+else chk "large (1000-row) doctor --reproducer made no transient write with project-local TMPDIR (inotify: $big_repro_ev write events) (M2)" '[ "$big_repro_ev" = 0 ]'; fi
+rmdir "$RPR/tmp"
+chk "doctor --reproducer scrubs parenthesized/semicolon link targets + comma/apostrophe/HOME/repo remotes and preserves catalog suffix (M1, M2)" \
+  '[ "$big_rc" -eq 0 ] && python3 - "$WORK/repro-big.yaml" "$HAVE_YAML" "$DHOME" "$RPR" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+have_yaml = int(sys.argv[2])
+dhome, rpr = sys.argv[3], sys.argv[4]
+d = yaml.safe_load(raw)
+assert isinstance(d, dict) and len(d["doctor_summary"]) >= 1000, len(d.get("doctor_summary", []))
+for secret in (
+    "/Volumes/Team Share", "(Archive)", "ExampleClient", "CustomerBeta", "CustomerDelta", "CustomerHome", "CustomerGamma", "O'\''Brien",
+    ",team/ExampleClient.git", "https://work.example", "ssh://developer@work.example",
+    "git@work.example:team/app.git", "git+file:///example/project.git", "git+file://<HOME>", "git+file://<REPO>", dhome, rpr,
+):
+    assert secret not in raw, f"leaked: {secret}"
+assert "<LINK_TARGET>" in raw and "<REMOTE>" in raw
+if have_yaml:
+    assert any(
+        "linked entry .agents/skills/grilling/old docs -> <LINK_TARGET> — not read (--contained follows no link)" in row
+        for row in d["doctor_summary"]
+    ), "spaced linked entry redaction or catalog suffix missing"
+PY'
+rm -f "$RPR/.agents/skills/grilling/old docs"
+# Safe view destination is preserved in per-skill mismatch diagnostic (regardless of starting layout)
+PCPS="$WORK/plugin-per-skill"; cp -r "$PC" "$PCPS"
+printf 'per-skill\n' > "$PCPS/scripts/skill-layout.txt"
+rm -rf -- "$RPR/.claude/skills"
+ln -sfn "../.agents/skills" "$RPR/.claude/skills"
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PCPS" CLAUDE_PROJECT_DIR="$RPR" bash "$PCPS/scripts/doctor.sh" --reproducer >"$WORK/repro-perskill.yaml" 2>"$WORK/repro-perskill.err"; ps_rc=$?
+chk "doctor --reproducer preserves safe ../.agents/skills in per-skill mismatch diagnostic" \
+  '[ "$ps_rc" -eq 0 ] && grep -qF "is a link to ../.agents/skills; skill-layout.txt says per-skill" "$WORK/repro-perskill.yaml"'
+rm -rf -- "$PCPS"
+# Traversal and dotdot relative link targets are scrubbed (never whitelisted by ../../.agents/skills/ prefix)
+for bad_link in "../../.agents/skills/../../ExampleClient/shared" "../../.agents/skills/.." "../../.agents/skills/."; do
+  rm -rf -- "$RPR/.claude/skills"
+  ln -sfn "$bad_link" "$RPR/.claude/skills"
+  HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$RPR" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-trav.yaml" 2>"$WORK/repro-trav.err"; trav_rc=$?
+  chk "doctor --reproducer scrubs unsafe relative link target $bad_link (M1)" \
+    '[ "$trav_rc" -eq 0 ] && ! grep -qF "$bad_link" "$WORK/repro-trav.yaml" && ! grep -q "ExampleClient" "$WORK/repro-trav.yaml" && grep -q "<LINK_TARGET>" "$WORK/repro-trav.yaml"'
+done
+# Whitespace in HOME and repo roots must not split file:// remote redaction (including @, ?, # suffixes) or leak root suffixes
+SP_BASE="$WORK/Team Acme"; SP_HOME="$SP_BASE/doctor home"; SP_REPO="$SP_BASE/repro spaced"
+mkdir -p "$SP_HOME"; mkfix "$SP_REPO"; adopt "$SP_REPO"
+cp -p "$SP_REPO/.repo-context/harness-manifest.txt" "$WORK/sp-m.keep"
+printf "bad\tgit+file://%s/O'Brien/CustomerHome.git\n" "$SP_HOME" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://%s/CustomerGamma.git\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://%s@main\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://%s?ref=feature\n' "$SP_HOME" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://%s#subdirectory=lib\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+HOME="$SP_HOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$SP_REPO" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-spaced.yaml" 2>"$WORK/repro-spaced.err"; sp_rc=$?
+chk "doctor --reproducer scrubs HOME/repo-rooted file:// remotes with spaces and @/?/# suffixes" \
+  '[ "$sp_rc" -eq 0 ] && python3 - "$WORK/repro-spaced.yaml" "$SP_HOME" "$SP_REPO" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict)
+for secret in ("Team Acme", "Acme", "doctor home", "repro spaced", "O'\''Brien", "CustomerHome", "CustomerGamma", "@main", "ref=feature", "subdirectory=lib", "git+file://<HOME>", "git+file://<REPO>", sys.argv[2], sys.argv[3]):
+    assert secret not in raw, f"leaked: {secret}"
+bad_rows = [r for r in d["doctor_summary"] if "invalid stamp row" in r and "<REMOTE>" in r]
+assert len(bad_rows) == 5, f"expected 5 sanitized manifest rows, got {len(bad_rows)}: {bad_rows}"
+PY'
+# Short and double-leading-slash roots (/root, //root, //root/, /work, //work, /git, //git) must not break URL scheme delimiters
+cp -p "$WORK/sp-m.keep" "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tssh://root@work.example/team/app.git\n' >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\thttps://root/team/app.git\n' >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\thttps://work.example/team/app.git\n' >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\thttps://github.com/example/app.git\n' >> "$SP_REPO/.repo-context/harness-manifest.txt"
+for short_home in /root //root //root/ /work //work /git //git; do
+  HOME="$short_home" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$SP_REPO" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-shortroot.yaml" 2>"$WORK/repro-shortroot.err"; sr_rc=$?
+  chk "doctor --reproducer preserves URL scheme delimiters when HOME=$short_home overlaps remote host or user" \
+    '[ "$sr_rc" -eq 0 ] && python3 - "$WORK/repro-shortroot.yaml" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict)
+for leak in ("work.example", "github.com", "team/app.git", "example/app.git", "ssh:/<HOME>", "https:/<HOME>", "https:<HOME>", "ssh:<HOME>"):
+    assert leak not in raw, f"leaked: {leak}"
+bad_rows = [r for r in d["doctor_summary"] if "invalid stamp row" in r and "<REMOTE>" in r]
+assert len(bad_rows) == 4, f"expected 4 sanitized manifest rows, got {len(bad_rows)}: {bad_rows}"
+PY'
+done
+# Overlapping roots (double-slash + spaced, authority-bearing file://localhost, and two overlapping spaced roots)
+cp -p "$WORK/sp-m.keep" "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file:///%s@main\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://localhost%s@main\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit+file://localhost%s/Customer.git\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\tgit@work.example:%s/Customer.git\n' "$SP_REPO" >> "$SP_REPO/.repo-context/harness-manifest.txt"
+HOME="/$SP_BASE" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$SP_REPO" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-overlap.yaml" 2>"$WORK/repro-overlap.err"; ov_rc=$?
+chk "doctor --reproducer scrubs overlapping double-slash, file://localhost authority, and spaced roots in URL/SCP remotes" \
+  '[ "$ov_rc" -eq 0 ] && python3 - "$WORK/repro-overlap.yaml" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict)
+for leak in ("Team Acme", "Acme", "repro spaced", "@main", "Customer.git", "work.example", "localhost"):
+    assert leak not in raw, f"leaked: {leak}"
+bad_rows = [r for r in d["doctor_summary"] if "invalid stamp row" in r and "\x27bad\\t<REMOTE>\x27" in r]
+assert len(bad_rows) == 4, f"expected 4 sanitized manifest rows with preserved \\t, got {len(bad_rows)}: {bad_rows}"
+PY'
+# Crossing-overlap local roots (both double-slash and normalized single-slash) must merge their union without exposing a prefix or suffix
+CR_REPO="$WORK/Team Acme/Research"
+CR_HOME="/srv/Client Group/$WORK/Team Acme"
+CR_HOME_NORM="/srv/Client Group${WORK}/Team Acme"
+mkfix "$CR_REPO"; adopt "$CR_REPO"
+printf 'bad\t%s/Research/src\n' "$CR_HOME" >> "$CR_REPO/.repo-context/harness-manifest.txt"
+printf 'bad\t%s/Research/src\n' "$CR_HOME_NORM" >> "$CR_REPO/.repo-context/harness-manifest.txt"
+HOME="$CR_HOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$CR_REPO" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-cross.yaml" 2>"$WORK/repro-cross.err"; cr_rc=$?
+chk "doctor --reproducer merges double-slash and normalized crossing-overlap local roots without exposing a prefix or suffix" \
+  '[ "$cr_rc" -eq 0 ] && python3 - "$WORK/repro-cross.yaml" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict)
+for leak in ("Client Group", "Team Acme", "Research"):
+    assert leak not in raw, f"leaked: {leak}"
+rows = [r for r in d["doctor_summary"] if "invalid stamp row" in r]
+assert len(rows) == 2 and all("\x27bad\\t<REPO>/src\x27" in r for r in rows), rows
+PY'
+# SCP-like substrings inside a local root (dev@host:repo and dev@host:42) must not tear apart local-root redaction
+SCP_ROOT="$WORK/Client Group/dev@host:repo"
+mkfix "$SCP_ROOT"; adopt "$SCP_ROOT"
+printf 'bad\t%s/src\n' "$SCP_ROOT" >> "$SCP_ROOT/.repo-context/harness-manifest.txt"
+printf 'bad\tgit@work.example:%s/src\n' "$SCP_ROOT" >> "$SCP_ROOT/.repo-context/harness-manifest.txt"
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$SCP_ROOT" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-scproot.yaml" 2>"$WORK/repro-scproot.err"; scpr_rc=$?
+chk "doctor --reproducer preserves <REPO>/src when root contains dev@host:repo and preserves \\t for leading SCP remote" \
+  '[ "$scpr_rc" -eq 0 ] && python3 - "$WORK/repro-scproot.yaml" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict)
+for leak in ("Client Group", "dev@host", "work.example"):
+    assert leak not in raw, f"leaked: {leak}"
+rows = [r for r in d["doctor_summary"] if "invalid stamp row" in r]
+assert len(rows) == 2, rows
+assert any("\x27bad\\t<REPO>/src\x27" in r for r in rows), rows
+assert any("\x27bad\\t<REMOTE>\x27" in r for r in rows), rows
+PY'
+SCP_HOST="$WORK/Client Group/dev@host"
+mkfix "$SCP_HOST"; adopt "$SCP_HOST"
+printf 'bad\t%s:42\n' "$SCP_HOST" >> "$SCP_HOST/.repo-context/harness-manifest.txt"
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$SCP_HOST" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-scphost.yaml" 2>"$WORK/repro-scphost.err"; scph_rc=$?
+chk "doctor --reproducer preserves <REPO>:42 when root ends in dev@host followed by :42" \
+  '[ "$scph_rc" -eq 0 ] && python3 - "$WORK/repro-scphost.yaml" <<'\''PY'\''
+import sys, yaml
+raw = open(sys.argv[1]).read()
+d = yaml.safe_load(raw)
+assert isinstance(d, dict)
+for leak in ("Client Group", "dev@host"):
+    assert leak not in raw, f"leaked: {leak}"
+rows = [r for r in d["doctor_summary"] if "invalid stamp row" in r]
+assert len(rows) == 1 and "<REPO>:42" in rows[0], rows
+PY'
+rm -rf -- "$SP_BASE" "$WORK/sp-m.keep" "$WORK/Client Group"
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$W" bash "$PC/scripts/doctor.sh" --reproducer >"$WORK/repro-w.out" 2>"$WORK/repro-w.err"; w_rc=$?
+chk "doctor --reproducer refuses in the workshop (exit 2)" '[ "$w_rc" -eq 2 ] && grep -q "is the workshop" "$WORK/repro-w.err"'
+HOME="$DHOME" CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$D4" bash "$PC/scripts/doctor.sh" --bogus >"$WORK/repro-b.out" 2>"$WORK/repro-b.err"; b_rc=$?
+chk "doctor refuses unknown flag (exit 2)" '[ "$b_rc" -eq 2 ] && grep -q "usage: doctor.sh" "$WORK/repro-b.err"'
+
 # --- Antigravity hooks: .agents/hooks.json + .agents/hooks/ag-hook.py --------------
 # Run against a plugin copy whose template carries them: the shipped template's
 # own when a publish has laid them, else the workshop's tracked copies (the

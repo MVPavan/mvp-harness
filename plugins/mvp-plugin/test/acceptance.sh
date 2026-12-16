@@ -2,7 +2,7 @@
 # acceptance.sh — release acceptance for a candidate plugin tree (model B).
 #
 #   acceptance.sh --plugin <candidate> [--release-b <dir>] [--legacy <dir>]
-#                 [--workshop <dir>] [--live]
+#                 [--workshop <dir>] [--reproducers <dir>] [--live]
 #
 #   --plugin <dir>     the candidate plugin (a published plugins/mvp-plugin tree).
 #                      Its tree digest is printed first: the Git tree id the candidate
@@ -61,17 +61,18 @@ for v in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE
 while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^GIT_CONFIG_(KEY|VALUE)_[0-9]+$')
 export GIT_CONFIG_NOSYSTEM=1
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage() { printf 'usage: acceptance.sh --plugin <candidate> [--release-b <dir>] [--legacy <dir>] [--workshop <dir>] [--live]\n' >&2; exit 2; }
+usage() { printf 'usage: acceptance.sh --plugin <candidate> [--release-b <dir>] [--legacy <dir>] [--workshop <dir>] [--reproducers <dir>] [--live]\n' >&2; exit 2; }
 absdir() { (cd "$1" 2>/dev/null && pwd); }
 
-CAND=""; RELB=""; LEGACY=""; WS=""; LIVE=0
+CAND=""; RELB=""; LEGACY=""; WS=""; REPROS=""; LIVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --plugin)    [ $# -ge 2 ] || usage; CAND="$2"; shift ;;
-    --release-b) [ $# -ge 2 ] || usage; RELB="$2"; shift ;;
-    --legacy)    [ $# -ge 2 ] || usage; LEGACY="$2"; shift ;;
-    --workshop)  [ $# -ge 2 ] || usage; WS="$(absdir "$2")" || WS="$2"; shift ;;
-    --live)      LIVE=1 ;;
+    --plugin)      [ $# -ge 2 ] || usage; CAND="$2"; shift ;;
+    --release-b)   [ $# -ge 2 ] || usage; RELB="$2"; shift ;;
+    --legacy)      [ $# -ge 2 ] || usage; LEGACY="$2"; shift ;;
+    --workshop)    [ $# -ge 2 ] || usage; WS="$(absdir "$2")" || WS="$2"; shift ;;
+    --reproducers) [ $# -ge 2 ] || usage; REPROS="$(absdir "$2")" || REPROS="$2"; shift ;;
+    --live)        LIVE=1 ;;
     *) usage ;;
   esac
   shift
@@ -464,6 +465,23 @@ PY
 
 [ "$RUN_FRESH" -eq 1 ] && fresh_mode
 [ "$RUN_LEGACY" -eq 1 ] && legacy_mode
+
+if [ -z "$REPROS" ] && [ -n "$WS" ] && { [ -d "$WS/harness_lifecycle/reproducers" ] || [ -L "$WS/harness_lifecycle/reproducers" ]; }; then
+  REPROS="$WS/harness_lifecycle/reproducers"
+fi
+if [ -n "$REPROS" ]; then
+  hdr "reproducers: validate and rerun adopter reproducers against the candidate"
+  if [ -L "$REPROS" ]; then
+    no "reproducers root is a symlink ($REPROS): refused"
+  elif [ -L "$REPROS/run_reproducers.py" ] || [ ! -f "$REPROS/run_reproducers.py" ]; then
+    no "reproducers runner missing or symlinked at $REPROS/run_reproducers.py"
+  else
+    "$PY" "$REPROS/run_reproducers.py" --reproducers "$REPROS" --plugin "$CAND" --include-resolved >"$WORK/reproducers.log" 2>&1; r_rc=$?
+    grep -E '^  WARN  manual-verify ' "$WORK/reproducers.log" || true
+    r_sum="$(tail -n1 "$WORK/reproducers.log")"
+    chk "adopter reproducers valid and deterministic checks pass ($r_sum)" '[ "$r_rc" -eq 0 ]' || sed 's/^/        /' "$WORK/reproducers.log"
+  fi
+fi
 
 printf '\n==== acceptance RESULT: %s passed, %s failed (candidate-tree %s) ====\n' "$pass" "$fail" "$digest"
 if [ "$fail" -eq 0 ]; then rm -rf -- "$WORK"; else printf 'work directory kept: %s\n' "$WORK"; fi

@@ -3,6 +3,12 @@
 All notable changes to `mvp-plugin` are documented here.
 This project follows semantic versioning based on observable effects on adopted repositories.
 
+## [Unreleased]
+
+### Added
+
+- **Optional adopter failure reproducer (`doctor.sh --reproducer`, `cr-q8fv`):** Adopted repositories can generate a sanitized, human-reviewable YAML reproducer template on stdout (read-only; writes nothing and never exports automatically) to hand back failures to the workshop, where `acceptance.sh` validates and reruns open and resolved deterministic reproducers against candidate plugin packages (warning on open behavioral reproducers that require manual verification).
+
 ## [2.0.1] - 2026-12-16
 
 ### Fixed
