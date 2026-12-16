@@ -123,13 +123,18 @@ fi
 # filename stays one word, so it never starts a command or joins with another word into a match.
 # A heredoc whose delimiter line is missing has its body checked as commands.
 # Parsing has a time budget of 2 seconds (SIGALRM, POSIX); running out of it (exit 4) blocks.
-# Limits: text run by another program (`bash -c '...'`, `eval '...'`, a heredoc fed to `bash`) and
-# words that expansion produces or completes (variables, aliases, `{git,push}`, `${x:-}git`) are not
-# seen, nor is a command without the literal text `git` (`g'i't`). When python3 is missing only the
+# Text handed to a shell is checked as commands too, up to 8 levels deep (deeper blocks): the
+# `-c` string of sh, bash, dash, zsh, ksh or ash (any path, flags such as `-lc` or `-euo pipefail -c`,
+# behind wrappers such as `sudo` or `env`), `eval`'s arguments, and what such a shell reads on stdin
+# when it runs no script file: a heredoc or here-string, or the literal output of `echo`, `printf` or
+# a stdin-only `cat` piped into it. A heredoc fed to any other command (`cat > notes.md <<EOF`) is data.
+# Limits: dynamic text handed to a shell (`curl ... | bash`, `bash -c "$x"`) and words that expansion
+# produces or completes (variables, aliases, `{git,push}`, `${x:-}git`) are not seen, nor is a
+# command without the literal text `git` (`g'i't`). When python3 is missing only the
 # substring check above runs. After an unbalanced quote or substitution, which bash
 # rejects, only the lines before it are checked (exit 3). Any other Python failure blocks.
 read -r -d '' GIT_MATCH_PY <<'PY' || true
-import re, signal, sys
+import re, shlex, signal, sys
 if hasattr(signal, "SIGALRM"):  # no SIGALRM (Windows): parse without a budget rather than block every git call
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(4))
     signal.alarm(2)
@@ -140,7 +145,8 @@ BRACE_PLAIN = re.compile(r"[^}'\"\\$`]+")
 ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 ANSI_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))", re.S)
 BACKTICK = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S)
-REDIRECT = re.compile(r"(?:\d+|\{\w+\})?(&>>?|<<<|<<-?|<>|<&|>&|>>|>\||[<>](?!\())")
+REDIRECT = re.compile(r"(\d+|\{\w+\})?(&>>?|<<<|<<-?|<>|<&|>&|>>|>\||[<>](?!\())")
+PRINTF_SPEC = re.compile(r"%([-+ #0]*)(\d*)(?:\.(\d*))?([%sbqdiouxXfFeEgGaAc])")
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
 KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
 # Commands that run the command in their arguments, with their options that take a separate argument.
@@ -150,6 +156,9 @@ WRAPPERS = {
     "sudo": "-u -g -h -p -C -D -R -T -r -t -U", "doas": "-u -C", "ionice": "-c -n",
     "xargs": "-I -n -P -d -L -s -a -E",
 }
+SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash"}
+MAX_DEPTH = 8
+RECORDS = []  # every simple command: {"name", "args", "stdin", "pipe_from", "depth"}
 class Incomplete(Exception):
     pass
 ANSI_SIMPLE = {
@@ -165,16 +174,21 @@ def ansi_char(m):
     return ANSI_SIMPLE.get(m[5], "\\" + m[5])
 class Words:
     # One command list: (word, whether it can start a git command), or (None, False) for an operator.
-    def __init__(self):
-        self.items = []
+    def __init__(self, depth):
+        self.items, self.depth, self.record = [], depth, None
         self.operator()
-    def operator(self):
+    def operator(self, op=None):
         self.items.append((None, False))
         self.command, self.wrapper, self.skip = True, None, 0
+        piped = self.record if op == "|" else None
+        self.record = {"name": None, "args": [], "stdin": None, "pipe_from": piped, "depth": self.depth}
+        RECORDS.append(self.record)
     def add(self, word, quoted):
         first = self.command and not self.skip
         self.items.append((word, first or not quoted))
-        if self.skip:
+        if not self.command:
+            self.record["args"].append(word)
+        elif self.skip:
             self.skip -= 1
         elif first and not ASSIGNMENT.match(word):
             name = word.rsplit("/", 1)[-1]
@@ -186,10 +200,11 @@ class Words:
                 self.wrapper = name
             elif quoted or word not in KEYWORDS:
                 self.command = False
+                self.record["name"] = name
         return first and not quoted
 class Lexer:
-    def __init__(self, text, found):
-        self.text, self.i = text, 0
+    def __init__(self, text, found, depth=0):
+        self.text, self.i, self.depth = text, 0, depth
         self.found = found  # every command list, nested ones too
         self.heredocs = []  # those whose bodies start after the next newline
     def peek(self, size=1):
@@ -207,7 +222,7 @@ class Lexer:
     def script(self):
         # Bash runs a script line by line, so the lines before an incomplete one still count.
         self.whole = (0, len(self.found))
-        top = Words()
+        top = Words(self.depth)
         self.found.append(top.items)
         try:
             self.commands(top, None)
@@ -219,7 +234,7 @@ class Lexer:
         # After `$(` or `<(`: the commands up to the matching `)`. A heredoc still waiting for its body
         # there gets it after the outer line; in `$((` the `<<` is a shift, so nothing is waiting.
         outer, self.heredocs = self.heredocs, []
-        words = Words()
+        words = Words(self.depth)
         self.found.append(words.items)
         self.commands(words, ")")
         self.heredocs = outer if arithmetic else outer + self.heredocs
@@ -237,7 +252,8 @@ class Lexer:
                 self.i = end if end >= 0 else len(self.text)
             elif c == "\n":
                 self.i += 1
-                words.operator()
+                if words.items[-1][0] is not None or words.record["pipe_from"] is None:
+                    words.operator()  # else a pipeline continues after `|` and a newline
                 self.skip_bodies(closer)
                 if not closer:
                     self.whole = (len(words.items), len(self.found) - 1)
@@ -248,16 +264,32 @@ class Lexer:
                 words.add(self.text[start:self.i], False)
             elif m := self.take(REDIRECT):
                 self.take(BLANK)
-                if m[1] in ("<<", "<<-"):
+                fd, op = m[1], m[2]
+                explicit_fd0 = fd is not None and fd.isdigit() and int(fd) == 0
+                implicit_fd0 = fd is None and op in ("<", "<<", "<<-", "<<<", "<&", "<>")
+                is_stdin = explicit_fd0 or implicit_fd0
+                if op in ("<<", "<<-"):
                     word, quoted = self.heredoc_delim()
-                    self.heredocs.append((word, quoted, m[1] == "<<-"))
+                    slot = [None] if is_stdin else None
+                    if is_stdin:
+                        words.record["stdin"] = slot
+                    self.heredocs.append((word, quoted, op == "<<-", slot))
                 elif self.peek(2) in ("<(", ">("):
                     self.i += 2
                     self.nested()
+                    if is_stdin:
+                        words.record["stdin"] = []
+                elif op == "<<<":
+                    val = self.word()[0]
+                    if is_stdin:
+                        words.record["stdin"] = [val]
                 else:
                     self.word()
+                    if is_stdin:
+                        words.record["stdin"] = []
             elif c in ";&|()":
-                self.i += 1
+                op = "||" if self.peek(2) == "||" else c
+                self.i += 2 if self.peek(2) in ("||", "|&") else 1
                 if c == "(":
                     groups.append(c)
                 elif c == ")":
@@ -266,7 +298,7 @@ class Lexer:
                             groups.pop()  # else it ends a `case` pattern
                     elif closer:
                         return
-                words.operator()
+                words.operator(op)
             else:
                 word, quoted = self.word()
                 if words.add(word, quoted):
@@ -276,7 +308,7 @@ class Lexer:
                         groups.pop()
     def skip_bodies(self, closer):
         heredocs, self.heredocs = self.heredocs, []
-        for delimiter, quoted, strip in heredocs:
+        for delimiter, quoted, strip, slot in heredocs:
             start, pos, line = self.i, self.i, ""
             while pos < len(self.text):
                 end = self.text.find("\n", pos)
@@ -292,8 +324,10 @@ class Lexer:
                     line = ""
             else:
                 break
+            if slot is not None:
+                slot[0] = self.text[start:pos]
             if not quoted:
-                body = Lexer(self.text[start:pos], self.found)
+                body = Lexer(self.text[start:pos], self.found, self.depth)
                 try:
                     body.double(None)
                 except Incomplete:
@@ -442,7 +476,7 @@ class Lexer:
         start = self.i
         if self.peek() == "`":
             body = self.need(BACKTICK)[1]
-            Lexer(re.sub(r'\\([$`\\"])' if in_double else r"\\([$`\\])", r"\1", body), self.found).script()
+            Lexer(re.sub(r'\\([$`\\"])' if in_double else r"\\([$`\\])", r"\1", body), self.found, self.depth).script()
         elif self.peek(2) == "$(":
             arithmetic = self.peek(3) == "$(("
             self.i += 2
@@ -476,9 +510,189 @@ class Lexer:
                 self.need(ANSI_C)
             else:
                 self.expansion(in_double)
+def shell_input(record):
+    # The commands a shell record runs from text: its -c string, else what it reads on stdin.
+    args, i, stdin = record["args"], 0, False
+    command = False
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-", "--"):
+            i += 1
+            break
+        if arg in ("--rcfile", "--init-file"):
+            i += 2
+        elif arg.startswith("--"):
+            i += 1
+        elif len(arg) > 1 and arg[0] in "-+":
+            command = command or (arg[0] == "-" and "c" in arg)
+            stdin = stdin or (arg[0] == "-" and "s" in arg)
+            i += 1 + sum(ch in "oO" for ch in arg[1:])  # -o/-O take an argument
+        else:
+            break
+    if command:
+        return args[i:i + 1]
+    if i < len(args) and not stdin:
+        return []  # a script file
+    if record["stdin"] is not None:
+        return [s for s in record["stdin"] if s is not None]
+    return output_of(record["pipe_from"])
+ZERO_OCTAL = re.compile(r"\\0([0-7]{0,3})")
+def _unescape_printf(text, stop_on_c=False, zero_octal=False):
+    out, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c != "\\" or i + 1 >= len(text):
+            out.append(c)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if stop_on_c and nxt == "c":
+            return "".join(out), True
+        if zero_octal:
+            zm = ZERO_OCTAL.match(text, i)
+            if zm:
+                out.append(chr(int(zm[1] or "0", 8) & 255))
+                i = zm.end()
+                continue
+        m = ANSI_ESCAPE.match(text, i)
+        if m:
+            out.append(ansi_char(m))
+            i = m.end()
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), False
+def _parse_c_int(raw):
+    if len(raw) >= 2 and raw[0] in ("'", '"'):
+        return ord(raw[1])
+    sign = 1
+    s = raw
+    if s[:1] in ("+", "-"):
+        sign = -1 if s[0] == "-" else 1
+        s = s[1:]
+    if not s:
+        raise ValueError(raw)
+    if s.startswith(("0x", "0X")):
+        return sign * int(s, 16)
+    if s.startswith("0") and len(s) > 1:
+        return sign * int(s, 8)
+    return sign * int(s, 10)
+def format_printf(args):
+    if args and args[0] == "--":
+        args = args[1:]
+    if not args or args[0] == "-v":
+        return []
+    fmt, vals = args[0], args[1:]
+    out, vi = [], 0
+    for _ in range(max(1, len(vals) + 1)):
+        consumed = False
+        pos = 0
+        while pos < len(fmt):
+            ch = fmt[pos]
+            if ch == "\\":
+                m = ANSI_ESCAPE.match(fmt, pos)
+                if m:
+                    out.append(ansi_char(m))
+                    pos = m.end()
+                else:
+                    out.append("\\")
+                    pos += 1
+            elif ch == "%":
+                m = PRINTF_SPEC.match(fmt, pos)
+                if not m:
+                    sys.exit(6)  # unsupported printf specifier piped to shell: fail closed
+                flags, width, prec, conv = m[1], m[2], m[3], m[4]
+                pos = m.end()
+                if conv == "%":
+                    if flags or width or prec is not None:
+                        sys.exit(6)
+                    out.append("%")
+                    continue
+                consumed = True
+                arg = vals[vi] if vi < len(vals) else ""
+                vi += 1
+                if conv == "s":
+                    s = arg[:int(prec)] if prec is not None and prec != "" else ("" if prec == "" else arg)
+                    if width:
+                        w = int(width)
+                        s = s.ljust(w) if "-" in flags else s.rjust(w)
+                    out.append(s)
+                elif conv == "b":
+                    s, stopped = _unescape_printf(arg, stop_on_c=True, zero_octal=True)
+                    if prec is not None:
+                        s = s[:int(prec)] if prec != "" else ""
+                    if width:
+                        w = int(width)
+                        s = s.ljust(w) if "-" in flags else s.rjust(w)
+                    out.append(s)
+                    if stopped:
+                        return ["".join(out)]
+                elif conv == "q":
+                    out.append(shlex.quote(arg))
+                elif conv == "c":
+                    out.append(arg[:1])
+                elif conv in "diuoxX":
+                    raw = arg.strip() or "0"
+                    try:
+                        num = _parse_c_int(raw)
+                    except ValueError:
+                        sys.exit(6)
+                    py_conv = "d" if conv in "iu" else conv
+                    py_fmt = "%" + flags + width + (("." + prec) if prec is not None else "") + py_conv
+                    out.append(py_fmt % num)
+                elif conv in "fFeEgGaA":
+                    raw = arg.strip() or "0"
+                    try:
+                        num = float.fromhex(raw) if raw.lower().startswith(("0x", "-0x", "+0x")) else float(raw)
+                    except ValueError:
+                        sys.exit(6)
+                    py_conv = "g" if conv in "aA" else conv
+                    py_fmt = "%" + flags + width + (("." + prec) if prec is not None else "") + py_conv
+                    out.append(py_fmt % num)
+            else:
+                out.append(ch)
+                pos += 1
+        if not consumed or vi >= len(vals):
+            break
+    return ["".join(out)]
+def output_of(record):
+    # The literal text a pipeline's producer writes: echo, printf or a stdin-only cat.
+    if record is None:
+        return []
+    name, args = record["name"], record["args"]
+    if name == "echo":
+        interp = False
+        while args and re.fullmatch(r"-[neE]+", args[0]):
+            for ch in args[0][1:]:
+                if ch == "e":
+                    interp = True
+                elif ch == "E":
+                    interp = False
+            args = args[1:]
+        text = " ".join(args)
+        if interp:
+            text, _ = _unescape_printf(text, stop_on_c=True, zero_octal=True)
+        return [text]
+    if name == "printf":
+        return format_printf(args)
+    if name == "cat" and all(a.startswith("-") for a in record["args"]):
+        if record["stdin"] is not None:
+            return [s for s in record["stdin"] if s is not None]
+        return output_of(record["pipe_from"])
+    return []
 # Read as bytes: text mode would turn a carriage return into a newline.
 lexer = Lexer(sys.stdin.buffer.read().decode("utf-8", "replace"), [])
 complete = lexer.script()
+done = 0
+while done < len(RECORDS):  # each nested script adds its own records
+    record = RECORDS[done]
+    done += 1
+    name = record["name"]
+    texts = [" ".join(record["args"])] if name == "eval" else shell_input(record) if name in SHELLS else []
+    for text in texts:
+        if record["depth"] >= MAX_DEPTH:
+            sys.exit(5)
+        Lexer(text, lexer.found, record["depth"] + 1).script()
 patterns = [p.split(" ") for p in sys.argv[1:]]
 takes_arg = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source",
              "--config-env", "--shallow-file"}
@@ -523,6 +737,12 @@ case "$COMMAND" in
         check_git_fixed_strings
       elif [ "$rc" = 4 ]; then
         echo "BLOCKED: the command is too large to check (the guard's parse ran out of time). Put large content in a file with the file tool (Write/Edit), then run a short command, or ask the user before proceeding." >&2
+        exit 2
+      elif [ "$rc" = 5 ]; then
+        echo "BLOCKED: '$COMMAND' nests text handed to a shell (sh -c, eval, a heredoc or pipe into a shell) deeper than the guard checks. Ask the user before proceeding." >&2
+        exit 2
+      elif [ "$rc" = 6 ]; then
+        echo "BLOCKED: '$COMMAND' pipes unsupported or invalid printf formatting into a shell, so the guard cannot safely inspect the resulting command. Ask the user before proceeding." >&2
         exit 2
       elif [ "$rc" != 0 ]; then
         echo "BLOCKED: '$COMMAND' could not be checked: the guard could not parse the command (python3 exit $rc). Ask the user before proceeding." >&2

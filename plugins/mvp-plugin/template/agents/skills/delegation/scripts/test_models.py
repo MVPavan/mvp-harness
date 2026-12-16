@@ -208,6 +208,131 @@ class ModelsTest(unittest.TestCase):
         data = json.loads(models.list_path(self.root, "codex-cli").read_text())
         self.assertIsNotNone(data["source_fetched_at"])
 
+    def test_custom_provider_without_cache_is_lower_trust(self) -> None:
+        (self.codex_home / "config.toml").write_text('model_provider = "corp"\n')
+        code, out = self.refresh(fetched_at=None)
+        self.assertEqual(code, 0, out)
+        data = json.loads(models.list_path(self.root, "codex-cli").read_text())
+        self.assertIsNone(data["source_fetched_at"])
+        self.assertEqual(data["model_provider"], "corp")
+        self.assertIn("no models_cache.json", data["source"])
+        code, out = self.run_main(
+            "check", "codex-cli", "gpt-6.1-sol", "--effort", "high"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok: codex-cli gpt-6.1-sol effort high", out)
+        self.assertIn("model_provider 'corp'", out)
+        self.assertIn("lower trust", out)
+        self.write_roster(REVIEWER_ROW)
+        code, out = self.run_main("roster")
+        self.assertEqual(code, 0, out)
+        self.assertIn("lower trust", out)
+        # Its age counts from the refresh, as the CLI reported the catalog then.
+        later = datetime(2026, 11, 8, tzinfo=UTC)
+        code, out = self.run_main("check", "codex-cli", "gpt-6.1-sol", now=later)
+        self.assertEqual(code, 1)
+        self.assertIn(models.REFRESH_HINT, out)
+
+    def test_custom_provider_from_active_profile(self) -> None:
+        (self.codex_home / "config.toml").write_text(
+            'profile = "work"\n[profiles.work]\nmodel_provider = "corp"\n'
+        )
+        self.refresh(fetched_at=None)
+        code, out = self.run_main("check", "codex-cli", "gpt-6.1-sol")
+        self.assertEqual(code, 0, out)
+        self.assertIn("model_provider 'corp'", out)
+
+    def test_missing_cache_without_custom_provider_stays_strict(self) -> None:
+        configs = {
+            "no config": None,
+            "default provider": 'model_provider = "openai"\n',
+            "blank provider": 'model_provider = ""\n',
+            "whitespace provider": 'model_provider = "   "\n',
+            "padded provider": 'model_provider = " corp "\n',
+            "malformed": "model_provider = [unclosed\n",
+            "non-string": "model_provider = 3\n",
+            "list profile selector": 'profile = []\n[profiles.work]\nmodel_provider = "corp"\n',
+            "table profile selector": 'profile = {}\n[profiles.work]\nmodel_provider = "corp"\n',
+        }
+        for label, text in configs.items():
+            with self.subTest(label):
+                config = self.codex_home / "config.toml"
+                config.unlink(missing_ok=True)
+                if text is not None:
+                    config.write_text(text)
+                code, out = self.refresh(fetched_at=None)
+                self.assertEqual(code, 0, out)
+                data = json.loads(models.list_path(self.root, "codex-cli").read_text())
+                self.assertNotIn("model_provider", data)
+                code, out = self.run_main("check", "codex-cli", "gpt-6.1-sol")
+                self.assertEqual(code, 1)
+                self.assertIn(models.NO_SERVER_HINT, out)
+        self.assertIn("sign in", models.NO_SERVER_HINT)
+        self.assertIn("model_provider", models.NO_SERVER_HINT)
+
+    def test_custom_provider_switch_invalidates_lower_trust_catalog(self) -> None:
+        config = self.codex_home / "config.toml"
+        config.write_text('model_provider = "corp"\n')
+        self.refresh(fetched_at=None)
+        self.write_roster(REVIEWER_ROW)
+        self.write_roster(
+            "[model.review]\n"
+            "members = [\n"
+            '  { vendor = "codex-cli", model = "gpt-6.1-sol", effort = "high" },\n'
+            '  { vendor = "t3", model = "gemini-4-neon" },\n'
+            "]\n"
+            'judge = { vendor = "codex-cli", model = "gpt-6.1-sol", effort = "high" }\n',
+            "councils.toml",
+        )
+        # Matching active custom provider passes check, roster, and councils.
+        for cmd in (
+            ("check", "codex-cli", "gpt-6.1-sol"),
+            ("roster",),
+            ("councils",),
+        ):
+            code, out = self.run_main(*cmd)
+            self.assertEqual(code, 0, f"{cmd}: {out}")
+            self.assertIn("lower trust", out)
+        # Switching back to default openai or another custom provider fails all three.
+        for label, cfg_text, expected in (
+            ("switched to default", 'model_provider = "openai"\n', "'openai'"),
+            ("removed config", None, "'openai'"),
+            ("switched to other provider", 'model_provider = "other"\n', "'other'"),
+        ):
+            with self.subTest(label):
+                config.unlink(missing_ok=True)
+                if cfg_text is not None:
+                    config.write_text(cfg_text)
+                for cmd in (
+                    ("check", "codex-cli", "gpt-6.1-sol"),
+                    ("roster",),
+                    ("councils",),
+                ):
+                    code, out = self.run_main(*cmd)
+                    self.assertEqual(code, 1, f"{label} {cmd}: {out}")
+                    self.assertIn(expected, out)
+                    self.assertIn(models.REFRESH_HINT, out)
+
+    def test_persisted_invalid_model_provider_rejected(self) -> None:
+        self.refresh(fetched_at=None)
+        path = models.list_path(self.root, "codex-cli")
+        base = json.loads(path.read_text())
+        for bad_provider in ("", "   ", " corp ", "openai", 42):
+            with self.subTest(bad_provider=bad_provider):
+                tampered = {**base, "model_provider": bad_provider}
+                path.write_text(json.dumps(tampered))
+                code, out = self.run_main("check", "codex-cli", "gpt-6.1-sol")
+                self.assertEqual(code, 1, out)
+                self.assertIn("model_provider", out)
+
+    def test_custom_provider_with_matching_cache_uses_server_fetch(self) -> None:
+        (self.codex_home / "config.toml").write_text('model_provider = "corp"\n')
+        code, out = self.refresh()
+        self.assertEqual(code, 0, out)
+        data = json.loads(models.list_path(self.root, "codex-cli").read_text())
+        self.assertEqual(data["source_fetched_at"], FRESH)
+        self.assertNotIn("model_provider", data)
+
     def test_check(self) -> None:
         self.refresh()
         cases = [

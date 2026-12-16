@@ -3,13 +3,16 @@
 All notable changes to `mvp-plugin` are documented here.
 This project follows semantic versioning based on observable effects on adopted repositories.
 
-## [Unreleased]
+## [2.0.1] - 2026-12-16
 
 ### Fixed
 
-- **No duplicate hooks for `${VAR:-default}/` launchers (#32):** Adopt and `/mvp-plugin:update` now treat an expandable default-value launcher such as `"${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/bd-prime.sh` (also `${VAR-…}`, `${VAR:=…}`, `${VAR=…}`, including defaults with spaces or inner quotes; never single-quoted or escaped `$`) as the template's `"$CLAUDE_PROJECT_DIR"/…` hook, so the merge no longer adds a second copy that runs it twice. `doctor` checks those launchers' scripts too.
-- **Nested `sync.remote` in `.beads/config.yaml` (#33):** A remote already set as `sync:` / indented `remote:` is updated in place (preserving CRLF/LF line endings, inline comments, and replacing multiline scalars cleanly) instead of appending a duplicate flat `sync.remote:` line. Existing mixed flat+nested duplicates are consolidated into one setting, ambiguous repeated `sync:` blocks or unsupported YAML shapes warn without corrupting the file, a `remote:` under another block or prefixed key (`remote:back:`) is left alone, and `doctor` checks nested remotes while rejecting YAML `null`/`~` and empty values.
+- **No duplicate hooks for `${VAR:-default}/` launchers (#32):** Adopt and `/mvp-plugin:update` now treat an expandable default-value launcher such as `"${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/bd-prime.sh` (also `${VAR-…}`, `${VAR:=…}`, `${VAR=…}`, including defaults with spaces, inner quotes, or quoted suffixes; never single-quoted or escaped `$`) as the template's `"$CLAUDE_PROJECT_DIR"/…` hook, so the merge no longer adds a second copy that runs it twice. `doctor` and `--remove` recognize those launchers too.
+- **Nested `sync.remote` in `.beads/config.yaml` (#33):** A remote already set as `sync:` / indented `remote:` is updated in place (preserving UTF-8 BOM, CRLF/LF line endings, inline comments, and sibling values) instead of appending a duplicate flat `sync.remote:` line. Existing mixed flat+nested duplicates are consolidated into one setting, ambiguous repeated `sync:` blocks or unsupported YAML shapes warn without altering the file, a `remote:` under another block or prefixed key (`remote:back:`) is left alone, and `doctor` checks nested remotes while rejecting YAML `null`/`~` and empty values.
 - **Non-directory `.claude`, `.codex` or `.agents` refused up front (#34):** A regular file, FIFO or other non-directory at any of the three now fails preflight with a message naming it, before anything is written or moved. Before this fix, such a file let the install move the legacy `.claude/project` overlay and skills and then fail midway.
+- **Custom Codex `model_provider` without `models_cache.json` (#35):** `delegation/scripts/models.py` now supports Codex profiles configured with a custom `model_provider` when no `models_cache.json` exists, binding CLI-discovered catalogs to that active provider across `check`, `roster`, and `councils`.
+- **`bd-prime.sh` user-dir lookup and missing-`bd` diagnostic (#36):** The Claude Code and Codex `SessionStart` `bd-prime.sh` hooks now check common user binary directories (`~/.local/bin`, `~/bin`, `~/.cargo/bin`, `~/go/bin`, Homebrew, `/usr/local/bin`, configurable via `BD_PRIME_EXTRA_DIRS`) after `PATH` and nvm, and emit a plain-text diagnostic before exiting 0 when `bd` is still absent.
+- **Shell-wrapped dangerous commands caught by `block-dangerous-commands.sh` (#37):** The Claude Code and Codex `PreToolUse` command guards now inspect commands passed through `sh`/`bash`/`dash`/`zsh`/`ksh`/`ash -c`, `eval`, heredocs/here-strings, `echo`/`printf`/`cat` pipelines into shells, and `sudo`/`env` prefixes.
 
 ## [2.0.0] - 2026-12-15
 

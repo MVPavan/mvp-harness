@@ -6,7 +6,11 @@ Call the Codex CLI directly. The codex-adapter plugin (`codex-run.mjs` and its
 **Model list:** `python3 scripts/models.py refresh codex-cli` records `codex
 debug models` under `.delegation/models/`, dropping hidden models, with the time
 Codex last fetched its catalog from the server. A catalog with no server fetch
-behind it (signed out or offline) fails the check. Check a pair before every
+behind it (signed out or offline) fails the check. Exception: when Codex's
+`config.toml` selects a custom `model_provider` (top level or the active
+profile), Codex writes no `models_cache.json`; the refresh then records that
+provider, and the check passes on the CLI-reported catalog, labelled lower
+trust and aged from the refresh. Check a pair before every
 launch with `python3 scripts/models.py check codex-cli <model> --effort <level>`:
 Codex has accepted an invalid `-c` effort value without error (CLI 0.144.1).
 

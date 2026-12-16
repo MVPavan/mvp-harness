@@ -1,7 +1,7 @@
 # publish-info — written by scripts/publish-plugin.sh; do not edit.
-plugin-version	2.0.0
-source-commit	3c868fc0
-published-at	2026-12-15T07:14:11Z
+plugin-version	2.0.1
+source-commit	9e4748aa
+published-at	2026-12-16T02:06:42Z
 skills	3
 payload-skills	62
 upstream	https://github.com/MVPavan/coding-ritual

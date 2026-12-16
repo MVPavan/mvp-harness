@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SessionStart hook: prime the agent with Beads workflow context (`bd prime --hook-json`).
 #
-# `bd` may be installed under nvm, and agent lifecycle hooks do not always
-# inherit the nvm shims on PATH. This wrapper self-locates `bd` without any
-# machine-local absolute path, and degrades to a silent no-op if `bd` cannot be
-# found (it must never fail the session).
+# `bd` may be installed under nvm or a user bin directory, and agent lifecycle
+# hooks do not always inherit the login shell's PATH. This wrapper self-locates
+# `bd` without any machine-local absolute path. If `bd` cannot be found it prints
+# one plain-text line instead (the agent and the person both see SessionStart
+# text) and still exits 0: it must never fail the session.
 
 # 1. Already on PATH? (hook inherited an nvm-active shell)
 if ! command -v bd >/dev/null 2>&1; then
@@ -23,5 +24,22 @@ if ! command -v bd >/dev/null 2>&1; then
   done
 fi
 
-command -v bd >/dev/null 2>&1 && bd prime --hook-json
+# 4. Common user and package-manager install locations (overridable via
+#    BD_PRIME_EXTRA_DIRS for isolated testing; unset uses the default list).
+if ! command -v bd >/dev/null 2>&1; then
+  _bd_dirs="${BD_PRIME_EXTRA_DIRS-$HOME/.local/bin:$HOME/bin:$HOME/.cargo/bin:$HOME/go/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin}"
+  while [ -n "$_bd_dirs" ]; do
+    case "$_bd_dirs" in
+      *:*) _d="${_bd_dirs%%:*}"; _bd_dirs="${_bd_dirs#*:}" ;;
+      *)   _d="$_bd_dirs"; _bd_dirs="" ;;
+    esac
+    [ -n "$_d" ] && [ -x "$_d/bd" ] && PATH="$_d:$PATH" && break
+  done
+fi
+
+if command -v bd >/dev/null 2>&1; then
+  bd prime --hook-json
+else
+  echo "[beads] bd not found (PATH, nvm, ~/.local/bin, ~/bin, ~/.cargo/bin, ~/go/bin, Homebrew, /usr/local/bin): Beads context not loaded; install bd or put it on PATH."
+fi
 exit 0

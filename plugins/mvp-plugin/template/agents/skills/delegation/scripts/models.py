@@ -57,9 +57,13 @@ CLOCK_SKEW = timedelta(minutes=5)
 REFRESH_HINT = "run: models.py refresh codex-cli"
 NO_SERVER_HINT = (
     "no server-fetched Codex catalog: sign in to Codex and run: "
-    "models.py refresh codex-cli"
+    "models.py refresh codex-cli; a custom model_provider set in Codex's "
+    "config.toml writes no models_cache.json, and its catalog is accepted at "
+    "lower trust after that refresh"
 )
 NO_SERVER_SOURCE = "codex debug models (no server fetch evidence)"
+# Codex's built-in provider, the one whose catalog Codex caches in models_cache.json.
+DEFAULT_CODEX_PROVIDER = "openai"
 NO_CLAUDE_KEY = (
     "no ANTHROPIC_API_KEY: the reviewed seed vendors/claude-cli/models.json is used"
 )
@@ -202,6 +206,14 @@ def validate_list(data: Any, path: Path, vendor: str, now: datetime) -> dict[str
             raise ModelsError(f"{path}: model {model_id} efforts must be strings")
     if "refreshed_at" in data:
         _check_time(data["refreshed_at"], "refreshed_at", path, now)
+    if (
+        "model_provider" in data
+        and _valid_custom_provider(data["model_provider"]) is None
+    ):
+        raise ModelsError(
+            f"{path}: model_provider must be a non-empty, unpadded custom provider name "
+            f"(not {DEFAULT_CODEX_PROVIDER!r})"
+        )
     if data.get("source_fetched_at") is not None:
         _check_time(data["source_fetched_at"], "source_fetched_at", path, now)
     if "reviewed" in data:
@@ -307,6 +319,40 @@ def _catalog_signature(entries: object) -> list[tuple[Any, Any, list[Any]]] | No
     return signature
 
 
+def _valid_custom_provider(value: object) -> str | None:
+    """Return `value` when it is a non-empty, unpadded non-default provider name."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or stripped != value or value == DEFAULT_CODEX_PROVIDER:
+        return None
+    return value
+
+
+def codex_model_provider(home: Path) -> str | None:
+    """The non-default `model_provider` Codex's config.toml selects, else None.
+
+    The active `profile`'s setting wins over the top-level one. A missing or
+    malformed config, or an invalid/non-string value, counts as the default
+    provider.
+    """
+    try:
+        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    provider = config.get("model_provider")
+    profiles = config.get("profiles")
+    profile_name = config.get("profile")
+    profile = (
+        profiles.get(profile_name)
+        if isinstance(profiles, dict) and isinstance(profile_name, str)
+        else None
+    )
+    if isinstance(profile, dict) and "model_provider" in profile:
+        provider = profile["model_provider"]
+    return _valid_custom_provider(provider)
+
+
 def codex_source_fetched_at(
     home: Path, now: datetime, cli_version: str, printed: str
 ) -> tuple[str | None, str]:
@@ -397,9 +443,8 @@ def refresh(
         version = _run(runner, ["codex", "--version"]).strip()
         printed = _run(runner, ["codex", "debug", "models"])
         models, hidden = parse_codex_models(printed)
-        fetched, source = codex_source_fetched_at(
-            codex_home(env), now, version, printed
-        )
+        home = codex_home(env)
+        fetched, source = codex_source_fetched_at(home, now, version, printed)
         payload = {
             "vendor": "codex-cli",
             "source": source,
@@ -409,6 +454,15 @@ def refresh(
             "hidden": hidden,
             "models": models,
         }
+        provider = codex_model_provider(home)
+        if provider and not (home / "models_cache.json").exists():
+            # A custom provider's catalog never reaches models_cache.json: the
+            # CLI-reported catalog is the only evidence, recorded as such.
+            payload["model_provider"] = provider
+            payload["source"] = (
+                f"codex debug models (model_provider {provider!r} in config.toml; "
+                "no models_cache.json)"
+            )
     else:
         reason = NOT_REFRESHABLE.get(vendor, f"unknown vendor {vendor}")
         raise ModelsError(f"{vendor} is not refreshable; {reason}", 2)
@@ -436,6 +490,7 @@ def load_list(
     now: datetime,
     max_age_days: float,
     strict: bool = True,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Load a vendor list and say where it came from.
 
@@ -448,6 +503,36 @@ def load_list(
             raise ModelsError(f"no codex-cli list at {path}; {REFRESH_HINT}")
         data = _read_list(path, vendor, now)
         age = _age(data, now)
+        provider = data.get("model_provider")
+        refreshed = parse_time(data.get("refreshed_at"))
+        if age is None and provider and refreshed is not None:
+            active = codex_model_provider(
+                codex_home(os.environ if env is None else env)
+            )
+            if active != provider:
+                current = active or DEFAULT_CODEX_PROVIDER
+                if strict:
+                    raise ModelsError(
+                        f"codex-cli list was recorded for model_provider {provider!r}, "
+                        f"but current Codex config uses {current!r}; {REFRESH_HINT}"
+                    )
+                origin = (
+                    f"generated list, CLI-reported catalog for model_provider "
+                    f"{provider!r} (mismatch: current config uses {current!r}), "
+                    f"refreshed {data['refreshed_at']}"
+                )
+            else:
+                # Lower trust: the catalog the CLI printed for the active custom
+                # provider, aged from the refresh that recorded it.
+                age = now - refreshed
+                origin = (
+                    f"generated list, CLI-reported catalog for model_provider "
+                    f"{provider!r} without models_cache.json (lower trust), "
+                    f"refreshed {data['refreshed_at']}"
+                )
+        else:
+            fetched = data.get("source_fetched_at") or "no server fetch evidence"
+            origin = f"generated list, server fetched {fetched}"
         if strict and age is None:
             raise ModelsError(NO_SERVER_HINT)
         if strict and age is not None and age > max_age:
@@ -455,8 +540,7 @@ def load_list(
                 f"codex-cli list is {age.days} days old (max {max_age_days:g}); "
                 f"{REFRESH_HINT}"
             )
-        fetched = data.get("source_fetched_at") or "no server fetch evidence"
-        return data, f"generated list, server fetched {fetched}"
+        return data, origin
     if vendor == "claude-cli":
         path = list_path(root, vendor)
         note = ""
@@ -508,11 +592,12 @@ def _check_row(
     now: datetime,
     max_age_days: float,
     shape_only: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     roles_dir = skill_dir / "roles"
     if not _has_contract(roles_dir, role, "role", f"{role}.md"):
         raise ModelsError(f"unknown role (no roles/{role}.md)")
-    return _check_dispatch(row, root, skill_dir, now, max_age_days, shape_only)
+    return _check_dispatch(row, root, skill_dir, now, max_age_days, shape_only, env=env)
 
 
 def _check_dispatch(
@@ -522,6 +607,7 @@ def _check_dispatch(
     now: datetime,
     max_age_days: float,
     shape_only: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """Check one dispatch entry: a vendor, its model and its settings."""
     if not isinstance(row, dict):
@@ -552,7 +638,7 @@ def _check_dispatch(
         raise ModelsError(f"vendor {vendor} has no model list to check against")
     if shape_only:
         return f"shape ok: {vendor} {row['model']} effort {row['effort']} (list not checked)"
-    data, origin = load_list(vendor, root, skill_dir, now, max_age_days)
+    data, origin = load_list(vendor, root, skill_dir, now, max_age_days, env=env)
     return f"{check_model(data, vendor, row['model'], row['effort'])} ({origin})"
 
 
@@ -653,6 +739,7 @@ def check_roster(
     now: datetime,
     max_age_days: float,
     shape_only: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[Path, list[tuple[str, str, str]]]:
     """Check the roster in effect: (its path, rows of (name, status, message)).
 
@@ -688,7 +775,7 @@ def check_roster(
     for role, row in roles.items():
         try:
             message = _check_row(
-                role, row, root, skill_dir, now, max_age_days, shape_only
+                role, row, root, skill_dir, now, max_age_days, shape_only, env=env
             )
             results.append((role, "ok", message))
         except ModelsError as exc:
@@ -787,6 +874,7 @@ def check_councils(
     now: datetime,
     max_age_days: float,
     shape_only: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[Path, list[tuple[str, str, str]]] | None:
     """Check the councils in effect: (their path, rows), or None with no file.
 
@@ -799,7 +887,9 @@ def check_councils(
 
     def rows_of(data: dict[str, Any], shape: bool) -> list[tuple[str, str, str]]:
         def check(entry: Any) -> str:
-            return _check_dispatch(entry, root, skill_dir, now, max_age_days, shape)
+            return _check_dispatch(
+                entry, root, skill_dir, now, max_age_days, shape, env=env
+            )
 
         rows: list[tuple[str, str, str]] = []
         for kind in COUNCIL_KINDS:
@@ -943,14 +1033,20 @@ def main(
             )
         elif args.cmd == "list":
             data, origin = load_list(
-                args.vendor, root, skill_dir, now, args.max_age_days, strict=False
+                args.vendor,
+                root,
+                skill_dir,
+                now,
+                args.max_age_days,
+                strict=False,
+                env=env,
             )
             print(f"# {args.vendor} ({origin})")
             for entry in data["models"]:
                 print(f"{entry['id']}: {', '.join(entry['efforts'])}")
         elif args.cmd == "check":
             data, origin = load_list(
-                args.vendor, root, skill_dir, now, args.max_age_days
+                args.vendor, root, skill_dir, now, args.max_age_days, env=env
             )
             line = check_model(data, args.vendor, args.model, args.effort)
             print(f"{line} ({origin})")
@@ -963,7 +1059,9 @@ def main(
             return 0 if ok else 1
         else:
             checker = check_councils if args.cmd == "councils" else check_roster
-            checked = checker(root, skill_dir, now, args.max_age_days, args.shape)
+            checked = checker(
+                root, skill_dir, now, args.max_age_days, args.shape, env=env
+            )
             if checked is None:
                 print(NO_COUNCILS)
                 return 0
