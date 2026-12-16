@@ -148,6 +148,20 @@ K="$WORK/linked-codex"; mkfix "$K"; mkdir -p "$K/config/codex"; ln -s config/cod
 before="$(snap "$K")"; adopt "$K"; rc=$?
 chk ".codex -> config/codex refused, tree and bytes unchanged" '[ "$rc" -ne 0 ] && grep -q "^  - .codex is a link" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
 
+hdr "a .claude, .codex or .agents that is not a directory is refused before any write (#34)"
+for d in .codex .agents .claude; do
+  K="$WORK/file${d}"; mkfix "$K"; printf 'not a dir\n' > "$K/$d"
+  # A legacy overlay and legacy skills the installer would otherwise move first.
+  if [ "$d" != .claude ]; then mkdir -p "$K/.claude/project" "$K/.claude/skills/own-z"
+    printf 'g\n' > "$K/.claude/project/GLOSSARY.md"; printf 'z\n' > "$K/.claude/skills/own-z/SKILL.md"; fi
+  git -C "$K" add -A; git -C "$K" commit -qm "$d file"
+  before="$(snap "$K")"; adopt "$K"; rc=$?
+  chk "a regular file at $d: refused in preflight naming it, tree and bytes unchanged" \
+    '[ "$rc" -ne 0 ] && grep -q "preflight refused" "$WORK/log" && grep -qF "  - $d exists and is not a directory" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+done
+K="$WORK/fifo-codex"; mkfix "$K"; mkfifo "$K/.codex"; before="$(snap "$K")"; adopt "$K"; rc=$?
+chk "a FIFO at .codex: refused in preflight, tree unchanged" '[ "$rc" -ne 0 ] && grep -qF "  - .codex exists and is not a directory" "$WORK/log" && [ "$(snap "$K")" = "$before" ]'
+
 hdr "repo-owned is appended on its own line to a settings file without a final newline"
 K="$WORK/settings-nl"; mkfix "$K"; mkdir -p "$K/.repo-context" "$K/.claude/skills/own-x"; printf 'x\n' > "$K/.claude/skills/own-x/SKILL.md"
 printf 'upstream\thttps://example.invalid/upstream' > "$K/.repo-context/harness-settings.txt"
@@ -283,6 +297,170 @@ git -C "$Y" add -A; git -C "$Y" commit -qm beads
 ( PATH="$WORK/bdstub:$PATH"; adopt "$Y" ); rc=$?
 chk "a linked beads config is left as-is, with a warning and no sync.remote claim" \
   '[ "$rc" -eq 0 ] && [ "$(cat "$WORK/shared-config.yaml")" = "shared: true" ] && [ -L "$Y/.beads/config.yaml" ] && grep -q "config.yaml is a link" "$WORK/log" && ! grep -q "beads sync.remote ->" "$WORK/log"'
+
+# A sync remote already set in nested YAML is that setting: one after adopt and
+# after --update, rewritten in place; a remote: under another block is not it (#33).
+remotes(){ grep -cE '^(sync\.remote:|[[:space:]]+remote:)' "$1"; }
+mkdir -p "$WORK/bdnoop"; printf '#!/bin/sh\nexit 0\n' > "$WORK/bdnoop/bd"; chmod +x "$WORK/bdnoop/bd"   # bd config set writes nothing
+Y=0
+for body in 'sync:\n  remote: "git+https://old.invalid/r.git"\n' \
+            '# beads\nsync:  # where to sync\n    mode: git\n\n    # the remote\n    remote: git+https://old.invalid/r.git # old\nexport:\n    auto: true\n'; do
+  Y=$((Y + 1)); N="$WORK/nested-yaml$Y"; mkfix "$N"; mkdir -p "$N/.beads"; : > "$N/.beads/metadata.json"
+  printf "$body" > "$N/.beads/config.yaml"; git -C "$N" add -A; git -C "$N" commit -qm beads
+  ( PATH="$WORK/bdnoop:$PATH"; adopt "$N" ); rc=$?
+  chk "nested sync.remote ($Y): one setting after adopt, updated in place" \
+    '[ "$rc" -eq 0 ] && [ "$(remotes "$N/.beads/config.yaml")" -eq 1 ] && ! grep -q "^sync\.remote:" "$N/.beads/config.yaml" && grep -qE "^ +remote: \"git\+https://github.com/example/app.git\"([[:space:]]+#.*)?$" "$N/.beads/config.yaml"'
+  cp "$N/.beads/config.yaml" "$WORK/nested-after"
+  ( PATH="$WORK/bdnoop:$PATH"; CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$N" bash "$PC/scripts/install-harness.sh" --update >"$WORK/log" 2>&1 ); rc=$?
+  chk "nested sync.remote ($Y): --update leaves it byte for byte" '[ "$rc" -eq 0 ] && cmp -s "$N/.beads/config.yaml" "$WORK/nested-after"'
+done
+grep -q "^export:" "$N/.beads/config.yaml" && grep -q "^    mode: git" "$N/.beads/config.yaml" && grep -q "# old$" "$N/.beads/config.yaml" && ok "nested sync.remote: siblings, next block, and inline comment kept" || no "nested sync.remote: a sibling, next block, or inline comment lost"
+
+# M1: CRLF nested sync: / remote: updated in place without flat duplicate, preserving CRLF
+CR="$WORK/nested-crlf"; mkfix "$CR"; mkdir -p "$CR/.beads"; : > "$CR/.beads/metadata.json"
+printf 'sync:\r\n  remote: old\r\n' > "$CR/.beads/config.yaml"; git -C "$CR" add -A; git -C "$CR" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$CR" ); rc=$?
+chk "CRLF nested sync.remote: one setting, CRLF preserved (M1)" \
+  '[ "$rc" -eq 0 ] && [ "$(remotes "$CR/.beads/config.yaml")" -eq 1 ] && ! grep -q "^sync\.remote:" "$CR/.beads/config.yaml" && python3 -c "import sys; b=open(sys.argv[1],\"rb\").read(); assert b\"\\r\\n\" in b and b\"\\n\" not in b.replace(b\"\\r\\n\", b\"\")" "$CR/.beads/config.yaml"'
+
+# M2: mixed flat + nested duplicates (both orders) consolidated to one; repeated sync: blocks refused
+for ord in 1 2; do
+  MX="$WORK/mixed-yaml-$ord"; mkfix "$MX"; mkdir -p "$MX/.beads"; : > "$MX/.beads/metadata.json"
+  if [ "$ord" -eq 1 ]; then
+    printf 'sync:\n  remote: "git+https://old.invalid/r.git"\nsync.remote: "git+https://old.invalid/r.git"\n' > "$MX/.beads/config.yaml"
+  else
+    printf 'sync.remote: "git+https://old.invalid/r.git"\nsync:\n  remote: "git+https://old.invalid/r.git"\n' > "$MX/.beads/config.yaml"
+  fi
+  git -C "$MX" add -A; git -C "$MX" commit -qm beads
+  ( PATH="$WORK/bdnoop:$PATH"; adopt "$MX" ); rc=$?
+  chk "mixed flat+nested ($ord): consolidated into one nested remote (M2)" \
+    '[ "$rc" -eq 0 ] && [ "$(remotes "$MX/.beads/config.yaml")" -eq 1 ] && ! grep -q "^sync\.remote:" "$MX/.beads/config.yaml"'
+done
+RB="$WORK/dup-sync-blocks"; mkfix "$RB"; mkdir -p "$RB/.beads"; : > "$RB/.beads/metadata.json"
+printf 'sync:\n  mode: git\nsync:\n  remote: old\n' > "$RB/.beads/config.yaml"; cp "$RB/.beads/config.yaml" "$WORK/rb.orig"
+git -C "$RB" add -A; git -C "$RB" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$RB" ); rc=$?
+chk "repeated sync: blocks: warned and original file left untouched (M2)" \
+  'cmp -s "$RB/.beads/config.yaml" "$WORK/rb.orig" && grep -q "multiple top-level" "$WORK/log"'
+
+# M3: multiline block scalar (>-) and multiline quoted scalar replaced completely, valid YAML
+for ml in 1 2; do
+  ML="$WORK/multiline-yaml-$ml"; mkfix "$ML"; mkdir -p "$ML/.beads"; : > "$ML/.beads/metadata.json"
+  if [ "$ml" -eq 1 ]; then
+    printf 'sync:\n  remote: >-\n    git+https://old.invalid/r.git\n  mode: git\n' > "$ML/.beads/config.yaml"
+  else
+    printf 'sync:\n  remote: "git+https://old.invalid/\n    r.git"\n  mode: git\n' > "$ML/.beads/config.yaml"
+  fi
+  git -C "$ML" add -A; git -C "$ML" commit -qm beads
+  ( PATH="$WORK/bdnoop:$PATH"; adopt "$ML" ); rc=$?
+  chk "multiline YAML scalar ($ml): complete scalar replaced, valid YAML, mode kept (M3)" \
+    '[ "$rc" -eq 0 ] && [ "$(remotes "$ML/.beads/config.yaml")" -eq 1 ] && ! grep -q "old.invalid" "$ML/.beads/config.yaml" && grep -q "^  mode: git$" "$ML/.beads/config.yaml" && python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert d[\"sync\"][\"remote\"]==\"git+https://github.com/example/app.git\" and d[\"sync\"][\"mode\"]==\"git\"" "$ML/.beads/config.yaml"'
+done
+
+# M4: key boundary — remote:back: is not remote; remote : old IS remote
+KB="$WORK/key-boundary"; mkfix "$KB"; mkdir -p "$KB/.beads"; : > "$KB/.beads/metadata.json"
+printf 'sync:\n  remote:back: keep\n  remote : old\n' > "$KB/.beads/config.yaml"
+git -C "$KB" add -A; git -C "$KB" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$KB" ); rc=$?
+chk "YAML key boundary: remote:back kept intact, spaced remote : old updated in place (M4)" \
+  '[ "$rc" -eq 0 ] && grep -q "^  remote:back: keep$" "$KB/.beads/config.yaml" && grep -q "^  remote: \"git+https://github.com/example/app.git\"$" "$KB/.beads/config.yaml" && ! grep -q "^sync\.remote:" "$KB/.beads/config.yaml"'
+
+# Round 2 M1–M4: sibling multiline scalar preserved, quoted key recognized, indentless sequence refused
+SM="$WORK/sibling-multiline"; mkfix "$SM"; mkdir -p "$SM/.beads"; : > "$SM/.beads/metadata.json"
+printf "sync:\n  message: 'begin\n  remote: keep\n  end'\n  remote: real\n" > "$SM/.beads/config.yaml"
+git -C "$SM" add -A; git -C "$SM" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$SM" ); rc=$?
+chk "sibling multiline scalar containing 'remote:' is preserved, real remote updated (R2-M1)" \
+  '[ "$rc" -eq 0 ] && grep -q "^  remote: keep$" "$SM/.beads/config.yaml" && grep -q "^  remote: \"git+https://github.com/example/app.git\"$" "$SM/.beads/config.yaml" && ! grep -q "^sync\.remote:" "$SM/.beads/config.yaml"'
+
+QK="$WORK/quoted-key"; mkfix "$QK"; mkdir -p "$QK/.beads"; : > "$QK/.beads/metadata.json"
+printf 'sync:\n  "remote": old\n' > "$QK/.beads/config.yaml"
+git -C "$QK" add -A; git -C "$QK" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$QK" ); rc=$?
+chk "quoted YAML key \"remote\": updated in place with no second remote key (R2-M3)" \
+  '[ "$rc" -eq 0 ] && [ "$(grep -cE "remote\"?:" "$QK/.beads/config.yaml")" -eq 1 ] && grep -q "^  \"remote\": \"git+https://github.com/example/app.git\"$" "$QK/.beads/config.yaml"'
+
+ISQ="$WORK/indentless-seq"; mkfix "$ISQ"; mkdir -p "$ISQ/.beads"; : > "$ISQ/.beads/metadata.json"
+printf 'sync:\n  remote:\n  - old\n' > "$ISQ/.beads/config.yaml"; cp "$ISQ/.beads/config.yaml" "$WORK/isq.orig"
+git -C "$ISQ" add -A; git -C "$ISQ" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$ISQ" ); rc=$?
+chk "indentless sequence under remote: refused and file left untouched (R2-M4)" \
+  'cmp -s "$ISQ/.beads/config.yaml" "$WORK/isq.orig" && grep -q "nested structure" "$WORK/log"'
+
+# Round 3 regressions: next-line quoted sibling, apostrophe flow list, escaped quoted key
+R3S="$WORK/r3-sibling"; mkfix "$R3S"; mkdir -p "$R3S/.beads"; : > "$R3S/.beads/metadata.json"
+printf "sync:\n  message:\n    'begin\n  remote: keep\n  end'\n  notes: [don't]\n  \"rem\\\\u006fte\": real\n  mode: [can't]\n" > "$R3S/.beads/config.yaml"
+git -C "$R3S" add -A; git -C "$R3S" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$R3S" ); rc=$?
+chk "next-line quoted sibling, apostrophe flow lists, and escaped key updated cleanly (R3)" \
+  '[ "$rc" -eq 0 ] && python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert d[\"sync\"][\"remote\"]==\"git+https://github.com/example/app.git\" and \"remote: keep\" in d[\"sync\"][\"message\"] and d[\"sync\"][\"notes\"]==[\"don'\''t\"] and d[\"sync\"][\"mode\"]==[\"can'\''t\"], d" "$R3S/.beads/config.yaml"'
+
+# Round 4–5 regressions: scalar/parent aliases refused (bounded), no-EOF-newline block scalar,
+# UTF-8 BOM, flat key beside empty parent, and no-PyYAML document-marker refusals
+R4A="$WORK/r4-alias"; mkfix "$R4A"; mkdir -p "$R4A/.beads"; : > "$R4A/.beads/metadata.json"
+printf 'defaults: &v old\nsync:\n  remote: *v\n' > "$R4A/.beads/config.yaml"; cp "$R4A/.beads/config.yaml" "$WORK/r4a.orig"
+git -C "$R4A" add -A; git -C "$R4A" commit -qm beads
+python3 -c 'import os,subprocess,sys; env=dict(os.environ, PATH=sys.argv[1]+":"+os.environ.get("PATH",""), CLAUDE_PLUGIN_ROOT=sys.argv[2], CLAUDE_PROJECT_DIR=sys.argv[3]); r=subprocess.run(["bash", sys.argv[2]+"/scripts/install-harness.sh"], env=env, stdout=open(sys.argv[4],"wb"), stderr=subprocess.STDOUT, timeout=30); sys.exit(r.returncode)' "$WORK/bdnoop" "$PC" "$R4A" "$WORK/log"; rc=$?
+chk "aliased scalar in YAML refused promptly without modifying file (R4-B1)" \
+  '[ "$rc" -eq 0 ] && cmp -s "$R4A/.beads/config.yaml" "$WORK/r4a.orig" && grep -q "anchor, alias, or tag" "$WORK/log"'
+
+R4P="$WORK/r4-parent-alias"; mkfix "$R4P"; mkdir -p "$R4P/.beads"; : > "$R4P/.beads/metadata.json"
+printf 'defaults: &cfg\n  remote: old\nsync: *cfg\n' > "$R4P/.beads/config.yaml"; cp "$R4P/.beads/config.yaml" "$WORK/r4p.orig"
+git -C "$R4P" add -A; git -C "$R4P" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$R4P" ); rc=$?
+chk "aliased parent mapping refused without modifying defaults.remote (R4-M2)" \
+  '[ "$rc" -eq 0 ] && cmp -s "$R4P/.beads/config.yaml" "$WORK/r4p.orig" && grep -q "anchor, alias, or tag" "$WORK/log"'
+
+R4B="$WORK/r4-block-noeol"; mkfix "$R4B"; mkdir -p "$R4B/.beads"; : > "$R4B/.beads/metadata.json"
+printf 'sync:\n  notes: |\n    text' > "$R4B/.beads/config.yaml"
+git -C "$R4B" add -A; git -C "$R4B" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$R4B" ); rc=$?
+chk "inserting missing remote into sync: preserves trailing no-EOL block scalar value (R4-M4)" \
+  '[ "$rc" -eq 0 ] && python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert d[\"sync\"][\"notes\"]==\"text\" and d[\"sync\"][\"remote\"]==\"git+https://github.com/example/app.git\", d" "$R4B/.beads/config.yaml"'
+
+R4BOM="$WORK/r4-bom"; mkfix "$R4BOM"; mkdir -p "$R4BOM/.beads"; : > "$R4BOM/.beads/metadata.json"
+printf '\xef\xbb\xbfsync:\n  remote: old\n' > "$R4BOM/.beads/config.yaml"
+git -C "$R4BOM" add -A; git -C "$R4BOM" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$R4BOM" ); rc=$?
+chk "UTF-8 BOM before sync: updated in place with BOM preserved (R4-M3)" \
+  '[ "$rc" -eq 0 ] && ! grep -q "^sync\.remote:" "$R4BOM/.beads/config.yaml" && python3 -c "import yaml,sys; b=open(sys.argv[1],\"rb\").read(); assert b.startswith(b\"\xef\xbb\xbf\"); d=yaml.safe_load(b.decode(\"utf-8-sig\")); assert d=={\"sync\":{\"remote\":\"git+https://github.com/example/app.git\"}}, d" "$R4BOM/.beads/config.yaml"'
+
+R5EP="$WORK/r5-empty-parent"; mkfix "$R5EP"; mkdir -p "$R5EP/.beads"; : > "$R5EP/.beads/metadata.json"
+printf 'sync:\nsync.remote: old\n' > "$R5EP/.beads/config.yaml"
+git -C "$R5EP" add -A; git -C "$R5EP" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$R5EP" ); rc=$?
+chk "flat sync.remote beside empty sync: updates cleanly without semantic false failure (R5-M2)" \
+  '[ "$rc" -eq 0 ] && python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert d[\"sync\"] is None and d[\"sync.remote\"]==\"git+https://github.com/example/app.git\", d" "$R5EP/.beads/config.yaml"'
+
+# Fallback (python3 -S) document-marker refusal checks (R5-M1)
+mkdir -p "$WORK/nopyyaml"
+printf '#!/bin/sh\nexec "%s" -S "$@"\n' "$(command -v python3)" > "$WORK/nopyyaml/python3"
+chmod +x "$WORK/nopyyaml/python3"
+(
+  PATH="$WORK/nopyyaml:$PATH"
+  . "$PC/scripts/lib/common.sh"
+  printf -- '---\n...\n' > "$WORK/fb1.yaml"
+  printf -- '--- {sync.remote: old}\n' > "$WORK/fb2.yaml"
+  printf -- 'sync.remote: old\n--- {sync.remote: other}\n' > "$WORK/fb3.yaml"
+  for f in "$WORK/fb1.yaml" "$WORK/fb2.yaml" "$WORK/fb3.yaml"; do
+    rc=0; HP_YAML_VAL="new" hp_yaml_key set "$f" sync.remote >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || exit 1
+  done
+  rc=0; hp_yaml_key get "$WORK/fb3.yaml" sync.remote >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 2 ]
+) && ok "no-PyYAML fallback refuses empty doc-end and inline/multi-doc markers (R5-M1)" \
+  || no "no-PyYAML fallback accepted unsupported document markers (R5-M1)"
+N="$WORK/other-remote"; mkfix "$N"; mkdir -p "$N/.beads"; : > "$N/.beads/metadata.json"
+printf 'mirror:\n  remote: "keep-me"\nsync:\n  mode: git\n' > "$N/.beads/config.yaml"; git -C "$N" add -A; git -C "$N" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$N" ); rc=$?
+chk "a remote: under another block is not sync.remote: kept, and sync gets its own" \
+  '[ "$rc" -eq 0 ] && grep -qx "  remote: \"keep-me\"" "$N/.beads/config.yaml" && ! grep -q "^sync\.remote:" "$N/.beads/config.yaml" && [ "$(grep -c "remote:" "$N/.beads/config.yaml")" -eq 2 ] && [ "$(sed -n "/^sync:/,\$p" "$N/.beads/config.yaml" | grep -c "^  remote: \"git+https://github.com/example/app.git\"$")" -eq 1 ]'
+( PATH="$WORK/bdnoop:$PATH"; CLAUDE_PLUGIN_ROOT="$PC" CLAUDE_PROJECT_DIR="$N" bash "$PC/scripts/install-harness.sh" --update >"$WORK/log" 2>&1 )
+chk "  ... and --update adds no second one" '[ "$(grep -c "remote:" "$N/.beads/config.yaml")" -eq 2 ]'
+F2="$WORK/flat-remote"; mkfix "$F2"; mkdir -p "$F2/.beads"; : > "$F2/.beads/metadata.json"
+printf 'sync.remote: "git+https://old.invalid/r.git"\n' > "$F2/.beads/config.yaml"; git -C "$F2" add -A; git -C "$F2" commit -qm beads
+( PATH="$WORK/bdnoop:$PATH"; adopt "$F2" )
+chk "a flat sync.remote is still rewritten in place" '[ "$(cat "$F2/.beads/config.yaml")" = "sync.remote: \"git+https://github.com/example/app.git\"" ]'
 
 # --- U14: doctor ------------------------------------------------------------------
 # The doctor runs read-only against each fixture, with HOME at a fixture (no
@@ -942,8 +1120,35 @@ doc "$D4"
 chk "the quoted value the installer writes counts as set" 'grep -q "^sync\.remote: \"" "$D4/.beads/config.yaml" && has "PASS  beads sync.remote set"'
 cp -p "$D4/.beads/config.yaml" "$WORK/bc4.real"; grep -v '^sync\.remote:' "$WORK/bc4.real" > "$D4/.beads/config.yaml"; printf 'sync.remote:\n' >> "$D4/.beads/config.yaml"; doc "$D4"
 chk "an empty value: not set (the repo has an origin)" 'has "WARN  beads sync.remote not set although the repo has an origin" && ! has "PASS  beads sync.remote set"'
-printf 'sync.remote: ""\n' >> "$D4/.beads/config.yaml"; doc "$D4"
-chk "an empty quoted value: not set" '! has "PASS  beads sync.remote set"'
+grep -v '^sync\.remote:' "$WORK/bc4.real" > "$D4/.beads/config.yaml"; printf 'sync.remote: ""\n' >> "$D4/.beads/config.yaml"; doc "$D4"
+chk "an empty quoted value alone: not set" '! has "PASS  beads sync.remote set"'
+printf 'sync:\n  remote: null\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "plain YAML null is not set" '! has "PASS  beads sync.remote set"'
+printf 'sync:\n  remote: ~\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "plain YAML tilde null is not set" '! has "PASS  beads sync.remote set"'
+printf 'sync:\n  remote: "null"\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "quoted string \"null\" counts as set" 'has "PASS  beads sync.remote set"'
+printf 'sync:\n  remote:back: keep\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "prefixed key remote:back does not satisfy sync.remote (M4)" '! has "PASS  beads sync.remote set"'
+cp -p "$WORK/bc4.real" "$D4/.beads/config.yaml"
+printf 'sync:\n    remote: "git+https://example.invalid/r.git"\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "a nested sync: / remote: counts as set (#33)" 'has "PASS  beads sync.remote set"'
+printf 'sync:\r\n  remote: "git+https://example.invalid/r.git"\r\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "CRLF nested sync: / remote: counts as set (M1)" 'has "PASS  beads sync.remote set"'
+printf 'sync:\n  mode: git\nsync:\n  remote: "git+https://example.invalid/r.git"\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "repeated sync: blocks warn as ambiguous in doctor (M2)" 'has "WARN  beads sync.remote ambiguous or unsupported" && ! has "PASS  beads sync.remote set"'
+printf 'sync.remote: old\nsync:\n  remote: old\n    extra\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "conflicting flat vs multiline plain duplicate warns as ambiguous (R2-M2)" 'has "WARN  beads sync.remote ambiguous or unsupported" && ! has "PASS  beads sync.remote set"'
+printf 'sync.remote: old url\nsync:\n  remote: "old\n    url"\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "equivalent flat vs multiline quoted duplicate passes doctor (R2-M2)" 'has "PASS  beads sync.remote set"'
+printf 'sync:\n  "remote": "git+https://example.invalid/r.git"\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "quoted key \"remote\" counts as set in doctor (R2-M3)" 'has "PASS  beads sync.remote set"'
+printf 'sync.remote: old\nsync:\n  remote: |+\n    old\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "flat old vs nested |+ trailing newline warns as ambiguous (R3)" 'has "WARN  beads sync.remote ambiguous or unsupported" && ! has "PASS  beads sync.remote set"'
+printf 'sync.remote: "old\\nurl"\nsync:\n  remote: >-\n    old\n\n    url\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "flat \"old\\nurl\" vs nested >- paragraph blank line passes doctor (R3)" 'has "PASS  beads sync.remote set"'
+printf 'mirror:\n  remote: "x"\n' > "$D4/.beads/config.yaml"; doc "$D4"
+chk "a remote: under another block is not sync.remote" '! has "PASS  beads sync.remote set"'
 cp -p "$WORK/bc4.real" "$D4/.beads/config.yaml"
 fi
 doc "$D4"; rc=$?

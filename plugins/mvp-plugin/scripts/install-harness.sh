@@ -20,9 +20,10 @@
 #
 # Preflight runs before anything is written (no move, stub, link or bd init) and
 # refuses: the workshop (a repo holding the plugin's publish-manifest.txt or an
-# mvp-harness submodule); a linked .claude or .agents, or a link at an incoming
-# or stamped skill path (.agents/skills/<n> or inside it; only the exact Claude
-# view links are allowed); a skill name, compared case-insensitively, found in
+# mvp-harness submodule); a linked .claude, .codex or .agents, or any of the
+# three that exists and is not a directory (regular file, FIFO, etc.); a link at
+# an incoming or stamped skill path (.agents/skills/<n> or inside it; only the
+# exact Claude view links are allowed); a skill name, compared case-insensitively, found in
 # both a real .claude/skills and .agents/skills, or in either and the incoming
 # payload (move or rename one copy first); a link at or above an incoming or
 # stamped Antigravity hook path (.agents/hooks.json, .agents/hooks/<f>) or its
@@ -304,9 +305,14 @@ elif [ -e "$CS" ]; then
   problems+=(".claude/skills exists and is not a directory")
 fi
 # A linked .claude or .codex would send every write under it (settings, hooks,
-# the view) into another tree.
-for d in .claude .codex; do
-  [ -L "$TARGET/$d" ] && problems+=("$d is a link to $(readlink "$TARGET/$d"); it must be a real directory")
+# the view) into another tree; a file (or FIFO, device...) at any of the three
+# would fail the run midway, after the legacy moves.
+for d in .claude .codex .agents; do
+  if [ -L "$TARGET/$d" ]; then
+    [ "$d" = .agents ] || problems+=("$d is a link to $(readlink "$TARGET/$d"); it must be a real directory")
+  elif [ -e "$TARGET/$d" ] && [ ! -d "$TARGET/$d" ]; then
+    problems+=("$d exists and is not a directory; move or remove it, then re-run")
+  fi
 done
 if [ -L "$TARGET/.agents" ] || [ -L "$AS" ] || { [ -e "$AS" ] && [ ! -d "$AS" ]; }; then
   problems+=(".agents/skills must be a real directory (found a link or a file)")
@@ -486,7 +492,7 @@ if [ -f "$TPL/agents/hooks.json" ]; then
 fi
 if [ "${#problems[@]}" -gt 0 ]; then
   {
-    printf 'harness FAIL: preflight refused (skill name clash or linked path); nothing was changed.\n'
+    printf 'harness FAIL: preflight refused (skill name clash, linked path or non-directory); nothing was changed.\n'
     [ -d "$CS" ] && [ ! -L "$CS" ] && printf '  real .claude/skills: %s\n' "${LEGACY[*]:-(no real entries)}"
     [ -d "$AS" ] && [ ! -L "$AS" ] && printf '  real .agents/skills (not installed by the harness): %s\n' "${AGENTS_OWN[*]:-(none)}"
     printf '  - %s\n' "${problems[@]}"
@@ -566,17 +572,18 @@ ensure_yaml_key() {
   [ -f "$file" ] || return 1
   # A linked config belongs to whatever it points at: leave it to its owner.
   if [ -L "$file" ]; then hp_warn "$file is a link; left as-is (set $key there yourself)"; return 1; fi
-  # Escape backslash then double-quote so the YAML string stays valid, and pass the
-  # value via the environment: awk's -v mangles backslashes and re-interprets @host,
-  # ENVIRON does neither.
+  # Escape backslash then double-quote so the YAML string stays valid; the key may
+  # already be set flat (a.b:) or nested (a: / b:), and that setting is rewritten
+  # in place (lib/common.sh hp_yaml_key).
   local esc="${val//\\/\\\\}"; esc="${esc//\"/\\\"}"
-  local tmp; tmp="$(mktemp "$file.XXXXXX")" || return 1
-  EYK_VAL="$esc" awk -v k="$key" '
-    BEGIN { v = ENVIRON["EYK_VAL"] }
-    index($0, k":") == 1 { print k": \"" v "\""; found=1; next }
-    { print }
-    END { if (!found) print k": \"" v "\"" }
-  ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
+  local tmp err rc=0
+  tmp="$(mktemp "$file.XXXXXX")" || return 1
+  err="$(HP_YAML_VAL="$esc" hp_yaml_key set "$file" "$key" 2>&1 > "$tmp")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$tmp"
+    [ -n "$err" ] && hp_warn "$err (left $file unchanged)"
+    return 1
+  fi
   publish_tmp "$tmp" "$file"
 }
 if [ "$UPDATE" -eq 1 ] && [ ! -f "$TARGET/.beads/metadata.json" ]; then

@@ -226,9 +226,13 @@ if command -v bd >/dev/null 2>&1; then
   if [ -f "$TARGET/.beads/metadata.json" ]; then
     P "beads initialised (.beads/metadata.json)"
     if ! readable .beads/config.yaml; then :
-    elif grep -qE '^sync\.remote:[[:space:]]*("[^"]+"|'"'"'[^'"'"']+'"'"'|[^[:space:]#"'"'"'])' "$TARGET/.beads/config.yaml" 2>/dev/null; then P "beads sync.remote set"
-    elif git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then W "beads sync.remote not set although the repo has an origin — re-run adopt"
-    else W "beads sync.remote not set (repo has no git origin yet; adopt sets it once one exists)"; fi
+    else
+      yk_rc=0; yk_err="$(hp_yaml_key get "$TARGET/.beads/config.yaml" sync.remote 2>&1 >/dev/null)" || yk_rc=$?
+      if [ "$yk_rc" -eq 0 ]; then P "beads sync.remote set"
+      elif [ "$yk_rc" -eq 2 ]; then W "beads sync.remote ambiguous or unsupported in .beads/config.yaml ($yk_err)"
+      elif git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then W "beads sync.remote not set although the repo has an origin — re-run adopt"
+      else W "beads sync.remote not set (repo has no git origin yet; adopt sets it once one exists)"; fi
+    fi
   else
     W "beads not initialised — run adopt or 'bd init'"
   fi

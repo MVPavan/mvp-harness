@@ -391,8 +391,9 @@ DYN=('hook_root=aliases; bash "$hook_root"/'"$L" "cd aliases && bash $L" "bash \
   'cd aliases && bash "$(git rev-parse --show-toplevel)/'"$L"'"'
   'top=$(git rev-parse --show-toplevel)/aliases && bash "$top/'"$L"'"'
   'top=$(git rev-parse --show-toplevel) && top+=/aliases && bash "$top/'"$L"'"'
-  'bash ".claude/hooks/bead-mirror-"session.sh')
-reach(){ (cd "$1" && bash -c "$(sed -E 's/bash ([^-])/test -f \1/g' <<< "$2")"); }   # `bash -c` wrappers stay
+  'bash ".claude/hooks/bead-mirror-"session.sh'
+  'bash "${CLAUDE_PROJECT_DIR:-.}"/'"$L")
+reach(){ (cd "$1" && unset CLAUDE_PROJECT_DIR && bash -c "$(sed -E 's/bash ([^-])/test -f \1/g' <<< "$2")"); }   # `bash -c` wrappers stay
 i=0
 for c in "${DYN[@]}"; do
   i=$((i + 1)); K12="$WORK/remove-dyn$i"; mkfix "$K12"; mkdir -p "$K12/.claude" "$K12/aliases (local)"
@@ -478,6 +479,65 @@ rows="$(grep -cE "^($A1|$A2|$A3)[[:space:]]" "$WORK/log")"
 [ "$rc" -eq 1 ] && [ "$rows" -eq 3 ] && grep -qE "^repo[[:space:]]+new[[:space:]]+updated[[:space:]]+kept[[:space:]]+conflicts[[:space:]]+retired[[:space:]]+status" "$WORK/log" \
   && grep -E "^$A2[[:space:]]" "$WORK/log" | grep -q failed && [ "$(grep -E "^($A1|$A3)[[:space:]]" "$WORK/log" | grep -cE '[[:space:]]ok')" -eq 2 ] \
   && ok "--all: one table, three rows, the broken one failed, exit 1" || no "--all table or exit wrong (rc=$rc, rows=$rows)"
+
+printf '\n== settings merge: a hook run through ${VAR:-default}/ is the same hook (#32) ==\n'
+# Each existing launcher runs a template script through an expandable default-value
+# expansion (:-, -, :=, =, including defaults with spaces or inner quotes); the
+# template's "$CLAUDE_PROJECT_DIR"/ spelling is not added again and the original
+# launcher survives. Single-quoted/escaped dollars and echo-only mentions do not
+# match, so the template hook is still added.
+DV="$WORK/default-var"; mkdir -p "$DV"; printf '{}\n' > "$DV/settings.json"
+add_hook "$DV/settings.json" SessionStart '"${CLAUDE_PROJECT_DIR:-"my dir"}"/.claude/hooks/bd-prime.sh'
+add_hook "$DV/settings.json" SessionStart '${CLAUDE_PROJECT_DIR:=my dir}/.claude/hooks/bead-mirror-session.sh'
+add_hook "$DV/settings.json" PreToolUse '${CLAUDE_PROJECT_DIR=.}/.claude/hooks/block-dangerous-commands.sh'
+add_hook "$DV/settings.json" PreToolUse 'bash "${CLAUDE_PROJECT_DIR-.}/.claude/hooks/block-generated-edits.sh"'
+add_hook "$DV/settings.json" PreToolUse '$CLAUDE_PROJECT_DIR"/.claude/hooks/autopilot-branch-guard.sh"'
+python3 -B "$PC/scripts/lib/merge-settings.py" "$DV/settings.json" "$CT" .claude/settings.json >"$WORK/log" 2>&1; rc=$?
+dup=""
+for f in bd-prime bead-mirror-session block-dangerous-commands block-generated-edits autopilot-branch-guard; do
+  [ "$(cmd_count "$DV/settings.json" "\"\$CLAUDE_PROJECT_DIR\"/.claude/hooks/$f.sh")" = 0 ] || dup="$dup $f"
+done
+[ "$rc" -eq 0 ] && [ -z "$dup" ] \
+  && [ "$(cmd_count "$DV/settings.json" '"${CLAUDE_PROJECT_DIR:-"my dir"}"/.claude/hooks/bd-prime.sh')" = 1 ] \
+  && [ "$(cmd_count "$DV/settings.json" '${CLAUDE_PROJECT_DIR:=my dir}/.claude/hooks/bead-mirror-session.sh')" = 1 ] \
+  && [ "$(cmd_count "$DV/settings.json" '${CLAUDE_PROJECT_DIR=.}/.claude/hooks/block-dangerous-commands.sh')" = 1 ] \
+  && [ "$(cmd_count "$DV/settings.json" 'bash "${CLAUDE_PROJECT_DIR-.}/.claude/hooks/block-generated-edits.sh"')" = 1 ] \
+  && [ "$(cmd_count "$DV/settings.json" '$CLAUDE_PROJECT_DIR"/.claude/hooks/autopilot-branch-guard.sh"')" = 1 ] \
+  && ok "expandable :-/-/=/ := and quoted-suffix launchers (including spaces & inner quotes): all originals kept, no duplicate" \
+  || no "an expandable default-value or quoted-suffix launcher was duplicated or dropped (rc=$rc):$dup"
+DM="$WORK/default-var-mention"; mkdir -p "$DM"; printf '{}\n' > "$DM/settings.json"
+add_hook "$DM/settings.json" PreToolUse 'echo "${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/autopilot-branch-guard.sh'
+python3 -B "$PC/scripts/lib/merge-settings.py" "$DM/settings.json" "$CT" .claude/settings.json >"$WORK/log" 2>&1
+[ "$(cmd_count "$DM/settings.json" '"$CLAUDE_PROJECT_DIR"/.claude/hooks/autopilot-branch-guard.sh')" = 1 ] \
+  && ok "a script only mentioned through \${VAR:-default}/ is still added" || no "a mentioned-only script was not added"
+
+# Literal dollar forms (single-quoted, backslash-escaped, double-quoted escaped)
+# do NOT expand in bash and must NOT suppress real template hooks (M5).
+LD="$WORK/literal-dollar"; mkdir -p "$LD"; printf '{}\n' > "$LD/settings.json"
+add_hook "$LD/settings.json" SessionStart \''${CLAUDE_PROJECT_DIR:-.}'\'/.claude/hooks/bd-prime.sh
+add_hook "$LD/settings.json" SessionStart '\${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/bead-mirror-session.sh'
+add_hook "$LD/settings.json" PreToolUse '"\${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/block-dangerous-commands.sh'
+python3 -B "$PC/scripts/lib/merge-settings.py" "$LD/settings.json" "$CT" .claude/settings.json >"$WORK/log" 2>&1; rc=$?
+[ "$rc" -eq 0 ] \
+  && [ "$(cmd_count "$LD/settings.json" '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bd-prime.sh')" = 1 ] \
+  && [ "$(cmd_count "$LD/settings.json" '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bead-mirror-session.sh')" = 1 ] \
+  && [ "$(cmd_count "$LD/settings.json" '"$CLAUDE_PROJECT_DIR"/.claude/hooks/block-dangerous-commands.sh')" = 1 ] \
+  && ok "single-quoted and escaped-dollar launchers do not suppress template hooks (M5)" \
+  || no "a literal-dollar launcher wrongly suppressed a template hook (rc=$rc)"
+
+# Doctor integration: script_calls finds missing scripts under spaces/inner quotes,
+# and ignores literal-dollar non-expansions.
+python3 - "$PC/scripts/lib/merge-settings.py" <<'PY' && ok "script_calls handles spaces/inner quotes and rejects literal dollars (M5/M6)" || no "script_calls mismatch on M5/M6"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ms", sys.argv[1])
+ms = importlib.util.module_from_spec(spec); spec.loader.exec_module(ms)
+assert ms.script_runs('"${CLAUDE_PROJECT_DIR:-"my dir"}"/.claude/hooks/bd-prime.sh') == {".claude/hooks/bd-prime.sh"}
+assert ms.script_runs('${CLAUDE_PROJECT_DIR:-my dir}/.claude/hooks/bd-prime.sh') == {".claude/hooks/bd-prime.sh"}
+assert ms.script_runs('$CLAUDE_PROJECT_DIR"/.claude/hooks/bd-prime.sh"') == {".claude/hooks/bd-prime.sh"}
+assert ms.script_runs("'${CLAUDE_PROJECT_DIR:-.}'/.claude/hooks/bd-prime.sh") == set()
+assert ms.script_runs(r"\${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/bd-prime.sh") == set()
+assert ms.script_runs(r'"\${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/bd-prime.sh') == set()
+PY
 
 printf '\n== hp_version_max orders versions without sort -V (not POSIX) ==\n'
 vm(){ ( . "$PC/scripts/lib/common.sh"; printf '%s\n' "$@" | hp_version_max ); }

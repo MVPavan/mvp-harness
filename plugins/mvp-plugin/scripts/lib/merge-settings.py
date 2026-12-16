@@ -21,8 +21,11 @@ Adds, never replaces or removes:
   command string of sh -c / bash -c is read the same way, and python -c / -m
   run no script. The path may be quoted, nested
   (hooks/<dir>/<f>, never a "." or ".." segment) and repo-relative or start with
-  $VAR/, ${VAR}/ or $(git rev-parse --show-toplevel)/. A mention elsewhere
-  (echo .claude/hooks/x.sh) is not a match;
+  an expandable (unquoted or double-quoted, never single-quoted or escaped)
+  $VAR/, ${VAR}/, a default-value ${VAR:-default}/ (or ${VAR-...}, ${VAR:=...},
+  ${VAR=...}, including defaults with spaces or inner quotes) or
+  $(git rev-parse --show-toplevel)/. A
+  mention elsewhere (echo .claude/hooks/x.sh) is not a match;
 - each top-level template key other than "hooks" that is absent, or, for an
   object-valued key, each absent sub-key (the parent is created empty when
   absent, and only the sub-keys are recorded).
@@ -100,10 +103,12 @@ import sys
 import tempfile
 import urllib.parse
 
-SCRIPT_PATH = re.compile(
-    r"(?:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
-    r"|\$\(git rev-parse --show-toplevel\))/|\./)?"
-    r"(\.(?:claude|codex|agents)/hooks(?:/[A-Za-z0-9._-]+)+)")
+RELATIVE_SCRIPT_PATH = re.compile(
+    r"(?:\./)?(\.(?:claude|codex|agents)/hooks(?:/[A-Za-z0-9._-]+)+)")
+HOOK_TAIL = re.compile(r"\.(?:claude|codex|agents)/hooks(?:/[A-Za-z0-9._-]+)+")
+PARAM_EXP_INNER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?::?[-=].*)?", re.S)
+SIMPLE_VAR = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*")
+GIT_TOPLEVEL_EXP = "$(git rev-parse --show-toplevel)"
 # Antigravity runs .agents/hooks.json commands with the working directory .agents/.
 AG_LABEL = ".agents/hooks.json"
 AG_LOCAL_PATH = re.compile(r"(?:\./)?(hooks(?:/[A-Za-z0-9._-]+)+)")
@@ -372,16 +377,79 @@ PYTHON = re.compile(r"python(?:3(?:\.[0-9]+)*)?")
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
+def _scan_param_exp(text, start):
+    """Scan `${...}` starting at <start>, respecting nested quotes, escapes,
+    `${...}` and `$(...)`. Returns (end_index, inner_text) or (None, None)."""
+    if text[start:start + 2] != "${":
+        return None, None
+    i, n = start + 2, len(text)
+    quote = None
+    brace_depth = 1
+    paren_depth = 0
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if quote == '"':
+            if c == '"':
+                quote = None
+                i += 1
+                continue
+            if c == "$" and text[i + 1:i + 2] == "{":
+                end, _ = _scan_param_exp(text, i)
+                if end is None:
+                    return None, None
+                i = end
+                continue
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        if c == "$" and text[i + 1:i + 2] == "(":
+            paren_depth += 1
+            i += 2
+            continue
+        if c == ")" and paren_depth:
+            paren_depth -= 1
+            i += 1
+            continue
+        if not paren_depth:
+            if c == "$" and text[i + 1:i + 2] == "{":
+                brace_depth += 1
+                i += 2
+                continue
+            if c == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    return i + 1, text[start + 2:i]
+        i += 1
+    return None, None
+
+
 def shell_split(cmd):
     """Simple commands of a shell line as lists of raw words (quotes kept).
 
-    Splits on unquoted ; & | and newline outside $(...); words on unquoted
-    whitespace. An unquoted # that starts a word drops the rest of its line.
-    Enough to find a command word, not a full shell parser."""
+    Splits on unquoted ; & | and newline outside $(...) and ${...}; words on
+    unquoted whitespace. An unquoted # that starts a word drops the rest of its
+    line. Enough to find a command word, not a full shell parser."""
     cmds, words, word, quote, depth, i = [], [], "", None, 0, 0
     while i < len(cmd):
         c = cmd[i]
         if quote:
+            if quote == '"' and c == "$" and cmd[i + 1:i + 2] == "{":
+                end, _ = _scan_param_exp(cmd, i)
+                if end is not None:
+                    word += cmd[i:end]
+                    i = end
+                    continue
             word += c
             if c == "\\" and quote == '"' and i + 1 < len(cmd):
                 word += cmd[i + 1]; i += 1
@@ -393,6 +461,13 @@ def shell_split(cmd):
             if cmd[i + 1] != "\n":  # else a line continuation: no character at all
                 word += c + cmd[i + 1]
             i += 1
+        elif c == "$" and cmd[i + 1:i + 2] == "{":
+            end, _ = _scan_param_exp(cmd, i)
+            if end is not None:
+                word += cmd[i:end]
+                i = end
+                continue
+            word += c
         elif c == "$" and cmd[i + 1:i + 2] == "(":
             word += "$("; depth += 1; i += 1
         elif c == ")" and depth:
@@ -447,8 +522,35 @@ def unquote(word):
     return out
 
 
-def _script_of(word, base_dir):
-    m = SCRIPT_PATH.fullmatch(word)
+def _script_of(raw_word, base_dir):
+    """Extract canonical hook script path from a raw shell word, preserving
+    whether a leading `$` can actually expand (unquoted or double-quoted only,
+    never single-quoted or backslash-escaped)."""
+    i, in_dq = 0, False
+    if raw_word.startswith('"'):
+        in_dq = True
+        i = 1
+    end = None
+    if raw_word.startswith(GIT_TOPLEVEL_EXP, i):
+        end = i + len(GIT_TOPLEVEL_EXP)
+    elif raw_word.startswith("${", i):
+        cand_end, inner = _scan_param_exp(raw_word, i)
+        if cand_end is not None and inner is not None and PARAM_EXP_INNER.fullmatch(inner):
+            end = cand_end
+    elif raw_word[i:i + 1] == "$":
+        m = SIMPLE_VAR.match(raw_word, i)
+        if m:
+            end = m.end()
+    if end is not None:
+        suffix_raw = raw_word[end:]
+        suffix = unquote('"' + suffix_raw) if in_dq else unquote(suffix_raw)
+        if suffix.startswith("/"):
+            tail = suffix[1:]
+            if HOOK_TAIL.fullmatch(tail):
+                return _clean_hook_path(tail)
+        return None
+    word = unquote(raw_word)
+    m = RELATIVE_SCRIPT_PATH.fullmatch(word)
     script = _clean_hook_path(m.group(1)) if m else None
     if script is None and base_dir == ".agents":
         m = AG_LOCAL_PATH.fullmatch(word)
@@ -456,27 +558,27 @@ def _script_of(word, base_dir):
     return script
 
 
-def _unwrap_env(words):
-    """The words after an env launcher (env or a path ending in /env): its
-    options (-i, -u <var>, -S <string> split into words, --) and VAR=value
-    assignments dropped."""
-    words = words[1:]
-    while words:
-        w = words[0]
+def _unwrap_env(pairs):
+    """The (raw, unquoted) pairs after an env launcher (env or a path ending in
+    /env): its options (-i, -u <var>, -S <string> split into words, --) and
+    VAR=value assignments dropped."""
+    pairs = pairs[1:]
+    while pairs:
+        _, w = pairs[0]
         if w == "--":
-            return words[1:]
+            return pairs[1:]
         if w in ("-u", "--unset"):
-            words = words[2:]
+            pairs = pairs[2:]
         elif w == "-S" or (w.startswith("-S") and not w.startswith("--")):
-            inner = w[2:] if len(w) > 2 else (words[1] if len(words) > 1 else "")
-            rest = words[1:] if len(w) > 2 else words[2:]
+            inner = w[2:] if len(w) > 2 else (pairs[1][1] if len(pairs) > 1 else "")
+            rest = pairs[1:] if len(w) > 2 else pairs[2:]
             split = shell_split(inner)
-            return [unquote(x) for x in (split[0] if split else [])] + rest
+            return [(x, unquote(x)) for x in (split[0] if split else [])] + rest
         elif w.startswith("-") or ASSIGN.match(w):
-            words = words[1:]
+            pairs = pairs[1:]
         else:
             break
-    return words
+    return pairs
 
 
 def _python_target(args):
@@ -539,32 +641,32 @@ def script_calls(cmd, base_dir=None, unwrap_shell=True, _depth=0):
     the command string of sh -c / bash -c (-lc, -ec, ...) is parsed in turn
     unless <unwrap_shell> is false. python -c and -m run no script path."""
     calls = set()
-    for words in shell_split(cmd):
-        words = [unquote(w) for w in words]
-        while words and (ASSIGN.match(words[0]) or words[0] == "exec"):
-            words = words[1:]
-        if words and os.path.basename(words[0]) == "env":
-            words = _unwrap_env(words)
-        if not words:
+    for raw_words in shell_split(cmd):
+        pairs = [(w, unquote(w)) for w in raw_words]
+        while pairs and (ASSIGN.match(pairs[0][1]) or pairs[0][1] == "exec"):
+            pairs = pairs[1:]
+        if pairs and os.path.basename(pairs[0][1]) == "env":
+            pairs = _unwrap_env(pairs)
+        if not pairs:
             continue
-        launcher = os.path.basename(words[0])
+        launcher = os.path.basename(pairs[0][1])
         if launcher in SHELLS:
-            words = words[1:]
-            at, inline = _shell_target(words)
+            pairs = pairs[1:]
+            at, inline = _shell_target([u for _, u in pairs])
             if inline:
                 if unwrap_shell and _depth < 8:
-                    calls |= script_calls(words[at], base_dir, unwrap_shell, _depth + 1)
+                    calls |= script_calls(pairs[at][1], base_dir, unwrap_shell, _depth + 1)
                 continue
-            words = words[at:] if at is not None else []
+            pairs = pairs[at:] if at is not None else []
         elif PYTHON.fullmatch(launcher):
-            words = words[1:]
-            at = _python_target(words)
-            words = words[at:] if at is not None else []
-        if not words:
+            pairs = pairs[1:]
+            at = _python_target([u for _, u in pairs])
+            pairs = pairs[at:] if at is not None else []
+        if not pairs:
             continue
-        script = _script_of(words[0], base_dir)
+        script = _script_of(pairs[0][0], base_dir)
         if script:
-            args = [w for w in words[1:] if not w.startswith("-")]
+            args = [u for _, u in pairs[1:] if not u.startswith("-")]
             calls.add((script, args[0] if args else None))
     return calls
 

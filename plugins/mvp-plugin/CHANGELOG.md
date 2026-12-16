@@ -3,6 +3,14 @@
 All notable changes to `mvp-plugin` are documented here.
 This project follows semantic versioning based on observable effects on adopted repositories.
 
+## [Unreleased]
+
+### Fixed
+
+- **No duplicate hooks for `${VAR:-default}/` launchers (#32):** Adopt and `/mvp-plugin:update` now treat an expandable default-value launcher such as `"${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/bd-prime.sh` (also `${VAR-…}`, `${VAR:=…}`, `${VAR=…}`, including defaults with spaces or inner quotes; never single-quoted or escaped `$`) as the template's `"$CLAUDE_PROJECT_DIR"/…` hook, so the merge no longer adds a second copy that runs it twice. `doctor` checks those launchers' scripts too.
+- **Nested `sync.remote` in `.beads/config.yaml` (#33):** A remote already set as `sync:` / indented `remote:` is updated in place (preserving CRLF/LF line endings, inline comments, and replacing multiline scalars cleanly) instead of appending a duplicate flat `sync.remote:` line. Existing mixed flat+nested duplicates are consolidated into one setting, ambiguous repeated `sync:` blocks or unsupported YAML shapes warn without corrupting the file, a `remote:` under another block or prefixed key (`remote:back:`) is left alone, and `doctor` checks nested remotes while rejecting YAML `null`/`~` and empty values.
+- **Non-directory `.claude`, `.codex` or `.agents` refused up front (#34):** A regular file, FIFO or other non-directory at any of the three now fails preflight with a message naming it, before anything is written or moved. Before this fix, such a file let the install move the legacy `.claude/project` overlay and skills and then fail midway.
+
 ## [2.0.0] - 2026-12-15
 
 ### Changed
