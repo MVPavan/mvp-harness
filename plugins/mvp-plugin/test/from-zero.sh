@@ -15,7 +15,7 @@ hdr(){ printf '\n#### %s\n' "$1"; }
 
 hdr "phase 0: prereqs (git)"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq git ca-certificates >/dev/null 2>&1 || fail "apt prereqs"
+apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq git ca-certificates python3-yaml >/dev/null 2>&1 || fail "apt prereqs"
 
 hdr "phase 1: CLEAN STATE (no bd) — core copies; installer guides bd install"
 command -v bd >/dev/null 2>&1 && fail "expected a clean machine WITHOUT bd"
@@ -24,7 +24,7 @@ git -C "$FIX" remote add origin https://github.com/example/fz.git
 printf '# fz\n' > "$FIX/README.md"
 git -C "$FIX" add README.md && git -C "$FIX" -c user.email=t@t -c user.name=t commit -q -m init
 out="$(CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$FIX" bash "$PLUGIN/scripts/install-harness.sh" 2>&1)"; echo "$out"
-[ -d "$FIX/.claude/rules" ] && [ -f "$FIX/AGENTS.md" ] || fail "harness core should copy even without bd"
+[ -d "$FIX/.agents/skills" ] && [ -f "$FIX/AGENTS.md" ] || fail "harness core should copy even without bd"
 echo "$out" | grep -q "bd not found" || fail "installer should warn that bd is missing with install guidance"
 echo "OK: harness core copied on a clean machine; bd-install guidance shown"
 

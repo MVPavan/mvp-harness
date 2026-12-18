@@ -1,0 +1,9 @@
+# publish-manifest.txt — what publish-cos.sh copies from the workshop into mvp-cos.
+#
+# Directives (one per line; '#' comments; blank lines ignored):
+#   source   <src-rel-to-harness-root> -> <dest-rel-to-plugin-root>
+#   expect   <dest-rel-to-plugin-root> <count>
+
+source   cos -> template/cos
+expect   template/cos/profile/procedures  6
+expect   template/cos/profile/templates   1

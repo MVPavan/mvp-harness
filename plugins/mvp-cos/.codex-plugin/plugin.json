@@ -1,0 +1,32 @@
+{
+  "name": "mvp-cos",
+  "version": "1.0.0",
+  "description": "Chief-of-Staff (COS) operating profile and runtime for Claude Code, Codex, and Antigravity: installs cos/ runtime adapters and external 1-line when-indexed procedures strictly outside .agents/skills, with reversible backup/update/rollback and doctor verification.",
+  "author": {
+    "name": "PavanMV",
+    "email": "mvpavan42@gmail.com"
+  },
+  "homepage": "https://github.com/MVPavan/mvp-harness",
+  "repository": "https://github.com/MVPavan/mvp-harness",
+  "license": "MIT",
+  "keywords": [
+    "cos",
+    "chief-of-staff",
+    "orchestration",
+    "portfolio",
+    "beads",
+    "harness"
+  ],
+  "interface": {
+    "displayName": "mvp-cos",
+    "shortDescription": "Chief-of-Staff operating profile and runtime (external index outside .agents/skills)",
+    "longDescription": "Installs the COS operating profile and Python runtime adapters into a dedicated COS home repository without adding COS procedures to .agents/skills. Includes reversible backup/update/rollback and doctor verification.",
+    "developerName": "PavanMV",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ]
+  }
+}

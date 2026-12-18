@@ -1,0 +1,20 @@
+{
+  "name": "mvp-cos",
+  "version": "1.0.0",
+  "description": "Chief-of-Staff (COS) operating profile and runtime for Claude Code, Codex, and Antigravity: installs cos/ contracts, review-actor/export-delta gates, Beads Hub and Forge Cache adapters, and external 1-line when-indexed procedures strictly outside .agents/skills, with reversible update/rollback and doctor verification.",
+  "author": {
+    "name": "PavanMV",
+    "email": "mvpavan42@gmail.com"
+  },
+  "homepage": "https://github.com/MVPavan/mvp-harness",
+  "repository": "https://github.com/MVPavan/mvp-harness",
+  "license": "MIT",
+  "keywords": [
+    "cos",
+    "chief-of-staff",
+    "orchestration",
+    "portfolio",
+    "beads",
+    "harness"
+  ]
+}

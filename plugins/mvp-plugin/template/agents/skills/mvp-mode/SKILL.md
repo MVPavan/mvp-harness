@@ -91,6 +91,9 @@ the two disagree.
   writes it (`delegation`'s Roster).
 - Inside a delegated task, route to skills and principles only and never start
   a playbook: the parent runs it, and your brief is its step.
+- When running as a dedicated Project Lead thread under a COS coordinator, read
+  `references/lead-assignment-mode.md` for turn-grant, live-tracker, context-reset,
+  and worktree boundaries.
 
 ## Attended or away
 

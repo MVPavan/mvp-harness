@@ -6,8 +6,8 @@
     "email": "mvpavan42@gmail.com"
   },
   "metadata": {
-    "description": "PavanMV's agent-harness plugins: mvp-plugin (curated skills for Claude Code + Codex, repo adoption) and code-intel (graph-first code intelligence).",
-    "version": "0.1.0"
+    "description": "PavanMV's agent-harness plugins: mvp-plugin (curated skills for Claude Code + Codex, repo adoption), mvp-cos (Chief-of-Staff operating profile + runtime, external index outside .agents/skills), and code-intel (graph-first code intelligence).",
+    "version": "0.2.0"
   },
   "plugins": [
     {
@@ -15,6 +15,16 @@
       "source": "./plugins/mvp-plugin",
       "description": "Agent-coding harness for Claude Code and Codex: /mvp-plugin:adopt lays the curated skills into a repository's .agents/skills (Claude Code reads them through .claude/skills) with hooks, CLAUDE.md/AGENTS.md, the .repo-context/ overlay and beads; /mvp-plugin:update re-syncs them without overwriting local edits; /mvp-plugin:doctor verifies the wiring.",
       "version": "2.0.1",
+      "author": {
+        "name": "PavanMV",
+        "email": "mvpavan42@gmail.com"
+      }
+    },
+    {
+      "name": "mvp-cos",
+      "source": "./plugins/mvp-cos",
+      "description": "Chief-of-Staff (COS) operating profile and runtime for Claude Code, Codex, and Antigravity: installs cos/ runtime adapters and external 1-line when-indexed procedures strictly outside .agents/skills, with reversible backup/update/rollback and doctor verification.",
+      "version": "1.0.0",
       "author": {
         "name": "PavanMV",
         "email": "mvpavan42@gmail.com"

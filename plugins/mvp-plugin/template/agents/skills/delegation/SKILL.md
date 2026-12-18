@@ -21,7 +21,8 @@ calling workflow's choice.
 
 The coordinator, the session that delegates, writes briefs, integrates results,
 rules on findings and commits. Put the role's contract in the brief: a worker may
-not load this skill.
+not load this skill. For COS or Project Lead worker assignments, include the
+default-deny brief boundaries in `references/worker-brief-v1.md`.
 
 ## Roster
 
