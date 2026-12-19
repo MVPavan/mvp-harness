@@ -5,6 +5,7 @@ from __future__ import annotations
 __all__ = [
     "binding",
     "contracts",
+    "dashboard",
     "dependencies",
     "effects",
     "export_delta",

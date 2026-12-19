@@ -1,6 +1,6 @@
 # publish-info — written by scripts/publish-cos.sh; do not edit.
 plugin-version	1.0.0
-source-commit	b1c8a38c
-published-at	2026-12-18T21:26:22Z
-shipped-files	24
+source-commit	39c9a9d1
+published-at	2026-12-19T15:09:41Z
+shipped-files	25
 upstream	https://github.com/MVPavan/coding-ritual
